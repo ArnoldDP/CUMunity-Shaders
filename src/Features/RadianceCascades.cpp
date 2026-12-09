@@ -933,7 +933,11 @@ RadianceCascades::CommonBufferData RadianceCascades::GetCommonBufferData() const
 {
 	const bool replace = settings.ReplaceAmbient && LightsScene() && !globals::state->isMapMenuOpen;
 	const float kept = Util::IsInterior() ? settings.InteriorAmbient : settings.ExteriorAmbient;
-	return { replace ? 1u : 0u, replace ? kept : 1.0f, {} };
+	const bool farLayer = loaded && probeSources.farLayer != nullptr;
+	CommonBufferData data = { replace ? 1u : 0u, replace ? kept : 1.0f,
+		farLayer ? kForwardProbeFar : 0u, settings.InteriorStrength,
+		{ probeSources.farDims[0], probeSources.farDims[1], probeSources.farDims[2] }, probeSources.farSky };
+	return data;
 }
 
 void RadianceCascades::Draw()

@@ -1,6 +1,8 @@
 #include "WaterCustomization.h"
 
+#include "Features/RadianceCascades.h"
 #include "I18n/I18n.h"
+#include "Utils/DebugSection.h"
 #include "Utils/MathUtils.h"
 #include "Utils/UI.h"
 
@@ -20,7 +22,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	CausticsDispersion,
 	ParallaxStrength,
 	ParallaxQuality,
-	TracedReflections)
+	TracedReflections,
+	ProbeLitFallback)
 
 void WaterCustomization::Sanitize(Settings& a_settings)
 {
@@ -56,6 +59,9 @@ void WaterCustomization::DrawSettings()
 	ImGui::Checkbox(T(TKEY("traced_reflections"), "Traced Reflections"), &settings.TracedReflections);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("traced_reflections_tooltip"), "Traces each reflection through the depth buffer and reflects what is on screen, where the game's own water reflections are missing or blurred. Costs some GPU time on screens full of water."));
+	ImGui::Checkbox(T(TKEY("probe_lit_fallback"), "Probe-Lit Cubemap Fallback"), &settings.ProbeLitFallback);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("probe_lit_fallback_tooltip"), "Where screen-space reflections run out (screen edges, behind objects in the water), corrects the cubemap's brightness and tint with Radiance Cascades' world probes. Needs Radiance Cascades and Dynamic Cubemaps."));
 	ImGui::SliderFloat(T(TKEY("refraction_amount"), "Refraction Amount"), &settings.RefractionAmount, 0.0f, kAmountMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("refraction_amount_tooltip"), "Scales the distortion applied to the scene viewed through water."));
@@ -137,6 +143,65 @@ WaterCustomization::PerFrame WaterCustomization::GetCommonBufferData() const
 		.ParallaxStrength = s.ParallaxStrength,
 		.ParallaxQuality = static_cast<uint>(s.ParallaxQuality),
 		.TracedReflections = loaded && s.TracedReflections ? 1u : 0u,
-		.pad0 = {},
+		.ProbeLitFallback = loaded && s.ProbeLitFallback ? (showProbeCorrection ? kProbeLitDebugView : 1u) : 0u,
 	};
+}
+
+void WaterCustomization::PostPostLoad()
+{
+	stl::write_vfunc<0x2, Hooks::BSWaterShader_SetupTechnique>(RE::VTABLE_BSWaterShader[0]);
+	stl::write_vfunc<0x3, Hooks::BSWaterShader_RestoreTechnique>(RE::VTABLE_BSWaterShader[0]);
+}
+
+void WaterCustomization::BindForwardProbes()
+{
+	auto& rc = globals::features::radianceCascades;
+	if (!loaded || !settings.ProbeLitFallback || !rc.loaded)
+		return;
+	const auto& sources = rc.GetProbeSources();
+	if (!sources.farLayer)
+		return;
+	auto context = globals::d3d::context;
+	context->PSGetShaderResources(kForwardProbeSlot, kForwardProbeCount, savedProbeSlots);
+	ID3D11ShaderResourceView* views[kForwardProbeCount] = {};
+	views[kForwardProbeCount - 1] = sources.farLayer;
+	context->PSSetShaderResources(kForwardProbeSlot, kForwardProbeCount, views);
+	probesBound = true;
+}
+
+void WaterCustomization::RestoreForwardProbes()
+{
+	if (!probesBound)
+		return;
+	globals::d3d::context->PSSetShaderResources(kForwardProbeSlot, kForwardProbeCount, savedProbeSlots);
+	for (auto*& view : savedProbeSlots) {
+		if (view)
+			view->Release();
+		view = nullptr;
+	}
+	probesBound = false;
+}
+
+bool WaterCustomization::Hooks::BSWaterShader_SetupTechnique::thunk(RE::BSShader* This, uint32_t Technique)
+{
+	const bool ok = func(This, Technique);
+	if (ok)
+		globals::features::waterCustomization.BindForwardProbes();
+	return ok;
+}
+
+void WaterCustomization::Hooks::BSWaterShader_RestoreTechnique::thunk(RE::BSShader* This, uint32_t Technique)
+{
+	globals::features::waterCustomization.RestoreForwardProbes();
+	func(This, Technique);
+}
+
+void WaterCustomization::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section)
+		return;
+	ImGui::Checkbox(T("feature.water_customization.show_probe_correction", "Show Probe Correction"), &showProbeCorrection);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T("feature.water_customization.show_probe_correction_tooltip", "Draws the probe-lit fallback's scale on the cubemap share of water reflections: grey is unchanged, darker or brighter is the correction, red means no probes were bound (RC off, or its world probes off), magenta means probes were bound but none cover this water."));
 }

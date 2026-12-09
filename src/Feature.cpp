@@ -62,6 +62,7 @@
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterCustomization.h"
+#include "Features/PhysicalWater.h"
 #include "Features/EyeShading.h"
 #include "Features/WaterEffects.h"
 #include "Features/WetnessEffects.h"
@@ -245,6 +246,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::volumetricLighting,
 		&globals::features::viewAtmosphere,
 		&globals::features::waterCustomization,
+		&globals::features::physicalWater,
 		&globals::features::eyeShading,
 		&globals::features::lodBlending,
 		&globals::features::hairSpecular,

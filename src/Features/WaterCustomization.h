@@ -48,6 +48,7 @@ struct WaterCustomization : Feature
 		float ParallaxStrength = 1.0f;
 		int ParallaxQuality = 16;
 		bool TracedReflections = true;
+		bool ProbeLitFallback = true;
 	} settings;
 
 	/** @brief Feature buffer data, matching WaterCustomizationSettings in SharedData.hlsli. */
@@ -68,11 +69,17 @@ struct WaterCustomization : Feature
 		float ParallaxStrength;
 		uint ParallaxQuality;
 		uint TracedReflections;
-		float pad0;
+		uint ProbeLitFallback;  ///< 0 off, 1 on, kProbeLitDebugView shows the correction
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
 
 	virtual void DrawSettings() override;
+	virtual void PostPostLoad() override;
+	bool HasDebugSection() const override { return true; }
+	void DrawDebugSection() override;
+
+	static constexpr uint kProbeLitDebugView = 2;  ///< ProbeLitFallback value that shows the probe correction instead of the reflection.
+	bool showProbeCorrection = false;
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
@@ -82,4 +89,30 @@ struct WaterCustomization : Feature
 
 	/** @brief Clamps every setting to its slider range, replacing non-finite values with defaults. */
 	static void Sanitize(Settings& a_settings);
+
+	/** @brief Binds Radiance Cascades' interior probes at PS t104-t111 for the water shader (RadianceCascades/ForwardProbes.hlsli), saving what was there. */
+	void BindForwardProbes();
+
+	/** @brief Puts back the SRVs BindForwardProbes replaced. */
+	void RestoreForwardProbes();
+
+	static constexpr uint kForwardProbeSlot = 104;
+	static constexpr uint kForwardProbeCount = 8;
+	ID3D11ShaderResourceView* savedProbeSlots[kForwardProbeCount] = {};
+	bool probesBound = false;
+
+	struct Hooks
+	{
+		struct BSWaterShader_SetupTechnique
+		{
+			static bool thunk(RE::BSShader* This, uint32_t Technique);
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		struct BSWaterShader_RestoreTechnique
+		{
+			static void thunk(RE::BSShader* This, uint32_t Technique);
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+	};
 };

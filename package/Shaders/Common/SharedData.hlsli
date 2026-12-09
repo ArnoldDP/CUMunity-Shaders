@@ -795,7 +795,7 @@ namespace SharedData
 		float ParallaxStrength;
 		uint ParallaxQuality;
 		uint TracedReflections;
-		float pad0;
+		uint ProbeLitFallback;
 	};
 
 	struct EyeShadingSettings
@@ -847,7 +847,10 @@ namespace SharedData
 	{
 		uint ReplaceAmbient;
 		float AmbientKept;
-		float2 pad;
+		uint ProbeFlags;  // kForwardProbeInterior, kForwardProbeFar (RadianceCascades/ForwardProbes.hlsli)
+		float InteriorStrength;
+		uint3 FarDims;
+		float FarSky;
 	};
 
 	cbuffer FeatureData : register(b6)

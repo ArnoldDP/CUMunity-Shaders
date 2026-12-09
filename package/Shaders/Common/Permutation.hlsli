@@ -49,6 +49,7 @@ namespace Permutation
 
 	namespace WaterFlags
 	{
+		static const uint Vc = (1 << 0);
 		static const uint NormalTexCoord = (1 << 1);
 		static const uint Reflections = (1 << 2);
 		static const uint Refractions = (1 << 3);
