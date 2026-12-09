@@ -22,7 +22,11 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ReferenceAmplitude,
 	FoamCoverage,
 	FoamLifetime,
-	CrestScattering)
+	CrestScattering,
+	Displacement,
+	TrianglePixels,
+	DisplacementDistance,
+	ShoreDepth)
 
 namespace
 {
@@ -76,6 +80,9 @@ void PhysicalWater::LoadSettings(json& o_json)
 	settings.FoamCoverage = std::clamp(settings.FoamCoverage, -0.5f, 1.0f);
 	settings.FoamLifetime = std::clamp(settings.FoamLifetime, 0.05f, 20.0f);
 	settings.CrestScattering = std::clamp(settings.CrestScattering, 0.0f, 4.0f);
+	settings.TrianglePixels = std::clamp(settings.TrianglePixels, 4.0f, 64.0f);
+	settings.DisplacementDistance = std::clamp(settings.DisplacementDistance, 50.0f, 1000.0f);
+	settings.ShoreDepth = std::clamp(settings.ShoreDepth, 0.0f, 10.0f);
 }
 
 void PhysicalWater::SaveSettings(json& o_json)
@@ -157,6 +164,28 @@ void PhysicalWater::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("crest_scattering"), "Crest Scattering"), &settings.CrestScattering, 0.0f, 4.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("crest_scattering_tooltip"), "Sunlight shining through thin wave crests when you look toward the sun."));
+
+	ImGui::SeparatorText(T(TKEY("displacement_section"), "Displacement"));
+
+	ImGui::Checkbox(T(TKEY("displacement"), "Wave Displacement"), &settings.Displacement);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("displacement_tooltip"), "Tessellates the water near you and moves it with the simulated waves, so they have real height.\nCosts GPU time in proportion to the water on screen."));
+
+	{
+		Util::DisableGuard disable(!settings.Displacement);
+
+		ImGui::SliderFloat(T(TKEY("triangle_pixels"), "Triangle Size"), &settings.TrianglePixels, 4.0f, 64.0f, T(TKEY("pixels_format"), "%.0f px"), ImGuiSliderFlags_Logarithmic);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", T(TKEY("triangle_pixels_tooltip"), "On-screen size of the triangles the water is divided into.\nSmaller triangles show shorter waves in the geometry and cost more."));
+
+		ImGui::SliderFloat(T(TKEY("displacement_distance"), "Displacement Distance"), &settings.DisplacementDistance, 50.0f, 1000.0f, T(TKEY("metres_format"), "%.1f m"), ImGuiSliderFlags_Logarithmic);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", T(TKEY("displacement_distance_tooltip"), "Distance at which the waves have flattened out. Water further away stays flat and keeps its wave lighting."));
+
+		ImGui::SliderFloat(T(TKEY("shore_depth"), "Shore Depth"), &settings.ShoreDepth, 0.0f, 10.0f, T(TKEY("metres_format"), "%.1f m"));
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", T(TKEY("shore_depth_tooltip"), "Water depth over which waves grow to full height, so they stay off the shore.\n0 lets them reach full height everywhere."));
+	}
 }
 
 void PhysicalWater::DrawDebugSection()
@@ -177,6 +206,26 @@ void PhysicalWater::DrawDebugSection()
 	ImGui::Checkbox(T(TKEY("show_vanilla_normals"), "Show Vanilla Normals"), &showVanillaNormals);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("show_vanilla_normals_tooltip"), "Shades water with its vanilla noise normals instead of the simulation, for comparison."));
+
+	ImGui::SeparatorText(T(TKEY("displacement_section"), "Displacement"));
+	const bool stagesCompiled = std::ranges::all_of(hullShaders, [](const auto& shader) { return shader != nullptr; }) &&
+	                            std::ranges::all_of(domainShaders, [](const auto& shader) { return shader != nullptr; });
+	if (!stagesCompiled)
+		ImGui::TextUnformatted(T(TKEY("debug_displacement_failed"), "Displacement shaders failed to compile; water stays flat."));
+	ImGui::Text(T(TKEY("debug_displaced_draws"), "Draws displaced: %u, left flat: %u"), lastDrawStats.displaced, lastDrawStats.rejected);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("debug_displaced_draws_tooltip"), "Water draws last frame. Draws are left flat when their shaders are still compiling or their geometry is not a triangle list."));
+	ImGui::Checkbox(T(TKEY("show_wireframe"), "Show Wireframe"), &showWireframe);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("show_wireframe_tooltip"), "Draws the displaced water as wireframe to show its tessellation."));
+	const char* passNames[] = {
+		T(TKEY("displaced_passes_both"), "Surface and motion"),
+		T(TKEY("displaced_passes_surface"), "Surface only"),
+		T(TKEY("displaced_passes_stencil"), "Motion only"),
+	};
+	ImGui::Combo(T(TKEY("displaced_passes"), "Displaced Passes"), &displacedPasses, passNames, IM_ARRAYSIZE(passNames));
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("displaced_passes_tooltip"), "Which water passes the waves move. The surface pass draws the water you see; the motion pass writes the water's motion vectors and the mask the temporal blend reads. Leaving one flat shows which of them an artifact comes from."));
 
 	ImGui::SeparatorText(T(TKEY("surface"), "Surface"));
 	const char* viewNames[] = {
@@ -264,6 +313,7 @@ void PhysicalWater::SetupResources()
 	texRowsAB = createArray(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, kCascades, false, "PhysicalWater::RowsAB");
 	texRowsCD = createArray(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, kCascades, false, "PhysicalWater::RowsCD");
 	texDisplacement = createArray(DXGI_FORMAT_R16G16B16A16_FLOAT, kMipLevels, kCascades, true, "PhysicalWater::Displacement");
+	texDisplacementPrevious = createArray(DXGI_FORMAT_R16G16B16A16_FLOAT, kMipLevels, kCascades, true, "PhysicalWater::DisplacementPrevious");
 	texSlope = createArray(DXGI_FORMAT_R16G16B16A16_FLOAT, kMipLevels, kCascades, true, "PhysicalWater::Slope");
 	texFoam = createArray(DXGI_FORMAT_R32_FLOAT, 1, kCascades, false, "PhysicalWater::Foam");
 	texDebug = createArray(DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, false, "PhysicalWater::Debug");
@@ -276,6 +326,23 @@ void PhysicalWater::SetupResources()
 	waterCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<WaterCB>(), "PhysicalWater::WaterCB");
 	// Water drawn before the first simulated frame keeps its vanilla normals
 	waterCB->Update(WaterCB{});
+	tessellationCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<TessellationCB>(), "PhysicalWater::TessellationCB");
+	drawCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<DrawCB>(), "PhysicalWater::DrawCB");
+
+	const D3D11_SAMPLER_DESC samplerDesc{
+		.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+		.AddressU = D3D11_TEXTURE_ADDRESS_WRAP,
+		.AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
+		.AddressW = D3D11_TEXTURE_ADDRESS_WRAP,
+		.MipLODBias = 0.0f,
+		.MaxAnisotropy = 1,
+		.ComparisonFunc = D3D11_COMPARISON_NEVER,
+		.BorderColor = { 0.0f, 0.0f, 0.0f, 0.0f },
+		.MinLOD = 0.0f,
+		.MaxLOD = D3D11_FLOAT32_MAX
+	};
+	DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&samplerDesc, displacementSampler.put()));
+	Util::SetResourceName(displacementSampler.get(), "PhysicalWater::DisplacementSampler");
 
 	CompileShaders();
 }
@@ -286,6 +353,10 @@ void PhysicalWater::ClearShaderCache()
 	rowsCS = nullptr;
 	columnsCS = nullptr;
 	debugCS = nullptr;
+	for (auto& shader : hullShaders)
+		shader = nullptr;
+	for (auto& shader : domainShaders)
+		shader = nullptr;
 	spectrumValid = false;
 	CompileShaders();
 }
@@ -309,6 +380,35 @@ void PhysicalWater::CompileShaders()
 			info.shader->attach(shader);
 		else
 			logger::error("[Physical Water] Failed to compile {}; water keeps its vanilla normals", stl::utf16_to_utf8(info.path).value_or(""));
+	}
+
+	// The tessellation stages take the water vertex output, whose layout follows the water shaders' feature defines
+	std::vector<std::string> featureDefines;
+	for (auto* feature : Feature::GetFeatureList()) {
+		if (!feature->loaded || !feature->HasShaderDefine(RE::BSShader::Type::Water))
+			continue;
+		featureDefines.emplace_back(feature->GetShaderDefineName());
+		featureDefines.emplace_back();
+		for (const auto& [name, value] : feature->GetShaderDefineOptions()) {
+			featureDefines.emplace_back(name);
+			featureDefines.emplace_back(value);
+		}
+	}
+	for (size_t variant = 0; variant < static_cast<size_t>(TessellationVariant::Count); ++variant) {
+		std::vector<std::pair<const char*, const char*>> defines;
+		for (size_t i = 0; i + 1 < featureDefines.size(); i += 2)
+			defines.emplace_back(featureDefines[i].c_str(), featureDefines[i + 1].empty() ? nullptr : featureDefines[i + 1].c_str());
+		if (variant == static_cast<size_t>(TessellationVariant::Stencil))
+			defines.emplace_back("STENCIL", nullptr);
+
+		constexpr auto path = L"Data\\Shaders\\PhysicalWater\\Tessellation.hlsl";
+		hullShaders[variant].attach(static_cast<ID3D11HullShader*>(Util::CompileShader(path, defines, "hs_5_0")));
+		domainShaders[variant].attach(static_cast<ID3D11DomainShader*>(Util::CompileShader(path, defines, "ds_5_0")));
+		if (!hullShaders[variant] || !domainShaders[variant]) {
+			logger::error("[Physical Water] Failed to compile the {} displacement stages; that water stays flat", variant == static_cast<size_t>(TessellationVariant::Stencil) ? "stencil" : "surface");
+			hullShaders[variant] = nullptr;
+			domainShaders[variant] = nullptr;
+		}
 	}
 }
 
@@ -358,7 +458,11 @@ PhysicalWater::SimulationCB PhysicalWater::BuildSimulationData(float deltaTime) 
 
 void PhysicalWater::Prepass()
 {
-	if (!loaded || !ShadersReady())
+	if (!loaded)
+		return;
+	lastDrawStats = drawStats;
+	drawStats = {};
+	if (!ShadersReady())
 		return;
 
 	const float timer = globals::state->timer;
@@ -373,10 +477,18 @@ void PhysicalWater::Prepass()
 		return;
 	if (lastSimulatedFrame == frame)
 		return;
+	// The previous displacement is last frame's only when the simulation ran then too
+	const bool previousValid = displacementActive && simulated && lastSimulatedFrame == frame - 1;
 	lastSimulatedFrame = frame;
 
 	lastData = BuildSimulationData(deltaTime);
+	displacementActive = settings.Displacement && !showVanillaNormals && !REL::Module::IsVR() && texDisplacementPrevious && tessellationCB && drawCB;
+	// The stencil pass's motion vectors read where last frame's waves put the surface
+	if (displacementActive && simulated)
+		globals::d3d::context->CopyResource(texDisplacementPrevious->resource.get(), texDisplacement->resource.get());
 	RunSimulation();
+	if (displacementActive)
+		UpdateTessellationData(previousValid);
 
 	WaterCB water{};
 	for (uint32_t cascade = 0; cascade < kCascades; ++cascade)
@@ -386,6 +498,29 @@ void PhysicalWater::Prepass()
 	water.Active = showVanillaNormals ? 0u : 1u;
 	water.CrestScattering = settings.CrestScattering;
 	waterCB->Update(water);
+}
+
+void PhysicalWater::UpdateTessellationData(uint32_t a_previousValid)
+{
+	if (!waveHeightValid || SpectrumInputsDiffer(lastData, waveHeightData)) {
+		significantWaveHeight = SignificantWaveHeight(lastData);
+		waveHeightData = lastData;
+		waveHeightValid = true;
+	}
+	const float fadeEnd = settings.DisplacementDistance * kUnitsPerMetre;
+	const float waveBound = significantWaveHeight * kUnitsPerMetre * kDisplacementBound;
+	const TessellationCB data{
+		.TrianglePixels = settings.TrianglePixels,
+		.MinSpacing = kMinVertexSpacing,
+		.RenderHeight = Util::ConvertToDynamic({ 0.0f, static_cast<float>(globals::game::graphicsState->screenHeight) }).y,
+		.FadeStart = fadeEnd * kFadeStartFraction,
+		.FadeEnd = fadeEnd,
+		.ShoreDepth = settings.ShoreDepth * kUnitsPerMetre,
+		.MaxHorizontal = waveBound * std::max(settings.Choppiness, 0.0f),
+		.MaxVertical = waveBound,
+		.PreviousValid = a_previousValid,
+	};
+	tessellationCB->Update(data);
 }
 
 void PhysicalWater::UpdateSpectrum(const SimulationCB& data)
@@ -516,23 +651,185 @@ void PhysicalWater::RestoreWaterResources()
 	waterResourcesBound = false;
 }
 
+PhysicalWater::TessellationVariant PhysicalWater::GetTessellationVariant(uint32_t a_pixelDescriptor)
+{
+	// Flowmapped water keeps its flow normals, so it stays flat until rivers have their own simulation
+	if ((a_pixelDescriptor & static_cast<uint32_t>(SIE::ShaderCache::WaterShaderFlags::Flowmap)) != 0)
+		return TessellationVariant::None;
+	const uint32_t technique = (a_pixelDescriptor & kWaterTechniqueMask) >> kWaterTechniqueShift;
+	if (technique <= kUnderwaterTechnique)
+		return TessellationVariant::Surface;
+	if (technique == kStencilTechnique)
+		return TessellationVariant::Stencil;
+	return TessellationVariant::None;
+}
+
+bool PhysicalWater::DisplacementReady() const
+{
+	return loaded && displacementActive && simulated;
+}
+
+bool PhysicalWater::IsDrawShaderValid() const
+{
+	auto state = globals::state;
+	if (!state->currentShader)
+		return false;
+	auto shaderCache = globals::shaderCache;
+	const auto* vertexShader = shaderCache->GetVertexShader(*state->currentShader, state->modifiedVertexDescriptor);
+	const auto* pixelShader = shaderCache->GetPixelShader(*state->currentShader, state->modifiedPixelDescriptor);
+	if (!vertexShader || !pixelShader)
+		return false;
+
+	auto context = globals::d3d::context;
+	winrt::com_ptr<ID3D11VertexShader> boundVertex;
+	winrt::com_ptr<ID3D11PixelShader> boundPixel;
+	context->VSGetShader(boundVertex.put(), nullptr, nullptr);
+	context->PSGetShader(boundPixel.put(), nullptr, nullptr);
+	return boundVertex.get() == reinterpret_cast<ID3D11VertexShader*>(vertexShader->shader) &&
+	       boundPixel.get() == reinterpret_cast<ID3D11PixelShader*>(pixelShader->shader);
+}
+
+void PhysicalWater::BeginWaterDraw(const RE::BSRenderPass* a_pass)
+{
+	EndWaterDraw();
+	if (techniqueVariant == TessellationVariant::None || !DisplacementReady() || !a_pass || !a_pass->shaderProperty)
+		return;
+	const auto passes = static_cast<DisplacedPasses>(displacedPasses);
+	if ((passes == DisplacedPasses::SurfaceOnly && techniqueVariant == TessellationVariant::Stencil) ||
+		(passes == DisplacedPasses::StencilOnly && techniqueVariant == TessellationVariant::Surface))
+		return;
+	const auto variant = static_cast<size_t>(techniqueVariant);
+	if (!hullShaders[variant] || !domainShaders[variant])
+		return;
+
+	// The water type's first noise amplitude is the pixel shader's NormalsAmplitude.x; the stencil pass's pixel shader
+	// has no material buffer, so both passes read it here and displace alike. Mirrors PhysicalWater::GetSurface.
+	const auto* material = static_cast<const RE::BSWaterShaderMaterial*>(a_pass->shaderProperty->material);
+	if (!material)
+		return;
+	const float calmness = std::clamp(material->amplitudeA[0] / settings.ReferenceAmplitude, 0.0f, 1.0f);
+	if (calmness <= 0.0f)
+		return;
+	drawCB->Update(DrawCB{ .Calmness = calmness });
+	drawActive = true;
+}
+
+void PhysicalWater::ApplyDrawState()
+{
+	if (!drawActive || stagesBound)
+		return;
+	auto context = globals::d3d::context;
+	if (globals::game::shadowState->GetRuntimeData().topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST || !IsDrawShaderValid()) {
+		drawStats.rejected++;
+		drawActive = false;
+		return;
+	}
+	drawStats.displaced++;
+
+	// The domain stage projects the waves through the draw's own transforms (the vertex shader's PerGeometry at
+	// b2), so they move with the rest point it projected; the per-frame buffer at b12 supplies the camera position
+	// and projection
+	winrt::com_ptr<ID3D11Buffer> geometryBuffer;
+	winrt::com_ptr<ID3D11Buffer> frameBuffer;
+	context->VSGetConstantBuffers(kPerGeometrySlot, 1, geometryBuffer.put());
+	context->VSGetConstantBuffers(12, 1, frameBuffer.put());
+
+	const auto variant = static_cast<size_t>(techniqueVariant);
+	ID3D11Buffer* tessellation = tessellationCB->CB();
+	ID3D11Buffer* frame12 = frameBuffer.get();
+	ID3D11Buffer* domainBuffers[3] = { tessellation, drawCB->CB(), geometryBuffer.get() };
+	ID3D11Buffer* water = waterCB->CB();
+	ID3D11ShaderResourceView* domainResources[3] = { texDisplacement->srv.get(), texDisplacementPrevious->srv.get(), Util::GetCurrentSceneDepthSRV() };
+	ID3D11SamplerState* sampler = displacementSampler.get();
+
+	context->HSSetConstantBuffers(0, 1, &tessellation);
+	context->HSSetConstantBuffers(12, 1, &frame12);
+	context->DSSetConstantBuffers(0, 3, domainBuffers);
+	context->DSSetConstantBuffers(kConstantBufferSlot, 1, &water);
+	context->DSSetConstantBuffers(12, 1, &frame12);
+	context->DSSetShaderResources(0, 3, domainResources);
+	context->DSSetSamplers(0, 1, &sampler);
+	context->HSSetShader(hullShaders[variant].get(), nullptr, 0);
+	context->DSSetShader(domainShaders[variant].get(), nullptr, 0);
+	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
+
+	if (showWireframe) {
+		context->RSGetState(savedRasterizer.put());
+		D3D11_RASTERIZER_DESC desc{ .FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_BACK, .DepthClipEnable = TRUE };
+		if (savedRasterizer)
+			savedRasterizer->GetDesc(&desc);
+		desc.FillMode = D3D11_FILL_WIREFRAME;
+		wireframeRasterizer = nullptr;
+		if (SUCCEEDED(globals::d3d::device->CreateRasterizerState(&desc, wireframeRasterizer.put())))
+			context->RSSetState(wireframeRasterizer.get());
+	}
+	stagesBound = true;
+}
+
+void PhysicalWater::EndWaterDraw()
+{
+	drawActive = false;
+	if (!stagesBound)
+		return;
+	stagesBound = false;
+
+	auto context = globals::d3d::context;
+	ID3D11Buffer* nullBuffers[3] = {};
+	ID3D11ShaderResourceView* nullViews[3] = {};
+	ID3D11SamplerState* nullSampler = nullptr;
+	context->HSSetShader(nullptr, nullptr, 0);
+	context->DSSetShader(nullptr, nullptr, 0);
+	context->HSSetConstantBuffers(0, 1, nullBuffers);
+	context->HSSetConstantBuffers(12, 1, nullBuffers);
+	context->DSSetConstantBuffers(0, 3, nullBuffers);
+	context->DSSetConstantBuffers(kConstantBufferSlot, 1, nullBuffers);
+	context->DSSetConstantBuffers(12, 1, nullBuffers);
+	context->DSSetShaderResources(0, 3, nullViews);
+	context->DSSetSamplers(0, 1, &nullSampler);
+	context->IASetPrimitiveTopology(globals::game::shadowState->GetRuntimeData().topology);
+	if (wireframeRasterizer) {
+		context->RSSetState(savedRasterizer.get());
+		savedRasterizer = nullptr;
+		wireframeRasterizer = nullptr;
+	}
+}
+
 void PhysicalWater::PostPostLoad()
 {
 	stl::write_vfunc<0x2, Hooks::BSWaterShader_SetupTechnique>(RE::VTABLE_BSWaterShader[0]);
 	stl::write_vfunc<0x3, Hooks::BSWaterShader_RestoreTechnique>(RE::VTABLE_BSWaterShader[0]);
+	stl::write_vfunc<0x6, Hooks::BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
+	stl::write_vfunc<0x7, Hooks::BSWaterShader_RestoreGeometry>(RE::VTABLE_BSWaterShader[0]);
 	logger::info("[Physical Water] Installed hooks");
 }
 
 bool PhysicalWater::Hooks::BSWaterShader_SetupTechnique::thunk(RE::BSShader* This, uint32_t Technique)
 {
 	const bool ok = func(This, Technique);
+	auto& singleton = globals::features::physicalWater;
+	singleton.techniqueVariant = ok ? GetTessellationVariant(globals::state->currentPixelDescriptor) : TessellationVariant::None;
 	if (ok)
-		globals::features::physicalWater.BindWaterResources();
+		singleton.BindWaterResources();
 	return ok;
 }
 
 void PhysicalWater::Hooks::BSWaterShader_RestoreTechnique::thunk(RE::BSShader* This, uint32_t Technique)
 {
-	globals::features::physicalWater.RestoreWaterResources();
+	auto& singleton = globals::features::physicalWater;
+	singleton.EndWaterDraw();
+	singleton.techniqueVariant = TessellationVariant::None;
+	singleton.RestoreWaterResources();
 	func(This, Technique);
+}
+
+void PhysicalWater::Hooks::BSWaterShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
+{
+	func(This, Pass, RenderFlags);
+	globals::features::physicalWater.BeginWaterDraw(Pass);
+}
+
+void PhysicalWater::Hooks::BSWaterShader_RestoreGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
+{
+	globals::features::physicalWater.EndWaterDraw();
+	func(This, Pass, RenderFlags);
 }

@@ -315,6 +315,11 @@ void State::Draw(bool a_isCompute)
 			globals::features::snowDeformation.ApplyDrawState();
 		}
 
+		if (globals::features::physicalWater.loaded) {
+			ZoneScopedN("PhysicalWater::ApplyDrawState");
+			globals::features::physicalWater.ApplyDrawState();
+		}
+
 		if (cloudShadows.loaded) {
 			ZoneScopedN("CloudShadows::SkyShaderHacks");
 			cloudShadows.SkyShaderHacks();

@@ -38,6 +38,16 @@ namespace WaterSurface
 		return (Permutation::PixelShaderDescriptor & flag) != 0;
 	}
 
+	/** Where this point of the water rests before the waves displace it; the simulation's textures are indexed by it. */
+	float3 RestPosition(PS_INPUT input)
+	{
+#		if defined(SPECULAR) || defined(UNDERWATER)
+		return input.WPosition.xyz - input.SurfaceOffset;
+#		else
+		return input.WPosition.xyz;
+#		endif
+	}
+
 	struct SurfaceData
 	{
 		float3 normal;
@@ -122,7 +132,7 @@ namespace WaterSurface
 		{
 			[branch] if (PhysicalWater::Active)
 			{
-				const PhysicalWater::Surface simulated = PhysicalWater::GetSurface(input.WPosition.xyz, FrameBuffer::CameraPosAdjust.xyz, amplitude.x, Normals01Sampler, SharedData::MipBias);
+				const PhysicalWater::Surface simulated = PhysicalWater::GetSurface(RestPosition(input), FrameBuffer::CameraPosAdjust.xyz, amplitude.x, Normals01Sampler, SharedData::MipBias);
 				normal = normalize(float3(-simulated.slope, 1.0));
 				variance = simulated.variance;
 				surface.foam = simulated.foam;
@@ -205,22 +215,23 @@ namespace WaterSurface
 	}
 
 	/**
-	 * Water between the surface and the scene behind it at one screen point, as vanilla measures it: the camera ray to
-	 * the scene point is cut at the water plane (ReflectPlane).
+	 * Water between the surface and the scene behind it at one screen point. The scene point is taken along the view
+	 * through this pixel's surface point, which the waves may have moved off the water's rest plane.
 	 * @param pixel Depth buffer texel of the scene point
 	 * @param uv Screen position of the scene point, 0 to 1
+	 * @param surfacePosition This pixel's point on the water surface, camera-relative
 	 * @param sceneDepth View depth of the scene point
-	 * @return x = path through the water along the view, y = depth of the scene point below the plane, game units;
+	 * @return x = path through the water along the view, y = depth of the scene point below the surface, game units;
 	 *         negative when the scene point is in front of the water
 	 */
-	float2 MeasureColumn(float2 pixel, float2 uv, float3 viewDirection, out float sceneDepth)
+	float2 MeasureColumn(float2 pixel, float2 uv, float3 surfacePosition, out float sceneDepth)
 	{
 		sceneDepth = GetScreenDepthWater(pixel);
 		const float distance = length(float3((uv * 2 - 1) * sceneDepth / ProjData.xy, sceneDepth));
-		const float3 toScene = -viewDirection * distance;
-		const float planeDistance = dot(toScene, ReflectPlane[0].xyz);
-		const float beyondPlane = 1 - ReflectPlane[0].w / planeDistance;
-		float2 column = beyondPlane * float2(distance, abs(planeDistance));
+		const float surfaceDistance = length(surfacePosition);
+		const float path = distance - surfaceDistance;
+		const float depthBelow = abs(surfacePosition.z - surfacePosition.z * (distance / surfaceDistance));
+		float2 column = float2(path, path >= 0.0 ? depthBelow : -depthBelow);
 #		if defined(HORIZON_FIX)
 		if (HorizonFix::IsEmptyDepth(DepthTex.Load(float3(pixel, 0)).x))
 			column = kOpaquePath;
@@ -260,9 +271,13 @@ namespace WaterSurface
 		{
 			result.hasScene = true;
 
-			// Mirrors GetWaterDiffuseColor: the lookup is offset along the surface normal by the water type's refraction magnitude
-			const float4 refractionNormal = mul(transpose(TextureProj), float4((VarAmounts.w * SharedData::waterCustomizationSettings.RefractionAmount * refractionsDepthFactor * normal.xy) + input.MPosition.xy, input.MPosition.z, 1));
-			float2 refractionUv = float2(refractionNormal.x, refractionNormal.w - refractionNormal.y) / refractionNormal.ww;
+			// Mirrors GetWaterDiffuseColor: the lookup is offset along the surface normal by the water type's refraction
+			// magnitude. The offset is applied from this pixel, which the waves may have moved from the rest point the
+			// projection maps.
+			const float4 projectedRest = mul(transpose(TextureProj), float4(input.MPosition.xyz, 1));
+			const float4 projectedOffset = mul(transpose(TextureProj), float4((VarAmounts.w * SharedData::waterCustomizationSettings.RefractionAmount * refractionsDepthFactor * normal.xy) + input.MPosition.xy, input.MPosition.z, 1));
+			const float2 pixelUv = FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw;
+			float2 refractionUv = pixelUv + float2(projectedOffset.x, projectedOffset.w - projectedOffset.y) / projectedOffset.ww - float2(projectedRest.x, projectedRest.w - projectedRest.y) / projectedRest.ww;
 			uint2 refractionDimensions;
 			RefractionTex.GetDimensions(refractionDimensions.x, refractionDimensions.y);
 			const float2 refractionRenderSize = float2(refractionDimensions) * FrameBuffer::DynamicResolutionParams1.xy;
@@ -275,11 +290,11 @@ namespace WaterSurface
 			{
 				const float2 refractionPixel = FrameBuffer::DynamicResolutionParams1.xy * (refractionUv / VPOSOffset.xy);
 				float refractedDepth;
-				const float2 refractedColumn = MeasureColumn(refractionPixel, VPOSOffset.zw + refractionUv, viewDirection, refractedDepth);
+				const float2 refractedColumn = MeasureColumn(refractionPixel, VPOSOffset.zw + refractionUv, input.WPosition.xyz, refractedDepth);
 				[branch] if (refractedColumn.x < 0.0)
 				{
 					// The offset lookup landed on something in front of the water: look straight through instead
-					refractionUv = FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw;
+					refractionUv = pixelUv;
 				}
 				else
 				{
@@ -327,7 +342,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float sceneDepth = 0.0;
 	[branch] if (WaterHasSceneDepth())
 	{
-		column = max(WaterSurface::MeasureColumn(screenPosition, FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw, viewDirection, sceneDepth), 0.0);
+		column = max(WaterSurface::MeasureColumn(screenPosition, FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw, positionWS, sceneDepth), 0.0);
 	}
 #		if defined(SPECULAR) || defined(UNDERWATER)
 	else if (WaterSurface::HasFlag(Permutation::WaterFlags::Depth) && WaterSurface::HasFlag(Permutation::WaterFlags::Vc))
@@ -556,8 +571,13 @@ PS_OUTPUT main(PS_INPUT input)
 #	endif
 
 #	if defined(STENCIL)
-	float3 viewDirection = normalize(input.WorldPosition.xyz);
-	float3 normal = normalize(cross(ddx_coarse(input.WorldPosition.xyz), ddy_coarse(input.WorldPosition.xyz)));
+	// ISWaterBlend sets the water's history weight from this mask, sized for the angle between the view and the
+	// water plane. It is measured on the rest surface: facets of displaced waves that slope away from the camera
+	// would drive it to zero or below, holding reflections that slide over the surface in history for many frames
+	// and dropping the blend where it turns negative.
+	const float3 restPosition = input.WorldPosition.xyz - input.SurfaceOffset;
+	float3 viewDirection = normalize(restPosition);
+	float3 normal = normalize(cross(ddx_coarse(restPosition), ddy_coarse(restPosition)));
 	float VdotN = dot(viewDirection, normal);
 	psout.WaterMask = float4(0, 0, VdotN, 0);
 

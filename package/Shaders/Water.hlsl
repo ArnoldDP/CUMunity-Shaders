@@ -112,53 +112,55 @@ struct VS_INPUT
 };
 #	endif
 
+#	if defined(PHYSICAL_WATER) && (defined(SPECULAR) || defined(UNDERWATER) || defined(STENCIL))
+#		include "PhysicalWater/WaterVertex.hlsli"
+#	else
 struct VS_OUTPUT
 {
-#	if defined(SPECULAR) || defined(UNDERWATER)
+#		if defined(SPECULAR) || defined(UNDERWATER)
 	float4 HPosition: SV_POSITION0;
-#		if !defined(UNIFIED_WATER)
+#			if !defined(UNIFIED_WATER)
 	float4 FogParam: COLOR0;
-#		endif
+#			endif
 	float4 WPosition: TEXCOORD0;
 	float4 TexCoord1: TEXCOORD1;
 	float4 TexCoord2: TEXCOORD2;
-#		if defined(WADING_RT) || defined(WADING) || (defined(FLOWMAP) && (defined(REFRACTIONS) || defined(BLEND_NORMALS))) || (defined(VERTEX_ALPHA_DEPTH) && defined(VC)) || ((defined(SPECULAR) && NUM_SPECULAR_LIGHTS == 0) && defined(FLOWMAP) /*!defined(NORMAL_TEXCOORD) && !defined(BLEND_NORMALS) && !defined(VC)*/)
+#			if defined(WADING_RT) || defined(WADING) || (defined(FLOWMAP) && (defined(REFRACTIONS) || defined(BLEND_NORMALS))) || (defined(VERTEX_ALPHA_DEPTH) && defined(VC)) || ((defined(SPECULAR) && NUM_SPECULAR_LIGHTS == 0) && defined(FLOWMAP) /*!defined(NORMAL_TEXCOORD) && !defined(BLEND_NORMALS) && !defined(VC)*/)
 	float4 TexCoord3: TEXCOORD3;
-#		endif
-// Physical Water's pixel shaders serve every flag combination of a technique, so its vertex shaders all write
-// the full set; unused members stay zero.
-#		if defined(FLOWMAP) || defined(PHYSICAL_WATER)
+#			endif
+#			if defined(FLOWMAP)
 	nointerpolation float2 TexCoord4: TEXCOORD4;
-#		endif
-#		if NUM_SPECULAR_LIGHTS == 0 || defined(PHYSICAL_WATER)
+#			endif
+#			if NUM_SPECULAR_LIGHTS == 0
 	float4 MPosition: TEXCOORD5;
+#			endif
 #		endif
-#	endif
 
-#	if defined(SIMPLE)
+#		if defined(SIMPLE)
 	float4 HPosition: SV_POSITION0;
 	float4 FogParam: COLOR0;
 	float4 WPosition: TEXCOORD0;
 	float4 TexCoord1: TEXCOORD1;
 	float4 TexCoord2: TEXCOORD2;
 	float4 MPosition: TEXCOORD5;
-#	endif
+#		endif
 
-#	if defined(LOD)
+#		if defined(LOD)
 	float4 HPosition: SV_POSITION0;
 	float4 FogParam: COLOR0;
 	float4 WPosition: TEXCOORD0;
 	float4 TexCoord1: TEXCOORD1;
-#	endif
+#		endif
 
-#	if defined(STENCIL)
+#		if defined(STENCIL)
 	float4 HPosition: SV_POSITION0;
 	float4 WorldPosition: POSITION1;
 	float4 PreviousWorldPosition: POSITION2;
-#	endif
+#		endif
 
 	float4 NormalsScale: TEXCOORD8;
 };
+#	endif
 
 #	ifdef VSHADER
 
