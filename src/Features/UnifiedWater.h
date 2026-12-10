@@ -127,6 +127,13 @@ struct UnifiedWater : OverlayFeature
 	/** @brief Installs engine hooks for water mesh replacement and worldspace handling. */
 	virtual void PostPostLoad() override;
 
+	/**
+	 * @brief The water type a Unified Water tile was built for. Tiles stay out of TESWaterSystem::waterObjects, so
+	 * features that shade water by type read it from the tile instead.
+	 * @return Null when @p a_object is not a Unified Water tile.
+	 */
+	static RE::TESWaterForm* GetTileWaterType(const RE::NiAVObject* a_object);
+
 	/** @brief The generated flow map texture, or null when none is loaded. */
 	ID3D11ShaderResourceView* GetFlowmapSRV() const
 	{
