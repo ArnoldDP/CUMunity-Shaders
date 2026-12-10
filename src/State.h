@@ -463,6 +463,7 @@ public:
 		IsGalaxyLayer = 1 << 25,
 		PlacedEffect = 1 << 26,
 		CharacterLightEquipment = 1 << 27,
+		ShallowWaterMesh = 1 << 28,
 		SnowInactive = 1 << 29,
 	};
 

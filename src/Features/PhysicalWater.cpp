@@ -35,6 +35,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	RiverSpeed,
 	ShallowWater,
 	Whitewater,
+	SimulateRapids,
 	WaterTypePresets)
 
 namespace
@@ -243,6 +244,10 @@ void PhysicalWater::DrawSettings()
 		ImGui::SliderFloat(T(TKEY("whitewater"), "Whitewater"), &settings.Whitewater, 0.0f, 4.0f, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::Text("%s", T(TKEY("whitewater_tooltip"), "How much whitewater the simulated flow breaks into where it runs fast, piles up, or shears past rocks and bodies."));
+
+		ImGui::Checkbox(T(TKEY("simulate_rapids"), "Simulate Rapids"), &settings.SimulateRapids);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", T(TKEY("simulate_rapids_tooltip"), "Hands the game's rapids, waterfall pools and creek riffles near you to the simulated flow: the river breaks over\nboulders beneath them and churns white, and their foam meshes fade out where the simulated water takes over."));
 	}
 }
 
@@ -711,10 +716,17 @@ void PhysicalWater::Prepass()
 	RunSimulation();
 	if (displacementActive)
 		UpdateTessellationData(previousValid);
+	// The Lighting and Effect shaders read the simulation's cover to fade the rapids it takes over; unbound while the
+	// simulation writes it
+	auto context = globals::d3d::context;
+	ID3D11ShaderResourceView* meshCover = nullptr;
+	context->PSSetShaderResources(kMeshCoverSlot, 1, &meshCover);
 	if (settings.ShallowWater && !showVanillaNormals)
-		shallowWater.Update(deltaTime, settings.Whitewater, settings.RiverSpeed);
+		shallowWater.Update(deltaTime, settings.Whitewater, settings.RiverSpeed, settings.SimulateRapids);
 	else
 		shallowWater.Deactivate();
+	meshCover = shallowWater.IsActive() ? shallowWater.GetCoverSRV() : nullptr;
+	context->PSSetShaderResources(kMeshCoverSlot, 1, &meshCover);
 
 	WaterCB water{};
 	for (uint32_t cascade = 0; cascade < kCascades; ++cascade)
@@ -904,6 +916,25 @@ void PhysicalWater::RestoreWaterResources()
 	savedShallowSurface = nullptr;
 	savedShallowCover = nullptr;
 	waterResourcesBound = false;
+}
+
+PhysicalWater::CommonBufferData PhysicalWater::GetCommonBufferData() const
+{
+	CommonBufferData data{};
+	if (loaded && shallowWater.IsActive() && settings.SimulateRapids) {
+		data.ShallowWindow = shallowWater.GetWindow();
+		data.ShallowLevelBase = shallowWater.GetLevelBase();
+	}
+	return data;
+}
+
+void PhysicalWater::SetupGeometry(RE::BSRenderPass* a_pass, bool a_effectShader)
+{
+	constexpr auto flag = static_cast<uint32_t>(State::ExtraShaderDescriptors::ShallowWaterMesh);
+	auto& descriptor = globals::state->permutationData.ExtraShaderDescriptor;
+	descriptor &= ~flag;
+	if (a_pass && shallowWater.ReplacesMesh(a_pass->geometry, a_effectShader))
+		descriptor |= flag;
 }
 
 void PhysicalWater::UpdateOptics()

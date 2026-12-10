@@ -99,6 +99,7 @@ namespace Permutation
 		static const uint IsGalaxyLayer = (1 << 25);
 		static const uint PlacedEffect = (1 << 26);
 		static const uint CharacterLightEquipment = (1 << 27);
+		static const uint ShallowWaterMesh = (1 << 28);  // a rapids foam or water shape Physical Water's flow simulation takes over
 		static const uint SnowInactive = (1u << 29);
 	}
 

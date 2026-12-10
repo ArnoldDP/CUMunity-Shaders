@@ -33,6 +33,8 @@ namespace
 	/** @brief Radius of the disc an actor pushes the water with, game units. */
 	constexpr float kMinBodyRadius = 8.0f;
 	constexpr float kMaxBodyRadius = 150.0f;
+	/** @brief Seconds after which the clock the rapids' eddies turn with starts over. */
+	constexpr float kClockPeriod = 1024.0f;
 }
 
 void ShallowWater::SetupResources()
@@ -145,6 +147,7 @@ bool ShallowWater::ShadersReady() const
 
 void ShallowWater::Deactivate()
 {
+	rapids.Clear();
 	active = false;
 	windowValid = false;
 	status = Status::Off;
@@ -317,7 +320,7 @@ void ShallowWater::Dispatch(ID3D11ComputeShader* a_shader, std::initializer_list
 	context->CSSetUnorderedAccessViews(0, static_cast<UINT>(std::min(a_targets.size(), kMaxViews)), noTargets.data(), nullptr);
 }
 
-void ShallowWater::Update(float a_deltaTime, float a_whitewater, float a_riverSpeed)
+void ShallowWater::Update(float a_deltaTime, float a_whitewater, float a_riverSpeed, bool a_rapids)
 {
 	auto tes = globals::game::tes;
 	if (!ShadersReady() || !tes || Util::IsInterior()) {
@@ -330,6 +333,20 @@ void ShallowWater::Update(float a_deltaTime, float a_whitewater, float a_riverSp
 	SimulationCB data{};
 	PlaceWindow(tes, camera, data);
 	GatherActors(data);
+
+	if (a_rapids) {
+		constexpr float side = kSize * kCellUnits;
+		rapids.Update(a_deltaTime, data.Origin, { data.Origin.x + side, data.Origin.y + side }, camera);
+	} else {
+		rapids.Clear();
+	}
+	const auto sources = rapids.GetSources();
+	data.SourceCount = static_cast<uint32_t>(std::min<size_t>(sources.size(), Rapids::kMaxSources));
+	for (uint32_t index = 0; index < data.SourceCount; ++index) {
+		data.Sources[3 * index] = sources[index].placement;
+		data.Sources[3 * index + 1] = sources[index].extent;
+		data.Sources[3 * index + 2] = sources[index].effect;
+	}
 
 	accumulator = std::min(accumulator + std::max(a_deltaTime, 0.0f), kSubstep * kMaxSubsteps);
 	const uint32_t substeps = static_cast<uint32_t>(accumulator / kSubstep);
@@ -360,6 +377,8 @@ void ShallowWater::Update(float a_deltaTime, float a_whitewater, float a_riverSp
 	levelBase = std::round(camera.z / kUnitsPerMetre);
 	data.LevelBase = levelBase;
 	data.RiverSpeed = std::clamp(a_riverSpeed, 0.0f, kMaxSpeed);
+	clock = std::fmod(clock + data.FrameTime, kClockPeriod);
+	data.Clock = clock;
 	simulationCB->Update(data);
 	lastData = data;
 
@@ -452,6 +471,7 @@ void ShallowWater::DrawDebug()
 
 	ImGui::Text(T(TKEY("debug_shallow_window"), "Window corner: %.0f, %.0f; %u substeps last frame"), lastData.Origin.x, lastData.Origin.y, lastSubsteps);
 	ImGui::Text(T(TKEY("debug_shallow_inputs"), "Actors in the water: %u; water level samples taken last frame: %u"), lastData.ActorCount, lastSampled);
+	ImGui::Text(T(TKEY("debug_shallow_rapids"), "Rapids meshes taken over: %u of %u in the window"), lastData.SourceCount, rapids.GetFoundCount());
 	ImGui::Text(T(TKEY("debug_shallow_sources"), "Riverbed: %s; current: %s"),
 		zenithAvailable ? T(TKEY("debug_shallow_bed_capture"), "Skylighting's top-down capture, else the terrain") : T(TKEY("debug_shallow_bed_terrain"), "the terrain"),
 		flowmapAvailable ? T(TKEY("debug_shallow_current_flowmap"), "Unified Water's flowmap") : T(TKEY("debug_shallow_current_none"), "none, still water"));

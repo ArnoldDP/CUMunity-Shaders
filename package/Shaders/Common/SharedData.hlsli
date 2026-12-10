@@ -853,6 +853,13 @@ namespace SharedData
 		float FarSky;
 	};
 
+	struct PhysicalWaterSettings
+	{
+		float4 ShallowWindow;    // Physical Water's flow simulation: xy = its window's south-west corner, game units; z = 1 / its size; w = 1 while it takes over rapids meshes
+		float ShallowLevelBase;  // metres; the water levels in its cover are relative to it
+		float3 Pad0;
+	};
+
 	cbuffer FeatureData : register(b6)
 	{
 		GrassLightingSettings grassLightingSettings;
@@ -890,6 +897,7 @@ namespace SharedData
 		IceCoverSettings iceCoverSettings;
 		WaterEffectsSettings waterEffectsSettings;
 		RadianceCascadesSettings radianceCascadesSettings;
+		PhysicalWaterSettings physicalWaterSettings;
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);

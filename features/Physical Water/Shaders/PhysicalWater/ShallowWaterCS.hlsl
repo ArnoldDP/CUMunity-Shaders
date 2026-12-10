@@ -1,7 +1,8 @@
 // Shallow-water simulation of the water around the camera (PhysicalWater/ShallowWater.hlsli describes the grid).
 //
 // Each frame ShallowWater::Update runs, in order:
-//   TERRAIN     moves the window with the camera, reads the riverbed and the river, and starts cells that entered it
+//   TERRAIN     moves the window with the camera, reads the riverbed and the river, starts cells that entered it, and
+//               works the rapids into the water: boulders under them, a stirred current, whitewater
 //   MOMENTUM    } once per substep: the face velocities, then the depths, so every substep is
 //   CONTINUITY  } a full step of the shallow-water equations
 //   FOAM        whitewater where the flow is turbulent, carried with the current; and the textures the water reads
@@ -20,11 +21,16 @@
 #	include "Skylighting/Skylighting.hlsli"
 #endif
 
+#if defined(TERRAIN)
+#	include "Common/Random.hlsli"
+#endif
+
 static const uint kSize = ShallowWater::kSize;
 static const float kCellUnits = ShallowWater::kCellUnits;
 static const float kCellMetres = ShallowWater::kCellMetres;
 static const uint kLevelCells = ShallowWater::kLevelCells;
 static const uint kMaxActors = ShallowWater::kMaxActors;
+static const uint kMaxSources = ShallowWater::kMaxSources;
 static const float kNoLevel = ShallowWater::kNoLevel;
 static const float kUnitsPerMetre = ShallowWater::kUnitsPerMetre;
 static const float kWetDepth = ShallowWater::kWetDepth;
@@ -45,10 +51,17 @@ cbuffer ShallowWaterCB : register(b0)
 	float FoamDecay;    // share of the whitewater left after this frame
 	uint ActorCount;
 	uint DebugView;
-	float2 Camera;                                // absolute camera position, game units
-	float LevelBase;                              // metres; the water levels written for the water shader are relative to it
-	float RiverSpeed;                             // m/s of a river at full flow strength
+	float2 Camera;     // absolute camera position, game units
+	float LevelBase;   // metres; the water levels written for the water shader are relative to it
+	float RiverSpeed;  // m/s of a river at full flow strength
+	uint SourceCount;  // rapids meshes handed to the simulation (Rapids::Source)
+	float Clock;       // seconds simulated, looping, for the eddies rapids stir
+	float2 Pad0;
 	float4 Actors[ShallowWater::kMaxActors * 2];  // [2n]: xy = absolute position, game units; z = radius, game units. [2n + 1]: xy = velocity, m/s
+	// [3n]: xy = absolute centre, game units; zw = cosine and sine of the angle from east to its local x axis.
+	// [3n + 1]: xy = half its size along its local axes, game units. [3n + 2]: x = whitewater, 1/s; y = roughness, the
+	// share of the depth its tallest boulders rise; z = stir, m/s; w = boil, m/s
+	float4 Sources[ShallowWater::kMaxSources * 3];
 };
 
 SamplerState LinearClamp : register(s0);
@@ -73,9 +86,19 @@ static const float kConvergenceOnset = 1.0;  // 1/s of convergence, water piling
 static const float kShearOnset = 2.0;        // 1/s of strain, as in a rock's wake, before it breaks the surface
 static const float kShearShare = 0.5;        // whitewater from strain relative to convergence
 static const float kMaxFoam = 1.5;
-static const float kWakeOnset = 0.3;  // m/s a body moves through the water before it churns it
-static const float kWakeFoam = 1.5;   // whitewater a body makes per m/s past that, relative to convergence
-static const float kWakeCells = 3.0;  // cells either side of a body's edge it churns
+static const float kWakeOnset = 0.3;          // m/s a body moves through the water before it churns it
+static const float kWakeFoam = 1.5;           // whitewater a body makes per m/s past that, relative to convergence
+static const float kWakeCells = 3.0;          // cells either side of a body's edge it churns
+static const float kSourceFeather = 0.5;      // share of a rapids footprint, by squared distance out to its edge, it fades in over
+static const float kBoulderCells = 6.0;       // cells between the boulders rapids lay on the bed
+static const float kBoulderDensity = 0.6;     // share of those places that have a boulder
+static const float kBoulderClearance = 0.08;  // metres of water left over the tallest boulder
+static const float kEddyMetres = 0.8;         // size of the eddies rapids stir, metres
+static const float kEddySeconds = 1.5;        // seconds over which they change
+static const float kStirTime = 2.0;           // seconds over which rapids spin their eddies up to their stir
+static const float kBoilTime = 0.5;           // seconds over which a fall's pool takes up its boil
+static const float kPatchMetres = 1.2;        // size of the patches rapids' whitewater comes in, metres
+static const float kPatchSeconds = 2.0;       // seconds over which they change
 
 /** Spare cells between a cell and the window's nearest edge. */
 float EdgeCells(int2 cell)
@@ -201,6 +224,82 @@ bool CapturedHeight(float2 position, float referenceZ, out float height)
 	return seen;
 }
 
+/** What the rapids over a point add to the water there (Rapids::Source). */
+struct SourceEffect
+{
+	float whitewater;  // 1/s
+	float roughness;   // share of the depth the tallest boulders rise
+	float stir;        // m/s
+	float2 boil;       // m/s, out from under a fall
+	float boilShare;   // how much the current is held to the boil
+};
+
+SourceEffect GatherSources(float2 position)
+{
+	SourceEffect effect = (SourceEffect)0;
+	[loop] for (uint index = 0; index < min(SourceCount, kMaxSources); index++)
+	{
+		const float4 placement = Sources[3 * index];
+		const float2 offset = position - placement.xy;
+		// The footprint is the ellipse inside the mesh's bound
+		const float2 local = float2(dot(offset, placement.zw), dot(offset, float2(-placement.w, placement.z))) / Sources[3 * index + 1].xy;
+		const float radiusSquared = dot(local, local);
+		[branch] if (radiusSquared < 1.0)
+		{
+			const float4 strength = Sources[3 * index + 2];
+			const float mask = saturate((1.0 - radiusSquared) / kSourceFeather);
+			effect.whitewater += mask * strength.x;
+			effect.roughness = max(effect.roughness, mask * strength.y);
+			effect.stir = max(effect.stir, mask * strength.z);
+			// The water a fall drives down spreads out from under it, fastest halfway to the pool's edge
+			const float2 outward = offset / max(length(offset), 1e-3);
+			effect.boil += outward * strength.w * sin(3.14159265 * sqrt(radiusSquared));
+			effect.boilShare = max(effect.boilShare, strength.w > 0.0 ? mask : 0.0);
+		}
+	}
+	return effect;
+}
+
+/** Height of the boulders rapids lay on the bed at a point, as a share of the tallest: scattered domes, fixed in the world. */
+float BoulderShare(float2 position)
+{
+	const float spacing = kBoulderCells * kCellUnits;
+	const int2 home = int2(floor(position / spacing));
+	float share = 0.0;
+	[unroll] for (int y = -1; y <= 1; y++)
+	{
+		[unroll] for (int x = -1; x <= 1; x++)
+		{
+			const int2 place = home + int2(x, y);
+			const float3 random = float3(Random::pcg3d(uint3(asuint(place), 0x5EEDu))) / 4294967295.0;
+			const float2 centre = (place + 0.15 + 0.7 * random.xy) * spacing;
+			const float radius = spacing * (0.3 + 0.35 * random.z);
+			const float height = 0.5 + 0.5 * frac(random.z * 7.31);
+			const float dome = saturate(1.0 - dot(position - centre, position - centre) / (radius * radius));
+			if (frac(random.x * 13.7 + random.y * 5.3) < kBoulderDensity)
+				share = max(share, height * dome * dome);
+		}
+	}
+	return share;
+}
+
+/** Eddies rapids stir at a point: the curl of slowly changing noise, so they neither gather nor drain water. About 1. */
+float2 Eddies(float2 position)
+{
+	const float3 p = float3(position / (kEddyMetres * kUnitsPerMetre), Clock / kEddySeconds);
+	const float step = 0.1;
+	const float dx = Random::perlinNoise(p + float3(step, 0.0, 0.0)) - Random::perlinNoise(p - float3(step, 0.0, 0.0));
+	const float dy = Random::perlinNoise(p + float3(0.0, step, 0.0)) - Random::perlinNoise(p - float3(0.0, step, 0.0));
+	return float2(dy, -dx) / (2.0 * step);
+}
+
+/** Patchiness of rapids' whitewater at a point, 0.35 to 1. */
+float Patches(float2 position)
+{
+	const float3 p = float3(position / (kPatchMetres * kUnitsPerMetre), Clock / kPatchSeconds + 17.0);
+	return 0.35 + 0.65 * saturate(0.5 + Random::perlinNoise(p));
+}
+
 [numthreads(8, 8, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {
 	const int2 cell = int2(dispatchID.xy);
 	const float2 position = WorldPosition(cell + 0.5);
@@ -235,6 +334,15 @@ bool CapturedHeight(float2 position, float referenceZ, out float height)
 		const bool floats = hasLevel && captured > level - kFloatBelow && captured < level + kFloatAbove;
 		bed = spans || floats ? fallback : captured;
 	}
+	// Rapids lay boulders on the bed for the river to break over, always under some water
+	SourceEffect sources = (SourceEffect)0;
+	[branch] if (hasLevel && SourceCount > 0)
+		sources = GatherSources(position);
+	[branch] if (sources.roughness > 0.0 && level > bed)
+	{
+		const float depth = level - bed;
+		bed += min(depth * sources.roughness * BoulderShare(position), max(depth - kBoulderClearance, 0.0));
+	}
 	// Each reading moves the bed part of the way, so the capture's texels shifting under the camera leave no ripples
 	if (kept)
 		bed = lerp(oldTerrain.x, bed, BedBlend);
@@ -246,6 +354,14 @@ bool CapturedHeight(float2 position, float referenceZ, out float height)
 		// Keep the surface where it was as the bed under it moves
 		state = oldState;
 		state.x = max(oldState.x + oldTerrain.x - bed, 0.0);
+		// Rapids stir eddies into the current, a fall's pool boils out from under it, and both churn the water white
+		[branch] if (state.x >= kDryDepth && (sources.whitewater > 0.0 || sources.stir > 0.0 || sources.boilShare > 0.0))
+		{
+			state.yz += sources.stir * Eddies(position) * (FrameTime / kStirTime);
+			state.yz += (current + sources.boil - state.yz) * sources.boilShare * (1.0 - exp(-FrameTime / kBoilTime));
+			state.yz = clamp(state.yz, -kMaxSpeed, kMaxSpeed);
+			state.w += FoamGain * sources.whitewater * Patches(position) * FrameTime;
+		}
 	} else {
 		state = float4(hasLevel ? max(level - bed, 0.0) : 0.0, current, 0.0);
 	}

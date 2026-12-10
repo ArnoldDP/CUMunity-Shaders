@@ -16,6 +16,7 @@ namespace ShallowWater
 	static const float kCellMetres = 0.1;  // the same, metres
 	static const uint kLevelCells = 8;     // Mirrors ShallowWater::kLevelCells: cells per water level sample
 	static const uint kMaxActors = 16;     // Mirrors ShallowWater::kMaxActors
+	static const uint kMaxSources = 48;    // Mirrors Rapids::kMaxSources: rapids meshes handed to the simulation at once
 	static const float kNoLevel = -1.0e6;  // Mirrors ShallowWater::kNoLevel: no water at a level sample
 	static const float kUnitsPerMetre = 70.0;
 

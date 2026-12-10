@@ -28,6 +28,7 @@
 #include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
 #include "Features/NightEye.h"
+#include "Features/PhysicalWater.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralNightSky.h"
 #include "Features/RainRefraction.h"
@@ -283,6 +284,8 @@ namespace LightingExtensions
 			globals::features::reverseZ.SetSkinnedGeometry(pass->geometry && pass->geometry->GetGeometryRuntimeData().skinInstance != nullptr);
 			if (globals::features::nightEye.loaded)
 				globals::features::nightEye.SetupGeometry(pass);
+			if (globals::features::physicalWater.loaded)
+				globals::features::physicalWater.SetupGeometry(pass, false);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -308,6 +311,8 @@ namespace EffectExtensions
 				globals::state->permutationData.ExtraShaderDescriptor |= placedEffect;
 			if (globals::features::nightEye.loaded)
 				globals::features::nightEye.SetupGeometry(pass);
+			if (globals::features::physicalWater.loaded)
+				globals::features::physicalWater.SetupGeometry(pass, true);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

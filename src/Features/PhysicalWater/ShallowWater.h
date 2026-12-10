@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Rapids.h"
 
 // C4324: the 16-byte-aligned SimulationCB member pads ShallowWater.
 #pragma warning(push)
@@ -14,7 +15,7 @@
  * whitewater where it runs fast and turbulent. The water is held to the game's own: its level, sampled here from the
  * game's water at a coarser grid of points, and its current, Unified Water's flowmap. The riverbed comes from
  * Skylighting's top-down capture of the scene where that has one, else the terrain. Actors standing or swimming in
- * the water push it aside.
+ * the water push it aside, and the game's rapids meshes inside the window are handed to it (Rapids.h).
  *
  * The water pixel shader reads the current, the slope of the water piled above or drawn below its level, and the
  * whitewater (PhysicalWater/ShallowWater.hlsli). Exteriors only: interiors keep the plain Physical Water surface.
@@ -55,9 +56,13 @@ public:
 		float2 Camera;
 		float LevelBase;
 		float RiverSpeed;
+		uint32_t SourceCount;
+		float Clock;
+		float2 Pad0;
 		float4 Actors[kMaxActors * 2];
+		float4 Sources[Rapids::kMaxSources * 3];
 	};
-	static_assert(sizeof(SimulationCB) == 592);
+	static_assert(sizeof(SimulationCB) == 2912);
 
 	/** @brief Creates the simulation's textures and compiles its passes. */
 	void SetupResources();
@@ -71,12 +76,15 @@ public:
 	 * @param a_deltaTime Unpaused game time since the last frame, seconds
 	 * @param a_whitewater Scale on the whitewater turbulence makes
 	 * @param a_riverSpeed Current of a river at full flow strength, m/s
+	 * @param a_rapids Hand the rapids meshes inside the window to the simulation
 	 */
-	void Update(float a_deltaTime, float a_whitewater, float a_riverSpeed);
+	void Update(float a_deltaTime, float a_whitewater, float a_riverSpeed, bool a_rapids);
 	/** @brief Stops the water shader reading the simulation, and starts it afresh when it next runs. */
 	void Deactivate();
 	/** @brief The simulation has run this frame and the water shader reads it. */
 	bool IsActive() const { return active; }
+	/** @brief Whether a draw is a foam or water shape of a rapids mesh the simulation draws instead (Rapids::Replaces). */
+	bool ReplacesMesh(RE::BSGeometry* a_geometry, bool a_effectShader) const { return active && rapids.Replaces(a_geometry, a_effectShader); }
 
 	/** @brief For the water shader: xy = the window's south-west corner, game units; z = 1 / its size; w = 1 while active. */
 	float4 GetWindow() const;
@@ -154,6 +162,9 @@ private:
 	/** @brief Game time not yet simulated, seconds: less than a substep. */
 	float accumulator = 0.0f;
 	float levelBase = 0.0f;
+	/** @brief Seconds simulated, looping, for the eddies rapids stir. */
+	float clock = 0.0f;
+	Rapids rapids;
 	SimulationCB lastData{};
 
 	int debugView = 0;

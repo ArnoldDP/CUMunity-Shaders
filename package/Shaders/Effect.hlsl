@@ -497,6 +497,10 @@ cbuffer PerGeometry : register(b2)
 #		include "IceCover/IceCover.hlsli"
 #	endif
 
+#	if defined(PHYSICAL_WATER)
+#		include "PhysicalWater/MeshCover.hlsli"
+#	endif
+
 /** @brief Share of an authored, unlit colour kept under the given light: all of it from unit luminance up, proportionally less below. */
 float GetAuthoredColorScale(float3 light)
 {
@@ -981,6 +985,12 @@ PS_OUTPUT main(PS_INPUT input)
 		const float3 matchedFire = displayedLuminance > 1e-6 ? displayedFire * (Color::RGBToLuminance(baseColor.xyz) / displayedLuminance) : baseColor.xyz;
 		baseColor.xyz = lerp(baseColor.xyz, matchedFire, fireColorPreservation);
 	}
+
+#	if defined(PHYSICAL_WATER)
+	// Rapids foam and water the flow simulation draws instead
+	[branch] if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::ShallowWaterMesh)
+		alpha *= 1.0 - PhysicalWater::GetMeshCover(input.WorldPosition.xyz);
+#	endif
 
 #	if !defined(MOTIONVECTORS_NORMALS)
 	if (alpha * fogMul.w - AlphaTestRefRS < 0) {

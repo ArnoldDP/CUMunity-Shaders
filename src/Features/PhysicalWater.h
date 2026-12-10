@@ -25,7 +25,9 @@
  *
  * Within about 25 m of the camera a shallow-water simulation (PhysicalWater/ShallowWater.h)
  * carries the waves with its own current, which flows around rocks and bodies, tilts the
- * surface where water piles against them, and breaks into whitewater where it runs fast.
+ * surface where water piles against them, and breaks into whitewater where it runs fast. It
+ * takes over the game's rapids meshes there: the river breaks over boulders beneath them, and
+ * their foam fades out where the simulated water covers it (PhysicalWater/Rapids.h).
  *
  * The water column's colour and clarity, and the fetch, come from a preset per water type
  * (PhysicalWater/WaterOptics.h, PhysicalWater/WaterTypes.h), uploaded for each water draw. A
@@ -54,6 +56,8 @@ struct PhysicalWater : Feature
 	/** @brief Pixel shader slots of the flow simulation's current and slope, and its whitewater and weight; free in Water.hlsl. */
 	static constexpr uint32_t kShallowSurfaceSlot = 117;
 	static constexpr uint32_t kShallowCoverSlot = 118;
+	/** @brief Pixel shader slot of the flow simulation's cover for the Lighting and Effect shaders, which fade the rapids meshes it takes over; free in both. */
+	static constexpr uint32_t kMeshCoverSlot = 58;
 	/**
 	 * @brief Largest share of a cascade's waves a water body may carry beyond the simulated sea's. A short fetch puts
 	 * more energy in the shortest waves than a long one, so a lake's ripples are rougher than the sea's.
@@ -89,7 +93,11 @@ struct PhysicalWater : Feature
 	virtual inline std::string GetShortName() override { return "PhysicalWater"; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kWater; }
 	virtual inline std::string_view GetShaderDefineName() override { return "PHYSICAL_WATER"; }
-	virtual inline bool HasShaderDefine(RE::BSShader::Type type) override { return type == RE::BSShader::Type::Water; }
+	virtual inline bool HasShaderDefine(RE::BSShader::Type type) override
+	{
+		// Lighting and Effect fade the rapids meshes the flow simulation takes over (PhysicalWater/MeshCover.hlsli)
+		return type == RE::BSShader::Type::Water || type == RE::BSShader::Type::Lighting || type == RE::BSShader::Type::Effect;
+	}
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
 		return { T("feature.physical_water.description", "Replaces vanilla water with a simulated sea whose waves follow the weather's wind, lit by a physically based water shader."),
@@ -129,6 +137,8 @@ struct PhysicalWater : Feature
 		bool ShallowWater = true;
 		/** @brief Scale on the whitewater the simulated flow breaks into. */
 		float Whitewater = 1.0f;
+		/** @brief Hands the rapids meshes near the camera to the flow simulation. */
+		bool SimulateRapids = true;
 		/** @brief Presets the user picked, by PhysicalWaterTypes::GetKey; water types not listed use their automatic preset. */
 		std::map<std::string, int> WaterTypePresets;
 	} settings;
@@ -180,6 +190,15 @@ struct PhysicalWater : Feature
 		float Pad0;
 	};
 	static_assert(sizeof(WaterCB) == 96);
+
+	/** @brief Mirrors PhysicalWaterSettings in Common/SharedData.hlsli, for the Lighting and Effect shaders. */
+	struct alignas(16) CommonBufferData
+	{
+		float4 ShallowWindow;  // ShallowWater::GetWindow, w = 0 while no rapids mesh is taken over
+		float ShallowLevelBase;
+		float Pad0[3];
+	};
+	static_assert(sizeof(CommonBufferData) == 32);
 
 	/** @brief Mirrors TessellationCB in PhysicalWater/Tessellation.hlsl. */
 	struct alignas(16) TessellationCB
@@ -234,6 +253,16 @@ struct PhysicalWater : Feature
 	void BindWaterResources();
 	/** @brief Puts back the slots BindWaterResources replaced. */
 	void RestoreWaterResources();
+
+	/** @brief The flow simulation's window, for the Lighting and Effect shaders to fade the rapids meshes it takes over. */
+	CommonBufferData GetCommonBufferData() const;
+	/**
+	 * @brief Flags a Lighting or Effect draw that is a foam or water shape of a rapids mesh the flow simulation takes over,
+	 * so its shader fades it where the simulation covers the water (State::ExtraShaderDescriptors::ShallowWaterMesh).
+	 * @param a_pass The draw
+	 * @param a_effectShader The draw uses the Effect shader rather than the Lighting shader
+	 */
+	void SetupGeometry(RE::BSRenderPass* a_pass, bool a_effectShader);
 
 	/**
 	 * @brief Routes the current water draw through the displacement stages.
