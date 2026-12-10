@@ -34,6 +34,7 @@ struct PhysicalWater : Feature
 	static constexpr std::array<float, kCascades> kCalmnessExponents = { 2.0f, 1.0f, 0.5f };
 	/** @brief Pixel shader slots the water draws read; free in Water.hlsl. */
 	static constexpr uint32_t kSlopeSlot = 112;
+	static constexpr uint32_t kDisplacementSlot = 113;
 	static constexpr uint32_t kConstantBufferSlot = 7;
 	/** @brief The water vertex shader's PerGeometry slot (World, PreviousWorld, WorldViewProj), which the domain stage shares. */
 	static constexpr uint32_t kPerGeometrySlot = 2;
@@ -96,6 +97,7 @@ struct PhysicalWater : Feature
 		float TrianglePixels = 12.0f;
 		float DisplacementDistance = 300.0f;
 		float ShoreDepth = 2.0f;
+		float ShoreFoam = 1.0f;
 	} settings;
 
 	struct alignas(16) CascadeParams
@@ -138,8 +140,10 @@ struct PhysicalWater : Feature
 		float ReferenceAmplitude;
 		uint Active;
 		float CrestScattering;
+		float ShoreFoam;
+		float Pad0[3];
 	};
-	static_assert(sizeof(WaterCB) == 64);
+	static_assert(sizeof(WaterCB) == 80);
 
 	/** @brief Mirrors TessellationCB in PhysicalWater/Tessellation.hlsl. */
 	struct alignas(16) TessellationCB
@@ -218,8 +222,15 @@ private:
 	void UpdateSpectrum(const SimulationCB& data);
 	void RunSimulation();
 	void RenderDebugView();
-	/** @brief Significant wave height (4 standard deviations of the surface), metres. Mirrors SpectrumCS. */
-	static float SignificantWaveHeight(const SimulationCB& data);
+	/**
+	 * @brief Significant wave height (4 standard deviations of the surface) of each cascade's band of the spectrum,
+	 * metres. Mirrors SpectrumCS. The bands carry independent waves, so their variances add.
+	 */
+	static std::array<float, kCascades> CascadeWaveHeights(const SimulationCB& data);
+	/** @brief Significant wave height of the whole spectrum, metres. */
+	static float SignificantWaveHeight(const std::array<float, kCascades>& a_cascadeHeights);
+	/** @brief Recomputes the wave heights when the spectrum inputs of lastData have changed. */
+	void UpdateWaveHeights();
 
 	eastl::unique_ptr<Texture2D> texSpectrum;
 	eastl::unique_ptr<Texture2D> texRowsAB;
@@ -257,6 +268,7 @@ private:
 	bool displacementActive = false;
 
 	ID3D11ShaderResourceView* savedSlope = nullptr;
+	ID3D11ShaderResourceView* savedDisplacement = nullptr;
 	ID3D11Buffer* savedConstantBuffer = nullptr;
 	bool waterResourcesBound = false;
 
@@ -277,6 +289,8 @@ private:
 	DrawStats drawStats;
 	DrawStats lastDrawStats;
 
+	/** @brief Significant wave height of each cascade for the spectrum inputs in waveHeightData, metres; the water shader scales its crests and shore breaking by them. */
+	std::array<float, kCascades> cascadeWaveHeights{};
 	/** @brief Significant wave height of the spectrum inputs in waveHeightData, metres; bounds the displacement. */
 	float significantWaveHeight = 0.0f;
 	SimulationCB waveHeightData{};

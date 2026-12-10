@@ -58,7 +58,6 @@ Texture2D<float> SceneDepth : register(t2);                  // opaque depth bef
 SamplerState DisplacementSampler : register(s0);
 
 static const float kTexels = 256.0;           // Mirrors PhysicalWater::kSize
-static const float kUnitsPerMetre = 70.0;     // Mirrors PhysicalWater::kUnitsPerMetre
 static const float kMaxTessellation = 64.0;   // D3D11 limit
 static const float kCameraClearance = 20.0;   // gap kept between the camera and the surface, game units
 static const float kCameraDuckInner = 96.0;   // horizontal distance from the camera where the gap holds in full
@@ -237,7 +236,7 @@ float3 SimulatedOffset(Texture2DArray<float4> field, float3 rest, float calmness
 		const float presence = pow(calmness, scale.z);
 		offset += field.SampleLevel(DisplacementSampler, float3(position * scale.x, cascade), mip).xyz * presence;
 	}
-	return offset * kUnitsPerMetre;
+	return offset * PhysicalWater::kUnitsPerMetre;
 }
 
 /**

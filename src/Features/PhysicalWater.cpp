@@ -26,7 +26,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Displacement,
 	TrianglePixels,
 	DisplacementDistance,
-	ShoreDepth)
+	ShoreDepth,
+	ShoreFoam)
 
 namespace
 {
@@ -83,6 +84,7 @@ void PhysicalWater::LoadSettings(json& o_json)
 	settings.TrianglePixels = std::clamp(settings.TrianglePixels, 4.0f, 64.0f);
 	settings.DisplacementDistance = std::clamp(settings.DisplacementDistance, 50.0f, 1000.0f);
 	settings.ShoreDepth = std::clamp(settings.ShoreDepth, 0.0f, 10.0f);
+	settings.ShoreFoam = std::clamp(settings.ShoreFoam, 0.0f, 2.0f);
 }
 
 void PhysicalWater::SaveSettings(json& o_json)
@@ -161,6 +163,10 @@ void PhysicalWater::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("foam_lifetime_tooltip"), "How long foam takes to fade after a wave breaks."));
 
+	ImGui::SliderFloat(T(TKEY("shore_foam"), "Shore Foam"), &settings.ShoreFoam, 0.0f, 2.0f, "%.2f");
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("shore_foam_tooltip"), "Foam where waves break in shallow water. Higher values let them break in deeper water, widening the surf.\nWaves break once they are taller than about four fifths of the water depth, so calm water has little surf."));
+
 	ImGui::SliderFloat(T(TKEY("crest_scattering"), "Crest Scattering"), &settings.CrestScattering, 0.0f, 4.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("crest_scattering_tooltip"), "Sunlight shining through thin wave crests when you look toward the sun."));
@@ -199,7 +205,10 @@ void PhysicalWater::DrawDebugSection()
 	const float windDegrees = std::atan2(data.WindDirection.y, data.WindDirection.x) * 180.0f / kPi;
 	ImGui::Text(T(TKEY("debug_wind"), "Wind: %.1f m/s toward %.0f degrees"), data.WindSpeed, windDegrees);
 	ImGui::Text(T(TKEY("debug_peak_wavelength"), "Peak wavelength: %.1f m"), 2.0f * kPi * kGravity / (peakOmega * peakOmega));
-	ImGui::Text(T(TKEY("debug_wave_height"), "Significant wave height: %.2f m"), SignificantWaveHeight(data));
+	static_assert(kCascades == 3, "the per-cascade wave height line prints three cascades");
+	const auto cascadeHeights = CascadeWaveHeights(data);
+	ImGui::Text(T(TKEY("debug_wave_height"), "Significant wave height: %.2f m"), SignificantWaveHeight(cascadeHeights));
+	ImGui::Text(T(TKEY("debug_cascade_wave_heights"), "Per cascade: %.2f, %.2f, %.2f m"), cascadeHeights[0], cascadeHeights[1], cascadeHeights[2]);
 	ImGui::Text(T(TKEY("debug_status"), "Simulation: %s"), !ShadersReady() ? T(TKEY("debug_status_failed"), "shaders failed to compile") : simulated ? T(TKEY("debug_status_running"), "running") :
 																																					   T(TKEY("debug_status_idle"), "idle, no water drawn"));
 
@@ -248,30 +257,58 @@ void PhysicalWater::DrawDebugSection()
 
 #undef I18N_KEY_PREFIX
 
-float PhysicalWater::SignificantWaveHeight(const SimulationCB& data)
+std::array<float, PhysicalWater::kCascades> PhysicalWater::CascadeWaveHeights(const SimulationCB& data)
 {
 	const auto [alpha, peakOmega] = SeaState(data);
 	const float gamma = std::max(data.PeakSharpening, 1.0f);
-	const float omegaMin = Dispersion(2.0f * kPi / kCascadeLengths[0], data.Depth);
-	const float omegaMax = Dispersion(kPi * kSize / kCascadeLengths[kCascades - 1], data.Depth);
 
-	// Integrate S(w) Phi(w) on a logarithmic grid; directional spreading integrates to one
-	constexpr int kSteps = 2048;
-	const float logStep = std::log(omegaMax / omegaMin) / kSteps;
-	double variance = 0.0;
-	for (int i = 0; i < kSteps; ++i) {
-		const float omega = omegaMin * std::exp((i + 0.5f) * logStep);
-		const float sigma = omega <= peakOmega ? 0.07f : 0.09f;
-		const float offset = omega - peakOmega;
-		const float r = std::exp(-offset * offset / (2.0f * sigma * sigma * peakOmega * peakOmega));
-		const float ratio = peakOmega / omega;
-		const float jonswap = alpha * kGravity * kGravity / std::pow(omega, 5.0f) * std::exp(-1.25f * std::pow(ratio, 4.0f)) * std::pow(gamma, r);
-		const float omegaH = omega * std::sqrt(data.Depth / kGravity);
-		const float attenuation = omegaH <= 1.0f ? 0.5f * omegaH * omegaH : omegaH < 2.0f ? 1.0f - 0.5f * (2.0f - omegaH) * (2.0f - omegaH) :
-		                                                                                    1.0f;
-		variance += jonswap * attenuation * omega * logStep;
+	std::array<float, kCascades> heights{};
+	for (uint32_t cascade = 0; cascade < kCascades; ++cascade) {
+		// The cascade's band of wavenumbers, from its longest representable wave
+		const auto& band = data.Cascades[cascade];
+		const float kMin = std::max(band.KMin, 2.0f * kPi / band.Length);
+		const float omegaMin = Dispersion(kMin, data.Depth);
+		const float omegaMax = Dispersion(band.KMax, data.Depth);
+		if (!(omegaMax > omegaMin))
+			continue;
+
+		// Integrate S(w) Phi(w) on a logarithmic grid; directional spreading integrates to one
+		constexpr int kSteps = 1024;
+		const float logStep = std::log(omegaMax / omegaMin) / kSteps;
+		double variance = 0.0;
+		for (int i = 0; i < kSteps; ++i) {
+			const float omega = omegaMin * std::exp((i + 0.5f) * logStep);
+			const float sigma = omega <= peakOmega ? 0.07f : 0.09f;
+			const float offset = omega - peakOmega;
+			const float r = std::exp(-offset * offset / (2.0f * sigma * sigma * peakOmega * peakOmega));
+			const float ratio = peakOmega / omega;
+			const float jonswap = alpha * kGravity * kGravity / std::pow(omega, 5.0f) * std::exp(-1.25f * std::pow(ratio, 4.0f)) * std::pow(gamma, r);
+			const float omegaH = omega * std::sqrt(data.Depth / kGravity);
+			const float attenuation = omegaH <= 1.0f ? 0.5f * omegaH * omegaH : omegaH < 2.0f ? 1.0f - 0.5f * (2.0f - omegaH) * (2.0f - omegaH) :
+			                                                                                    1.0f;
+			variance += jonswap * attenuation * omega * logStep;
+		}
+		heights[cascade] = 4.0f * std::sqrt(static_cast<float>(variance)) * data.Amplitude;
 	}
-	return 4.0f * std::sqrt(static_cast<float>(variance)) * data.Amplitude;
+	return heights;
+}
+
+float PhysicalWater::SignificantWaveHeight(const std::array<float, kCascades>& a_cascadeHeights)
+{
+	float sum = 0.0f;
+	for (float height : a_cascadeHeights)
+		sum += height * height;
+	return std::sqrt(sum);
+}
+
+void PhysicalWater::UpdateWaveHeights()
+{
+	if (waveHeightValid && !SpectrumInputsDiffer(lastData, waveHeightData))
+		return;
+	cascadeWaveHeights = CascadeWaveHeights(lastData);
+	significantWaveHeight = SignificantWaveHeight(cascadeWaveHeights);
+	waveHeightData = lastData;
+	waveHeightValid = true;
 }
 
 void PhysicalWater::SetupResources()
@@ -482,6 +519,7 @@ void PhysicalWater::Prepass()
 	lastSimulatedFrame = frame;
 
 	lastData = BuildSimulationData(deltaTime);
+	UpdateWaveHeights();
 	displacementActive = settings.Displacement && !showVanillaNormals && !REL::Module::IsVR() && texDisplacementPrevious && tessellationCB && drawCB;
 	// The stencil pass's motion vectors read where last frame's waves put the surface
 	if (displacementActive && simulated)
@@ -492,21 +530,17 @@ void PhysicalWater::Prepass()
 
 	WaterCB water{};
 	for (uint32_t cascade = 0; cascade < kCascades; ++cascade)
-		water.CascadeScale[cascade] = { 1.0f / (kCascadeLengths[cascade] * kUnitsPerMetre), 1.0f, kCalmnessExponents[cascade], 0.0f };
+		water.CascadeScale[cascade] = { 1.0f / (kCascadeLengths[cascade] * kUnitsPerMetre), 1.0f, kCalmnessExponents[cascade], cascadeWaveHeights[cascade] };
 	water.NormalStrength = settings.NormalStrength;
 	water.ReferenceAmplitude = settings.ReferenceAmplitude;
 	water.Active = showVanillaNormals ? 0u : 1u;
 	water.CrestScattering = settings.CrestScattering;
+	water.ShoreFoam = settings.ShoreFoam;
 	waterCB->Update(water);
 }
 
 void PhysicalWater::UpdateTessellationData(uint32_t a_previousValid)
 {
-	if (!waveHeightValid || SpectrumInputsDiffer(lastData, waveHeightData)) {
-		significantWaveHeight = SignificantWaveHeight(lastData);
-		waveHeightData = lastData;
-		waveHeightValid = true;
-	}
 	const float fadeEnd = settings.DisplacementDistance * kUnitsPerMetre;
 	const float waveBound = significantWaveHeight * kUnitsPerMetre * kDisplacementBound;
 	const TessellationCB data{
@@ -625,11 +659,14 @@ void PhysicalWater::BindWaterResources()
 
 	auto context = globals::d3d::context;
 	context->PSGetShaderResources(kSlopeSlot, 1, &savedSlope);
+	context->PSGetShaderResources(kDisplacementSlot, 1, &savedDisplacement);
 	context->PSGetConstantBuffers(kConstantBufferSlot, 1, &savedConstantBuffer);
 
 	ID3D11ShaderResourceView* slope = texSlope->srv.get();
+	ID3D11ShaderResourceView* displacement = texDisplacement->srv.get();
 	ID3D11Buffer* cb = waterCB->CB();
 	context->PSSetShaderResources(kSlopeSlot, 1, &slope);
+	context->PSSetShaderResources(kDisplacementSlot, 1, &displacement);
 	context->PSSetConstantBuffers(kConstantBufferSlot, 1, &cb);
 	waterResourcesBound = true;
 }
@@ -641,12 +678,16 @@ void PhysicalWater::RestoreWaterResources()
 
 	auto context = globals::d3d::context;
 	context->PSSetShaderResources(kSlopeSlot, 1, &savedSlope);
+	context->PSSetShaderResources(kDisplacementSlot, 1, &savedDisplacement);
 	context->PSSetConstantBuffers(kConstantBufferSlot, 1, &savedConstantBuffer);
 	if (savedSlope)
 		savedSlope->Release();
+	if (savedDisplacement)
+		savedDisplacement->Release();
 	if (savedConstantBuffer)
 		savedConstantBuffer->Release();
 	savedSlope = nullptr;
+	savedDisplacement = nullptr;
 	savedConstantBuffer = nullptr;
 	waterResourcesBound = false;
 }

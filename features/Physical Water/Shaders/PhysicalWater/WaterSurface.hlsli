@@ -17,7 +17,8 @@
 // - Body: the scene behind, attenuated per channel along its path through the water, plus the
 //   light the water column scatters back. The deep colour sets both: the channels it lacks are
 //   the ones the water absorbs first, which is why deep water takes on that colour.
-// - Foam where the simulated surface folds over, and sunlight through thin wave crests.
+// - Foam where the simulated surface folds over and where waves break in shallow water, and
+//   sunlight through the thin tops of wave crests.
 
 #ifndef PHYSICAL_WATER_SURFACE_HLSLI
 #define PHYSICAL_WATER_SURFACE_HLSLI
@@ -31,7 +32,10 @@ namespace WaterSurface
 	static const float kMaxAbsorptionRatio = 8.0;        // fastest absorption relative to the clearest channel
 	static const float kOpaquePath = 1e6;                // water path, game units, with nothing visible behind it
 	static const float kFoamAlbedo = 0.8;
-	static const float kCrestScattering = 4.0;
+	static const float kCrestScattering = 8.0;
+	static const float kMinWaveHeight = 0.05;  // significant wave height, metres, below which water forms no crests and no surf
+	static const float kBreakingRatio = 0.78;  // wave height over water depth at which a wave breaks (McCowan 1894)
+	static const float kFoamEdge = 0.1;        // softness of the shore foam's edges
 
 	bool HasFlag(uint flag)
 	{
@@ -53,6 +57,9 @@ namespace WaterSurface
 		float3 normal;
 		float roughness;  // perceptual GGX roughness: alpha = roughness^2
 		float foam;       // fraction of the pixel covered by foam
+		float height;     // height of the surface above the mean water level, metres
+		float waveHeight;  // significant wave height of the water's waves, metres
+		float ripple;      // the finest waves' height in standard deviations
 	};
 
 	/** Mirrors the noise normals of Water.hlsl's GetWaterNormal: three scrolling normal maps weighted by the water type's amplitudes. */
@@ -120,6 +127,9 @@ namespace WaterSurface
 	{
 		SurfaceData surface;
 		surface.foam = 0.0;
+		surface.height = 0.0;
+		surface.waveHeight = 0.0;
+		surface.ripple = 0.0;
 		const float4 amplitude = NormalsAmplitude;
 
 		float3 normal = float3(0, 0, 1);
@@ -136,6 +146,9 @@ namespace WaterSurface
 				normal = normalize(float3(-simulated.slope, 1.0));
 				variance = simulated.variance;
 				surface.foam = simulated.foam;
+				surface.height = simulated.height;
+				surface.waveHeight = simulated.waveHeight;
+				surface.ripple = simulated.ripple;
 			}
 			else
 			{
@@ -157,6 +170,8 @@ namespace WaterSurface
 			normal = normalize(lerp(normal, flowNormal, weight));
 			variance = lerp(variance, NoiseVariance(), weight);
 			surface.foam *= 1.0 - weight;
+			surface.height *= 1.0 - weight;
+			surface.waveHeight *= 1.0 - weight;
 		}
 
 		// Ripples the engine simulates around wading actors (mirrors GetWaterNormal)
@@ -237,6 +252,35 @@ namespace WaterSurface
 			column = kOpaquePath;
 #		endif
 		return column;
+	}
+
+	/** How far up its wave this point of the surface sits: 0 at the mean water level and below, 1 at a typical crest. */
+	float CrestElevation(SurfaceData surface)
+	{
+		return saturate(surface.height / max(0.5 * surface.waveHeight, kMinWaveHeight));
+	}
+
+	/**
+	 * Foam where waves break in shallow water. A wave breaks once it is taller than about 0.78 of the water depth
+	 * (McCowan 1894). Wave heights in a sea follow a Rayleigh distribution, under which exp(-2 (x / Hs)^2) of the
+	 * waves are taller than x, so that is the share breaking at a given depth. They break at their crests, and the
+	 * finest waves break the foam into patches that move with the water.
+	 * @param depth Depth of the bottom below the surface, metres
+	 * @return Fraction of the pixel covered by foam
+	 */
+	float ShoreFoam(SurfaceData surface, float depth)
+	{
+		const float breakingHeight = surface.waveHeight * PhysicalWater::ShoreFoam;
+		float foam = 0.0;
+		[branch] if (breakingHeight >= kMinWaveHeight)
+		{
+			const float ratio = kBreakingRatio * max(depth, 0.0) / breakingHeight;
+			const float breaking = exp(-2.0 * ratio * ratio);
+			const float crest = smoothstep(-0.5, 1.0, surface.height / max(0.5 * surface.waveHeight, kMinWaveHeight));
+			const float threshold = 0.5 + 0.25 * clamp(surface.ripple, -2.0, 2.0);
+			foam = smoothstep(threshold - kFoamEdge, threshold + kFoamEdge, breaking * crest);
+		}
+		return foam;
 	}
 
 	/** What lies behind the water at this pixel. */
@@ -526,10 +570,12 @@ PS_OUTPUT main(PS_INPUT input)
 		const float3 sunDirection = LightDisk::SpecularDirection(normal, V, SunDir.xyz, disk);
 		sunSpecular = WaterSurface::Specular(normal, V, sunDirection, roughness, disk) * GetWaterDirectSpecularScale() * surfaceShadow * GetWaterSunLight(reflect(viewDirection, normal), positionWS);
 
-		// Sunlight through thin wave crests, seen against the light: steep faces turned from the sun glow with the shallow colour
+		// Sunlight through thin wave crests, seen against the light: steep faces turned from the sun glow with the shallow
+		// colour, most near the top of a wave, where the water the light crosses is thinnest
 		const float towardSun = pow(saturate(dot(viewDirection, SunDir.xyz)), 4.0);
 		const float backFace = pow(0.5 - 0.5 * dot(SunDir.xyz, normal), 3.0);
-		crestLight = (WaterSurface::kCrestScattering * PhysicalWater::CrestScattering * towardSun * backFace * length(normal.xy) * surfaceShadow) * shallowColor * ShadowSampling::GetDirectionalLighting();
+		const float thinness = length(normal.xy) * WaterSurface::CrestElevation(surface);
+		crestLight = (WaterSurface::kCrestScattering * PhysicalWater::CrestScattering * towardSun * backFace * thinness * surfaceShadow) * shallowColor * ShadowSampling::GetDirectionalLighting();
 	}
 
 	// Light leaving the surface, and how much of the scene behind still shows through it
@@ -538,11 +584,16 @@ PS_OUTPUT main(PS_INPUT input)
 	const float sceneTransmittance = max(transmittance.x, max(transmittance.y, transmittance.z));
 	float opacity = 1.0 - transmission * sceneTransmittance;
 
-	surfaceRadiance = lerp(surfaceRadiance, foamRadiance, surface.foam);
-	opacity = lerp(opacity, 1.0, surface.foam);
+	// Waves breaking in shallow water add their foam to the simulation's
+	const bool bottomKnown = body.hasScene && WaterHasSceneDepth();
+	float foam = surface.foam;
+	[branch] if (bottomKnown)
+		foam = 1.0 - (1.0 - foam) * (1.0 - WaterSurface::ShoreFoam(surface, body.verticalDepth / PhysicalWater::kUnitsPerMetre));
+	surfaceRadiance = lerp(surfaceRadiance, foamRadiance, foam);
+	opacity = lerp(opacity, 1.0, foam);
 
 	// The surface fades out over the last few units of depth, so the waterline is soft
-	const float waterline = body.hasScene && WaterHasSceneDepth() ? saturate(body.verticalDepth / ShoreFadeDepth) : 1.0;
+	const float waterline = bottomKnown ? saturate(body.verticalDepth / ShoreFadeDepth) : 1.0;
 	surfaceRadiance *= waterline;
 	opacity *= waterline;
 
