@@ -189,7 +189,8 @@ float ViewDepth(float4 clip)
  * Share of the waves kept at a rest point: they fade out with distance, and over shallow water they shrink
  * with the depth of the scene the point covers on screen, so they stay off the shore. The scene point lies on
  * the same ray from the camera as the rest point, at the ratio of their view depths, which needs the projection
- * but not the camera's orientation.
+ * but not the camera's orientation. Seen from below the rest plane, the scene behind the water is above it, so
+ * damping applies only from above.
  */
 float Amplitude(float3 rest, float4 clipPosition)
 {
@@ -198,7 +199,7 @@ float Amplitude(float3 rest, float4 clipPosition)
 	[branch] if (distance < FadeEnd)
 	{
 		amplitude = 1.0 - smoothstep(FadeStart, FadeEnd, distance);
-		[branch] if (ShoreDepth > 0.0 && clipPosition.w > 0.0)
+		[branch] if (ShoreDepth > 0.0 && rest.z < 0.0 && clipPosition.w > 0.0)
 		{
 			const float2 ndc = clipPosition.xy / clipPosition.w;
 			[branch] if (all(abs(ndc) < 1.0))
