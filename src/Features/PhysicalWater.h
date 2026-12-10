@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "PhysicalWater/WaterOptics.h"
 
 /**
  * @brief Simulates wind-driven waves with an FFT ocean and shades water with a physical model.
@@ -8,8 +9,10 @@
  * Every frame the feature evolves an empirical directional wave spectrum (JONSWAP with TMA
  * depth attenuation and Hasselmann spreading), inverse-transforms it into three periodic
  * cascades of surface slopes, displacements and foam, and binds the slopes to water draws.
- * The weather's wind sets the sea state; each water type's vanilla noise amplitude sets how
- * rough it is relative to the open sea. Flowmapped rivers keep their vanilla normals.
+ * The weather's wind sets the sea state. A smaller water body carries less of it: its preset's
+ * fetch, how far the wind blows over it, limits how large its waves grow, so a lake keeps its
+ * chop but loses the sea's swell. Water types without a preset scale the waves by their vanilla
+ * noise amplitude instead. Flowmapped rivers carry the waves downstream with their current.
  *
  * While loaded it also replaces the water pixel shader (PhysicalWater/WaterSurface.hlsli),
  * which reads the vanilla water flags at runtime, so water compiles one pixel shader per
@@ -18,6 +21,11 @@
  * Near the camera the water surface is tessellated and displaced by the simulated waves
  * (PhysicalWater/Tessellation.hlsl). Gameplay, the planar reflection and the underwater test
  * keep the flat water plane.
+ *
+ * The water column's colour and clarity, and the fetch, come from a preset per water type
+ * (PhysicalWater/WaterOptics.h, PhysicalWater/WaterTypes.h), uploaded for each water draw. A
+ * draw's water type is its loaded water's, or for Unified Water's distant tiles the one each
+ * tile was built for, so near and distant water of one type shade alike.
  */
 struct PhysicalWater : Feature
 {
@@ -30,12 +38,19 @@ struct PhysicalWater : Feature
 	static constexpr float kLoopPeriod = 1024.0f;
 	/** @brief Tile side of each cascade, metres; ratios are irregular so the tiles never repeat together. */
 	static constexpr std::array<float, kCascades> kCascadeLengths = { 250.0f, 37.0f, 5.3f };
-	/** @brief Exponent on a water type's calmness per cascade: calm water loses long waves first. */
+	/** @brief Exponent on the calmness of a water type without a preset, per cascade: calm water loses long waves first. */
 	static constexpr std::array<float, kCascades> kCalmnessExponents = { 2.0f, 1.0f, 0.5f };
 	/** @brief Pixel shader slots the water draws read; free in Water.hlsl. */
 	static constexpr uint32_t kSlopeSlot = 112;
 	static constexpr uint32_t kDisplacementSlot = 113;
 	static constexpr uint32_t kConstantBufferSlot = 7;
+	/** @brief Pixel shader slot of the current draw's water body (WaterBodyCB); free in Water.hlsl. */
+	static constexpr uint32_t kWaterBodySlot = 8;
+	/**
+	 * @brief Largest share of a cascade's waves a water body may carry beyond the simulated sea's. A short fetch puts
+	 * more energy in the shortest waves than a long one, so a lake's ripples are rougher than the sea's.
+	 */
+	static constexpr float kMaxSlopeScale = 2.0f;
 	/** @brief The water vertex shader's PerGeometry slot (World, PreviousWorld, WorldViewProj), which the domain stage shares. */
 	static constexpr uint32_t kPerGeometrySlot = 2;
 	/** @brief Bits of a water shader descriptor holding the technique; light-pass techniques 1 to 7 are the light count. */
@@ -98,6 +113,10 @@ struct PhysicalWater : Feature
 		float DisplacementDistance = 300.0f;
 		float ShoreDepth = 2.0f;
 		float ShoreFoam = 1.0f;
+		/** @brief Scale on everything the water holds besides the water itself, in every preset. */
+		float Turbidity = 1.0f;
+		/** @brief Presets the user picked, by PhysicalWaterTypes::GetKey; water types not listed use their automatic preset. */
+		std::map<std::string, int> WaterTypePresets;
 	} settings;
 
 	struct alignas(16) CascadeParams
@@ -137,13 +156,11 @@ struct PhysicalWater : Feature
 	{
 		float4 CascadeScale[kCascades];
 		float NormalStrength;
-		float ReferenceAmplitude;
 		uint Active;
 		float CrestScattering;
 		float ShoreFoam;
-		float Pad0[3];
 	};
-	static_assert(sizeof(WaterCB) == 80);
+	static_assert(sizeof(WaterCB) == 64);
 
 	/** @brief Mirrors TessellationCB in PhysicalWater/Tessellation.hlsl. */
 	struct alignas(16) TessellationCB
@@ -164,10 +181,20 @@ struct PhysicalWater : Feature
 	/** @brief Mirrors DrawCB in PhysicalWater/Tessellation.hlsl. */
 	struct alignas(16) DrawCB
 	{
-		float Calmness;
-		float Pad0[3];
+		float4 WaveHeight;  // xyz = the draw's WaveScales::height
 	};
 	static_assert(sizeof(DrawCB) == 16);
+
+	/** @brief Mirrors PhysicalWaterBodyCB in PhysicalWater/PhysicalWater.hlsli. */
+	struct alignas(16) WaterBodyCB
+	{
+		float4 DeepAlbedo;  // w = 1 when the draw uses an optics preset, 0 to keep the water type's colours
+		float4 Beam;
+		float4 Diffuse;
+		float4 WaveSlope;   // xyz = WaveScales::slope
+		float4 WaveHeight;  // xyz = WaveScales::height
+	};
+	static_assert(sizeof(WaterBodyCB) == 80);
 
 	virtual void RestoreDefaultSettings() override;
 	virtual void LoadSettings(json& o_json) override;
@@ -198,6 +225,9 @@ struct PhysicalWater : Feature
 	void ApplyDrawState();
 
 private:
+	/** @brief A water type's preset inland ([0]) and at sea level ([1]). */
+	using PresetPair = std::array<PhysicalWaterOptics::Preset, 2>;
+
 	enum class TessellationVariant : uint8_t
 	{
 		Surface,
@@ -214,6 +244,19 @@ private:
 	bool IsDrawShaderValid() const;
 	void BeginWaterDraw(const RE::BSRenderPass* a_pass);
 	void EndWaterDraw();
+	/** @brief Records which water type each loaded water's shader property draws, and the sea level, for this frame's draws. */
+	void UpdateWaterTypes();
+	/** @brief A water type's presets, cached for the frame; lists the type in the menu the first time it is seen. */
+	const PresetPair& PresetsOf(RE::TESWaterForm* a_form);
+	/** @brief The presets of the water type a draw shows: a loaded water's, a Unified Water tile's, else the distant water's. */
+	const PresetPair& GetDrawPresets(const RE::BSRenderPass* a_pass);
+	/** @brief Recomputes the presets' optics when the turbidity has changed. */
+	void UpdateOptics();
+	/** @brief The preset a water type uses inland and at sea level: the user's choice, else its automatic ones. */
+	PresetPair GetPresets(const RE::TESWaterForm* a_form) const;
+	/** @brief Uploads the optics and waves of the water body a draw shows, from its water type's preset. */
+	void SetDrawWaterBody(const RE::BSRenderPass* a_pass);
+	void DrawWaterTypeSettings();
 	void UpdateTessellationData(uint32_t a_previousValid);
 	void CompileShaders();
 	/** @brief True when every compute pass compiled, so the simulation can run. */
@@ -222,15 +265,37 @@ private:
 	void UpdateSpectrum(const SimulationCB& data);
 	void RunSimulation();
 	void RenderDebugView();
-	/**
-	 * @brief Significant wave height (4 standard deviations of the surface) of each cascade's band of the spectrum,
-	 * metres. Mirrors SpectrumCS. The bands carry independent waves, so their variances add.
-	 */
-	static std::array<float, kCascades> CascadeWaveHeights(const SimulationCB& data);
+	/** @brief Size of the waves in each cascade's band of the spectrum. */
+	struct CascadeWaves
+	{
+		/** Significant wave height, 4 standard deviations of the surface, metres. */
+		std::array<float, kCascades> height{};
+		/** Root mean square slope. */
+		std::array<float, kCascades> slope{};
+	};
+	/** @brief A water body's waves in each cascade, relative to the simulated sea's. */
+	struct WaveScales
+	{
+		/** Scale on the slopes, which the shading reads. */
+		std::array<float, kCascades> slope{};
+		/** Scale on the displacement, height and foam; at most 1, so the displacement stays within its culling bound. */
+		std::array<float, kCascades> height{};
+	};
+	/** @brief Measures each cascade's waves. Mirrors SpectrumCS. The bands carry independent waves, so their variances add. */
+	static CascadeWaves MeasureCascades(const SimulationCB& data);
 	/** @brief Significant wave height of the whole spectrum, metres. */
 	static float SignificantWaveHeight(const std::array<float, kCascades>& a_cascadeHeights);
-	/** @brief Recomputes the wave heights when the spectrum inputs of lastData have changed. */
+	/** @brief Recomputes the wave sizes when the spectrum inputs of lastData have changed. */
 	void UpdateWaveHeights();
+	/**
+	 * @brief The waves of a preset's water body: the sea's spectrum at the preset's fetch, against the simulated one.
+	 * Computed on first use after the spectrum inputs change.
+	 */
+	const WaveScales& PresetWaves(PhysicalWaterOptics::Preset a_preset);
+	/** @brief The waves of a water type without a preset, from its calmness: its noise amplitude relative to the open sea's. */
+	static WaveScales CalmnessWaves(float a_calmness);
+	/** @brief Significant wave height of a water body with these waves, metres. */
+	float BodyWaveHeight(const WaveScales& a_waves) const;
 
 	eastl::unique_ptr<Texture2D> texSpectrum;
 	eastl::unique_ptr<Texture2D> texRowsAB;
@@ -245,6 +310,7 @@ private:
 	eastl::unique_ptr<ConstantBuffer> waterCB;
 	eastl::unique_ptr<ConstantBuffer> tessellationCB;
 	eastl::unique_ptr<ConstantBuffer> drawCB;
+	eastl::unique_ptr<ConstantBuffer> waterBodyCB;
 
 	winrt::com_ptr<ID3D11ComputeShader> spectrumCS;
 	winrt::com_ptr<ID3D11ComputeShader> rowsCS;
@@ -270,7 +336,38 @@ private:
 	ID3D11ShaderResourceView* savedSlope = nullptr;
 	ID3D11ShaderResourceView* savedDisplacement = nullptr;
 	ID3D11Buffer* savedConstantBuffer = nullptr;
+	ID3D11Buffer* savedWaterBodyBuffer = nullptr;
 	bool waterResourcesBound = false;
+
+	/** @brief Each preset's optics at opticsTurbidity. */
+	std::array<PhysicalWaterOptics::Coefficients, PhysicalWaterOptics::kPresetCount> presetOptics{};
+	float opticsTurbidity = -1.0f;
+	/** @brief What waterBodyCB holds, so draws of the same water body skip the upload. */
+	std::optional<WaterBodyCB> uploadedWaterBody;
+	/** @brief Each preset's waves for the spectrum inputs in waveHeightData, valid where presetWavesValid is set. */
+	std::array<WaveScales, PhysicalWaterOptics::kPresetCount> presetWaves{};
+	std::array<bool, PhysicalWaterOptics::kPresetCount> presetWavesValid{};
+	/** @brief The current draw's waves, from SetDrawWaterBody for BeginWaterDraw. */
+	WaveScales drawWaves{};
+	/** @brief Presets of each water type seen this frame. */
+	std::unordered_map<const RE::TESWaterForm*, PresetPair> formPresets;
+	/** @brief Presets of each loaded water's shader property, rebuilt every frame. */
+	std::unordered_map<const RE::BSShaderProperty*, PresetPair> drawPresets;
+	/** @brief Presets of a draw outside the loaded water, and whether it is a Unified Water tile. */
+	struct UnlistedDraw
+	{
+		PresetPair presets{};
+		bool tile = false;
+	};
+	/** @brief Draws outside the loaded water seen this frame, by geometry. */
+	std::unordered_map<const RE::NiAVObject*, UnlistedDraw> unlistedDraws;
+	/** @brief Presets of draws whose water type is unknown, such as vanilla LOD water: those of the worldspace's LOD water. */
+	PresetPair distantPresets{};
+	/** @brief Water types in the order first found this frame (loaded water, the worldspace's LOD water, then Unified Water tiles), for the menu. */
+	std::vector<RE::TESWaterForm*> nearbyWaterTypes;
+	/** @brief The worldspace's sea level, game units; only meaningful while hasSeaLevel. */
+	float seaLevel = 0.0f;
+	bool hasSeaLevel = false;
 
 	/** @brief Tessellation stages of the technique being drawn. */
 	TessellationVariant techniqueVariant = TessellationVariant::None;
@@ -285,12 +382,18 @@ private:
 	{
 		uint32_t displaced = 0;
 		uint32_t rejected = 0;
+		/** @brief Water draws whose water type came from the loaded water, a Unified Water tile, or the distant water fallback. */
+		uint32_t loadedWater = 0;
+		uint32_t tileWater = 0;
+		uint32_t distantWater = 0;
+		/** @brief Water draws per preset they were shaded with. */
+		std::array<uint32_t, PhysicalWaterOptics::kPresetCount> presets{};
 	};
 	DrawStats drawStats;
 	DrawStats lastDrawStats;
 
-	/** @brief Significant wave height of each cascade for the spectrum inputs in waveHeightData, metres; the water shader scales its crests and shore breaking by them. */
-	std::array<float, kCascades> cascadeWaveHeights{};
+	/** @brief Each cascade's waves for the spectrum inputs in waveHeightData; the water shader scales its crests and shore breaking by their heights. */
+	CascadeWaves cascadeWaves{};
 	/** @brief Significant wave height of the spectrum inputs in waveHeightData, metres; bounds the displacement. */
 	float significantWaveHeight = 0.0f;
 	SimulationCB waveHeightData{};

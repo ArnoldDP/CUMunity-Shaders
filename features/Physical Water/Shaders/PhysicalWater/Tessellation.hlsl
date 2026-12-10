@@ -39,8 +39,7 @@ cbuffer TessellationCB : register(b0)
 // Mirrors PhysicalWater::DrawCB
 cbuffer DrawCB : register(b1)
 {
-	float Calmness;  // the water type's noise amplitude relative to the open sea, as PhysicalWater::GetSurface computes it
-	float3 Pad1;
+	float4 WaveHeight;  // xyz = the water body's share of each cascade's displacement, as PhysicalWater::GetSurface weights its heights
 };
 
 // Mirrors the vertex shader's PerGeometry in Water.hlsl: the draw's own transforms
@@ -221,10 +220,10 @@ float Amplitude(float3 rest, float4 clipPosition)
 
 /**
  * The cascades' displacement at a rest point, game units, leaving out waves the vertices are too far apart to carry.
- * Each cascade is weighted by the water type's calmness as PhysicalWater::GetSurface weights its slopes, so the
+ * Each cascade is weighted by the water body's share of it as PhysicalWater::GetSurface weights its heights, so the
  * geometry carries the waves the shading shows.
  */
-float3 SimulatedOffset(Texture2DArray<float4> field, float3 rest, float calmness)
+float3 SimulatedOffset(Texture2DArray<float4> field, float3 rest)
 {
 	const float2 position = rest.xy + FrameBuffer::CameraPosAdjust.xy;
 	// A wave needs about two vertices per wavelength: read the mip that has averaged the shorter ones away
@@ -234,8 +233,7 @@ float3 SimulatedOffset(Texture2DArray<float4> field, float3 rest, float calmness
 	{
 		const float4 scale = PhysicalWater::CascadeScale[cascade];
 		const float mip = log2(max(2.0 * spacing * scale.x * kTexels, 1.0));
-		const float presence = pow(calmness, scale.z);
-		offset += field.SampleLevel(DisplacementSampler, float3(position * scale.x, cascade), mip).xyz * presence;
+		offset += field.SampleLevel(DisplacementSampler, float3(position * scale.x, cascade), mip).xyz * saturate(WaveHeight[cascade]);
 	}
 	return offset * PhysicalWater::kUnitsPerMetre;
 }
@@ -297,11 +295,10 @@ VS_OUTPUT main(PatchConstants constants, float3 bary : SV_DomainLocation, const 
 #	endif
 
 	precise float3 rest = output.SURFACE_POSITION.xyz;
-	const float calmness = saturate(Calmness);
 	const float amplitude = Amplitude(rest, clipPosition);
 	precise float3 offset = 0.0;
 	[branch] if (amplitude > 0.0)
-		offset = DuckCamera(rest, SimulatedOffset(Displacement, rest, calmness) * amplitude);
+		offset = DuckCamera(rest, SimulatedOffset(Displacement, rest) * amplitude);
 	precise float4 displacedPosition = clipPosition + ProjectOffset(offset);
 	output.HPosition = displacedPosition;
 
@@ -309,7 +306,7 @@ VS_OUTPUT main(PatchConstants constants, float3 bary : SV_DomainLocation, const 
 	// Motion vectors follow each point from where last frame's waves put it
 	precise float3 previousOffset = offset;
 	[branch] if (PreviousValid != 0 && amplitude > 0.0)
-		previousOffset = DuckCamera(rest, SimulatedOffset(PreviousDisplacement, rest, calmness) * amplitude);
+		previousOffset = DuckCamera(rest, SimulatedOffset(PreviousDisplacement, rest) * amplitude);
 	output.WorldPosition.xyz = rest + offset;
 	output.PreviousWorldPosition.xyz += previousOffset;
 	output.SurfaceOffset = offset;

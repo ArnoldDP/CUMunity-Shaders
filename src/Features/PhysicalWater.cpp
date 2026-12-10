@@ -1,11 +1,14 @@
 #include "PhysicalWater.h"
 
+#include "Features/UnifiedWater.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
+#include "PhysicalWater/WaterTypes.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/DebugSection.h"
+#include "Utils/Game.h"
 #include "Utils/UI.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -27,12 +30,33 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	TrianglePixels,
 	DisplacementDistance,
 	ShoreDepth,
-	ShoreFoam)
+	ShoreFoam,
+	Turbidity,
+	WaterTypePresets)
 
 namespace
 {
 	constexpr float kPi = 3.14159265f;
 	constexpr float kGravity = 9.81f;
+	/** @brief How far a water draw's centre may lie from the sea level and still count as the sea, game units. */
+	constexpr float kSeaLevelTolerance = 16.0f;
+
+	using PhysicalWaterOptics::Preset;
+
+	/** @brief Menu names of the presets, in Preset order. */
+	std::array<const char*, PhysicalWaterOptics::kPresetCount> PresetNames()
+	{
+		return {
+			T("feature.physical_water.preset_water_type", "Water Type Colours"),
+			T("feature.physical_water.preset_open_sea", "Open Sea"),
+			T("feature.physical_water.preset_coastal_sea", "Coastal Sea"),
+			T("feature.physical_water.preset_clear_fresh", "Clear Fresh Water"),
+			T("feature.physical_water.preset_lake", "Lake"),
+			T("feature.physical_water.preset_marsh", "Marsh"),
+			T("feature.physical_water.preset_muddy", "Muddy"),
+			T("feature.physical_water.preset_glacial", "Glacial Meltwater"),
+		};
+	}
 
 	/** @brief Mirrors Dispersion in Simulation.hlsli. */
 	float Dispersion(float k, float depth)
@@ -85,6 +109,10 @@ void PhysicalWater::LoadSettings(json& o_json)
 	settings.DisplacementDistance = std::clamp(settings.DisplacementDistance, 50.0f, 1000.0f);
 	settings.ShoreDepth = std::clamp(settings.ShoreDepth, 0.0f, 10.0f);
 	settings.ShoreFoam = std::clamp(settings.ShoreFoam, 0.0f, 2.0f);
+	settings.Turbidity = std::clamp(settings.Turbidity, 0.1f, 4.0f);
+	std::erase_if(settings.WaterTypePresets, [](const auto& entry) {
+		return entry.first.empty() || entry.second < 0 || entry.second >= static_cast<int>(PhysicalWaterOptics::kPresetCount);
+	});
 }
 
 void PhysicalWater::SaveSettings(json& o_json)
@@ -151,7 +179,7 @@ void PhysicalWater::DrawSettings()
 
 	ImGui::SliderFloat(T(TKEY("reference_amplitude"), "Open Sea Amplitude"), &settings.ReferenceAmplitude, 0.05f, 10.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("reference_amplitude_tooltip"), "Vanilla noise amplitude of the open sea water type.\nWater types with a lower amplitude, such as ponds and puddles, get proportionally calmer waves.\nRaise it if your water mod uses larger amplitudes."));
+		ImGui::Text("%s", T(TKEY("reference_amplitude_tooltip"), "Vanilla noise amplitude of the open sea water type.\nWater types without a preset get waves in proportion to their amplitude, so their ponds and puddles stay calmer.\nRaise it if your water mod uses larger amplitudes."));
 
 	ImGui::SeparatorText(T(TKEY("surface_shading"), "Shading"));
 
@@ -170,6 +198,8 @@ void PhysicalWater::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("crest_scattering"), "Crest Scattering"), &settings.CrestScattering, 0.0f, 4.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("crest_scattering_tooltip"), "Sunlight shining through thin wave crests when you look toward the sun."));
+
+	DrawWaterTypeSettings();
 
 	ImGui::SeparatorText(T(TKEY("displacement_section"), "Displacement"));
 
@@ -194,6 +224,59 @@ void PhysicalWater::DrawSettings()
 	}
 }
 
+void PhysicalWater::DrawWaterTypeSettings()
+{
+	ImGui::SeparatorText(T(TKEY("water_types_section"), "Water Types"));
+
+	ImGui::SliderFloat(T(TKEY("turbidity"), "Turbidity"), &settings.Turbidity, 0.1f, 4.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("turbidity_tooltip"), "How much every preset's water holds besides the water itself: plankton, dissolved organic matter and silt.\nHigher values make the water murkier and deepen the colour those give it; 1 is the preset as measured."));
+
+	if (nearbyWaterTypes.empty()) {
+		ImGui::TextDisabled("%s", T(TKEY("no_water_nearby"), "No water is loaded nearby."));
+		return;
+	}
+	ImGui::TextWrapped("%s", T(TKEY("water_types_help"), "Presets of the water types loaded around you. A preset sets the water's colour and clarity, and the size of the water body, which limits how large the wind's waves grow on it. Water types added by other mods keep their own colours and waves until you pick a preset."));
+
+	const auto names = PresetNames();
+	if (!ImGui::BeginTable("##PhysicalWaterTypes", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
+		return;
+	ImGui::TableSetupColumn(T(TKEY("water_type"), "Water Type"));
+	ImGui::TableSetupColumn(T(TKEY("water_preset"), "Preset"));
+	ImGui::TableHeadersRow();
+	for (const auto* form : nearbyWaterTypes) {
+		const std::string key = PhysicalWaterTypes::GetKey(form);
+		ImGui::PushID(key.c_str());
+		ImGui::TableNextRow();
+
+		ImGui::TableNextColumn();
+		ImGui::TextUnformatted(PhysicalWaterTypes::GetDisplayName(form).c_str());
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(key.c_str());
+
+		ImGui::TableNextColumn();
+		const auto inland = static_cast<size_t>(PhysicalWaterTypes::GetAutomaticPreset(form, false));
+		const auto sea = static_cast<size_t>(PhysicalWaterTypes::GetAutomaticPreset(form, true));
+		const std::string automatic = inland == sea ?
+		                                  I18n::GetSingleton()->Format(TKEY("automatic_preset"), { { "preset", names[inland] } }, "Automatic: {preset}") :
+		                                  I18n::GetSingleton()->Format(TKEY("automatic_preset_sea"), { { "sea", names[sea] }, { "inland", names[inland] } }, "Automatic: {sea} at sea level, {inland} inland");
+		const auto chosen = settings.WaterTypePresets.find(key);
+		const int current = chosen != settings.WaterTypePresets.end() ? chosen->second : -1;
+		ImGui::SetNextItemWidth(-FLT_MIN);
+		if (ImGui::BeginCombo("##preset", current >= 0 ? names[current] : automatic.c_str())) {
+			if (ImGui::Selectable(automatic.c_str(), current < 0))
+				settings.WaterTypePresets.erase(key);
+			for (int index = 0; index < static_cast<int>(names.size()); ++index) {
+				if (ImGui::Selectable(names[index], current == index))
+					settings.WaterTypePresets[key] = index;
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::PopID();
+	}
+	ImGui::EndTable();
+}
+
 void PhysicalWater::DrawDebugSection()
 {
 	Util::DebugSection section;
@@ -206,7 +289,7 @@ void PhysicalWater::DrawDebugSection()
 	ImGui::Text(T(TKEY("debug_wind"), "Wind: %.1f m/s toward %.0f degrees"), data.WindSpeed, windDegrees);
 	ImGui::Text(T(TKEY("debug_peak_wavelength"), "Peak wavelength: %.1f m"), 2.0f * kPi * kGravity / (peakOmega * peakOmega));
 	static_assert(kCascades == 3, "the per-cascade wave height line prints three cascades");
-	const auto cascadeHeights = CascadeWaveHeights(data);
+	const auto cascadeHeights = MeasureCascades(data).height;
 	ImGui::Text(T(TKEY("debug_wave_height"), "Significant wave height: %.2f m"), SignificantWaveHeight(cascadeHeights));
 	ImGui::Text(T(TKEY("debug_cascade_wave_heights"), "Per cascade: %.2f, %.2f, %.2f m"), cascadeHeights[0], cascadeHeights[1], cascadeHeights[2]);
 	ImGui::Text(T(TKEY("debug_status"), "Simulation: %s"), !ShadersReady() ? T(TKEY("debug_status_failed"), "shaders failed to compile") : simulated ? T(TKEY("debug_status_running"), "running") :
@@ -236,6 +319,24 @@ void PhysicalWater::DrawDebugSection()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("displaced_passes_tooltip"), "Which water passes the waves move. The surface pass draws the water you see; the motion pass writes the water's motion vectors and the mask the temporal blend reads. Leaving one flat shows which of them an artifact comes from."));
 
+	ImGui::SeparatorText(T(TKEY("water_types_section"), "Water Types"));
+	ImGui::Text(T(TKEY("debug_water_type_sources"), "Water types from loaded water: %u, Unified Water tiles: %u, distant fallback: %u"), lastDrawStats.loadedWater, lastDrawStats.tileWater, lastDrawStats.distantWater);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("debug_water_type_sources_tooltip"), "Where last frame's water draws found their water type: the loaded cells' water, the tile Unified Water built for the distant cells, or the worldspace's LOD water when neither applies."));
+	const auto names = PresetNames();
+	for (size_t index = 0; index < PhysicalWaterOptics::kPresetCount; ++index) {
+		const uint32_t draws = lastDrawStats.presets[index];
+		if (!draws)
+			continue;
+		const auto preset = static_cast<Preset>(index);
+		if (preset == Preset::WaterType) {
+			ImGui::BulletText(T(TKEY("debug_preset_draws"), "%s: %u draws"), names[index], draws);
+			continue;
+		}
+		const float fetchKm = std::min(PhysicalWaterTypes::GetFetch(preset), data.Fetch) / 1000.0f;
+		ImGui::BulletText(T(TKEY("debug_preset_sea_state"), "%s: %u draws, %.1f km fetch, %.2f m significant wave height"), names[index], draws, fetchKm, BodyWaveHeight(PresetWaves(preset)));
+	}
+
 	ImGui::SeparatorText(T(TKEY("surface"), "Surface"));
 	const char* viewNames[] = {
 		T(TKEY("view_normals"), "Normals"),
@@ -257,27 +358,30 @@ void PhysicalWater::DrawDebugSection()
 
 #undef I18N_KEY_PREFIX
 
-std::array<float, PhysicalWater::kCascades> PhysicalWater::CascadeWaveHeights(const SimulationCB& data)
+PhysicalWater::CascadeWaves PhysicalWater::MeasureCascades(const SimulationCB& data)
 {
 	const auto [alpha, peakOmega] = SeaState(data);
 	const float gamma = std::max(data.PeakSharpening, 1.0f);
 
-	std::array<float, kCascades> heights{};
+	CascadeWaves waves{};
 	for (uint32_t cascade = 0; cascade < kCascades; ++cascade) {
 		// The cascade's band of wavenumbers, from its longest representable wave
 		const auto& band = data.Cascades[cascade];
 		const float kMin = std::max(band.KMin, 2.0f * kPi / band.Length);
-		const float omegaMin = Dispersion(kMin, data.Depth);
-		const float omegaMax = Dispersion(band.KMax, data.Depth);
-		if (!(omegaMax > omegaMin))
+		if (!(band.KMax > kMin))
 			continue;
 
-		// Integrate S(w) Phi(w) on a logarithmic grid; directional spreading integrates to one
-		constexpr int kSteps = 1024;
-		const float logStep = std::log(omegaMax / omegaMin) / kSteps;
+		// Integrate E(k) = S(w) dw/dk over the band on a logarithmic grid, and its k^2 moment for the slopes;
+		// directional spreading integrates to one
+		constexpr int kSteps = 512;
+		const float logStep = std::log(band.KMax / kMin) / kSteps;
 		double variance = 0.0;
+		double slopeVariance = 0.0;
 		for (int i = 0; i < kSteps; ++i) {
-			const float omega = omegaMin * std::exp((i + 0.5f) * logStep);
+			const float k = kMin * std::exp((i + 0.5f) * logStep);
+			const float th = std::tanh(std::min(k * data.Depth, 20.0f));
+			const float omega = std::sqrt(kGravity * k * th);
+			const float omegaSlope = kGravity * (th + k * data.Depth * (1.0f - th * th)) / (2.0f * omega);
 			const float sigma = omega <= peakOmega ? 0.07f : 0.09f;
 			const float offset = omega - peakOmega;
 			const float r = std::exp(-offset * offset / (2.0f * sigma * sigma * peakOmega * peakOmega));
@@ -286,11 +390,14 @@ std::array<float, PhysicalWater::kCascades> PhysicalWater::CascadeWaveHeights(co
 			const float omegaH = omega * std::sqrt(data.Depth / kGravity);
 			const float attenuation = omegaH <= 1.0f ? 0.5f * omegaH * omegaH : omegaH < 2.0f ? 1.0f - 0.5f * (2.0f - omegaH) * (2.0f - omegaH) :
 			                                                                                    1.0f;
-			variance += jonswap * attenuation * omega * logStep;
+			const double energy = static_cast<double>(jonswap) * attenuation * omegaSlope * k * logStep;
+			variance += energy;
+			slopeVariance += energy * k * k;
 		}
-		heights[cascade] = 4.0f * std::sqrt(static_cast<float>(variance)) * data.Amplitude;
+		waves.height[cascade] = 4.0f * std::sqrt(static_cast<float>(variance)) * data.Amplitude;
+		waves.slope[cascade] = std::sqrt(static_cast<float>(slopeVariance)) * data.Amplitude;
 	}
-	return heights;
+	return waves;
 }
 
 float PhysicalWater::SignificantWaveHeight(const std::array<float, kCascades>& a_cascadeHeights)
@@ -305,10 +412,54 @@ void PhysicalWater::UpdateWaveHeights()
 {
 	if (waveHeightValid && !SpectrumInputsDiffer(lastData, waveHeightData))
 		return;
-	cascadeWaveHeights = CascadeWaveHeights(lastData);
-	significantWaveHeight = SignificantWaveHeight(cascadeWaveHeights);
+	cascadeWaves = MeasureCascades(lastData);
+	significantWaveHeight = SignificantWaveHeight(cascadeWaves.height);
 	waveHeightData = lastData;
 	waveHeightValid = true;
+	presetWavesValid.fill(false);
+}
+
+const PhysicalWater::WaveScales& PhysicalWater::PresetWaves(Preset a_preset)
+{
+	static constexpr WaveScales kSea = { { 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f } };
+	const auto index = static_cast<size_t>(a_preset);
+	const float fetch = PhysicalWaterTypes::GetFetch(a_preset);
+	if (!waveHeightValid || !(fetch < waveHeightData.Fetch))
+		return kSea;
+	if (presetWavesValid[index])
+		return presetWaves[index];
+
+	SimulationCB data = waveHeightData;
+	data.Fetch = fetch;
+	const CascadeWaves body = MeasureCascades(data);
+	WaveScales& waves = presetWaves[index];
+	for (uint32_t cascade = 0; cascade < kCascades; ++cascade) {
+		const float seaSlope = cascadeWaves.slope[cascade];
+		const float seaHeight = cascadeWaves.height[cascade];
+		waves.slope[cascade] = seaSlope > 0.0f ? std::min(body.slope[cascade] / seaSlope, kMaxSlopeScale) : 0.0f;
+		waves.height[cascade] = seaHeight > 0.0f ? std::min(body.height[cascade] / seaHeight, 1.0f) : 0.0f;
+	}
+	presetWavesValid[index] = true;
+	return waves;
+}
+
+PhysicalWater::WaveScales PhysicalWater::CalmnessWaves(float a_calmness)
+{
+	const float calmness = std::clamp(a_calmness, 0.0f, 1.0f);
+	WaveScales waves{};
+	for (uint32_t cascade = 0; cascade < kCascades; ++cascade) {
+		waves.slope[cascade] = std::pow(calmness, kCalmnessExponents[cascade]);
+		waves.height[cascade] = waves.slope[cascade];
+	}
+	return waves;
+}
+
+float PhysicalWater::BodyWaveHeight(const WaveScales& a_waves) const
+{
+	std::array<float, kCascades> heights{};
+	for (uint32_t cascade = 0; cascade < kCascades; ++cascade)
+		heights[cascade] = cascadeWaves.height[cascade] * a_waves.height[cascade];
+	return SignificantWaveHeight(heights);
 }
 
 void PhysicalWater::SetupResources()
@@ -365,6 +516,10 @@ void PhysicalWater::SetupResources()
 	waterCB->Update(WaterCB{});
 	tessellationCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<TessellationCB>(), "PhysicalWater::TessellationCB");
 	drawCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<DrawCB>(), "PhysicalWater::DrawCB");
+	waterBodyCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<WaterBodyCB>(), "PhysicalWater::WaterBodyCB");
+	// Until a draw names its water type, water keeps the water type's colours
+	uploadedWaterBody = WaterBodyCB{};
+	waterBodyCB->Update(*uploadedWaterBody);
 
 	const D3D11_SAMPLER_DESC samplerDesc{
 		.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
@@ -499,6 +654,8 @@ void PhysicalWater::Prepass()
 		return;
 	lastDrawStats = drawStats;
 	drawStats = {};
+	UpdateOptics();
+	UpdateWaterTypes();
 	if (!ShadersReady())
 		return;
 
@@ -530,9 +687,8 @@ void PhysicalWater::Prepass()
 
 	WaterCB water{};
 	for (uint32_t cascade = 0; cascade < kCascades; ++cascade)
-		water.CascadeScale[cascade] = { 1.0f / (kCascadeLengths[cascade] * kUnitsPerMetre), 1.0f, kCalmnessExponents[cascade], cascadeWaveHeights[cascade] };
+		water.CascadeScale[cascade] = { 1.0f / (kCascadeLengths[cascade] * kUnitsPerMetre), cascadeWaves.height[cascade], 0.0f, 0.0f };
 	water.NormalStrength = settings.NormalStrength;
-	water.ReferenceAmplitude = settings.ReferenceAmplitude;
 	water.Active = showVanillaNormals ? 0u : 1u;
 	water.CrestScattering = settings.CrestScattering;
 	water.ShoreFoam = settings.ShoreFoam;
@@ -653,7 +809,7 @@ void PhysicalWater::RenderDebugView()
 
 void PhysicalWater::BindWaterResources()
 {
-	if (!loaded || !waterCB)
+	if (!loaded || !waterCB || !waterBodyCB)
 		return;
 	lastWaterFrame = globals::state->frameCount;
 
@@ -661,13 +817,16 @@ void PhysicalWater::BindWaterResources()
 	context->PSGetShaderResources(kSlopeSlot, 1, &savedSlope);
 	context->PSGetShaderResources(kDisplacementSlot, 1, &savedDisplacement);
 	context->PSGetConstantBuffers(kConstantBufferSlot, 1, &savedConstantBuffer);
+	context->PSGetConstantBuffers(kWaterBodySlot, 1, &savedWaterBodyBuffer);
 
 	ID3D11ShaderResourceView* slope = texSlope->srv.get();
 	ID3D11ShaderResourceView* displacement = texDisplacement->srv.get();
 	ID3D11Buffer* cb = waterCB->CB();
+	ID3D11Buffer* body = waterBodyCB->CB();
 	context->PSSetShaderResources(kSlopeSlot, 1, &slope);
 	context->PSSetShaderResources(kDisplacementSlot, 1, &displacement);
 	context->PSSetConstantBuffers(kConstantBufferSlot, 1, &cb);
+	context->PSSetConstantBuffers(kWaterBodySlot, 1, &body);
 	waterResourcesBound = true;
 }
 
@@ -680,21 +839,144 @@ void PhysicalWater::RestoreWaterResources()
 	context->PSSetShaderResources(kSlopeSlot, 1, &savedSlope);
 	context->PSSetShaderResources(kDisplacementSlot, 1, &savedDisplacement);
 	context->PSSetConstantBuffers(kConstantBufferSlot, 1, &savedConstantBuffer);
+	context->PSSetConstantBuffers(kWaterBodySlot, 1, &savedWaterBodyBuffer);
 	if (savedSlope)
 		savedSlope->Release();
 	if (savedDisplacement)
 		savedDisplacement->Release();
 	if (savedConstantBuffer)
 		savedConstantBuffer->Release();
+	if (savedWaterBodyBuffer)
+		savedWaterBodyBuffer->Release();
 	savedSlope = nullptr;
 	savedDisplacement = nullptr;
 	savedConstantBuffer = nullptr;
+	savedWaterBodyBuffer = nullptr;
 	waterResourcesBound = false;
+}
+
+void PhysicalWater::UpdateOptics()
+{
+	if (settings.Turbidity == opticsTurbidity)
+		return;
+	opticsTurbidity = settings.Turbidity;
+	for (size_t index = 0; index < PhysicalWaterOptics::kPresetCount; ++index)
+		presetOptics[index] = PhysicalWaterOptics::Compute(static_cast<Preset>(index), opticsTurbidity);
+}
+
+PhysicalWater::PresetPair PhysicalWater::GetPresets(const RE::TESWaterForm* a_form) const
+{
+	if (!settings.WaterTypePresets.empty()) {
+		if (const auto chosen = settings.WaterTypePresets.find(PhysicalWaterTypes::GetKey(a_form)); chosen != settings.WaterTypePresets.end()) {
+			const auto preset = static_cast<Preset>(chosen->second);
+			return { preset, preset };
+		}
+	}
+	return { PhysicalWaterTypes::GetAutomaticPreset(a_form, false), PhysicalWaterTypes::GetAutomaticPreset(a_form, true) };
+}
+
+void PhysicalWater::UpdateWaterTypes()
+{
+	formPresets.clear();
+	drawPresets.clear();
+	unlistedDraws.clear();
+	nearbyWaterTypes.clear();
+	distantPresets = { Preset::WaterType, Preset::WaterType };
+	hasSeaLevel = false;
+
+	auto* waterSystem = RE::TESWaterSystem::GetSingleton();
+	if (!waterSystem)
+		return;
+
+	// The player's worldspace, which TESWaterSystem::worldSpace does not always hold
+	const RE::TESWorldSpace* worldSpace = nullptr;
+	if (!Util::IsInterior()) {
+		const auto* player = RE::PlayerCharacter::GetSingleton();
+		worldSpace = player ? player->GetWorldspace() : nullptr;
+		if (!worldSpace)
+			worldSpace = waterSystem->worldSpace;
+	}
+
+	RE::BSSpinLockGuard guard(waterSystem->lock);
+	for (const auto& object : waterSystem->waterObjects) {
+		if (!object || !object->shape || !object->waterType)
+			continue;
+		if (const auto* property = object->shape->GetGeometryRuntimeData().shaderProperty.get())
+			drawPresets[property] = PresetsOf(object->waterType);
+	}
+	if (worldSpace) {
+		seaLevel = worldSpace->GetDefaultWaterHeight();
+		hasSeaLevel = true;
+		if (auto* distantWater = worldSpace->lodWater ? worldSpace->lodWater : worldSpace->worldWater)
+			distantPresets = PresetsOf(distantWater);
+	}
+}
+
+const PhysicalWater::PresetPair& PhysicalWater::PresetsOf(RE::TESWaterForm* a_form)
+{
+	const auto [entry, added] = formPresets.try_emplace(a_form);
+	if (added) {
+		entry->second = GetPresets(a_form);
+		nearbyWaterTypes.push_back(a_form);
+	}
+	return entry->second;
+}
+
+const PhysicalWater::PresetPair& PhysicalWater::GetDrawPresets(const RE::BSRenderPass* a_pass)
+{
+	if (const auto found = drawPresets.find(a_pass->shaderProperty); found != drawPresets.end()) {
+		drawStats.loadedWater++;
+		return found->second;
+	}
+
+	// Unified Water's tiles replace the distant water, each with the water type of the cells it covers
+	const auto [entry, added] = unlistedDraws.try_emplace(a_pass->geometry);
+	if (added) {
+		if (auto* waterType = UnifiedWater::GetTileWaterType(a_pass->geometry))
+			entry->second = { PresetsOf(waterType), true };
+		else
+			entry->second = { distantPresets, false };
+	}
+	(entry->second.tile ? drawStats.tileWater : drawStats.distantWater)++;
+	return entry->second.presets;
+}
+
+void PhysicalWater::SetDrawWaterBody(const RE::BSRenderPass* a_pass)
+{
+	drawWaves = {};
+	if (!waterResourcesBound || !waterBodyCB || !a_pass)
+		return;
+	const PresetPair& presets = GetDrawPresets(a_pass);
+	const bool atSeaLevel = hasSeaLevel && a_pass->geometry && std::abs(a_pass->geometry->worldBound.center.z - seaLevel) < kSeaLevelTolerance;
+	const Preset preset = presets[atSeaLevel ? 1 : 0];
+	const auto index = static_cast<size_t>(preset);
+	drawStats.presets[index]++;
+
+	WaterBodyCB data{};
+	if (preset == Preset::WaterType) {
+		// The water type's first noise amplitude, which the vanilla pixel shader reads as NormalsAmplitude.x
+		const auto* material = a_pass->shaderProperty ? static_cast<const RE::BSWaterShaderMaterial*>(a_pass->shaderProperty->material) : nullptr;
+		drawWaves = CalmnessWaves(material ? material->amplitudeA[0] / settings.ReferenceAmplitude : 1.0f);
+	} else {
+		const auto& optics = presetOptics[index];
+		data.DeepAlbedo = float4(optics.deepAlbedo[0], optics.deepAlbedo[1], optics.deepAlbedo[2], 1.0f);
+		data.Beam = float4(optics.beam[0], optics.beam[1], optics.beam[2], 0.0f);
+		data.Diffuse = float4(optics.diffuse[0], optics.diffuse[1], optics.diffuse[2], 0.0f);
+		drawWaves = PresetWaves(preset);
+	}
+	static_assert(kCascades == 3, "the water body's waves fill three components");
+	data.WaveSlope = float4(drawWaves.slope[0], drawWaves.slope[1], drawWaves.slope[2], 0.0f);
+	data.WaveHeight = float4(drawWaves.height[0], drawWaves.height[1], drawWaves.height[2], 0.0f);
+
+	if (uploadedWaterBody && std::memcmp(&*uploadedWaterBody, &data, sizeof(data)) == 0)
+		return;
+	uploadedWaterBody = data;
+	waterBodyCB->Update(data);
 }
 
 PhysicalWater::TessellationVariant PhysicalWater::GetTessellationVariant(uint32_t a_pixelDescriptor)
 {
-	// Flowmapped water keeps its flow normals, so it stays flat until rivers have their own simulation
+	// Flowmapped water stays flat: its waves drift with the current in the pixel shader, which the displacement does not follow
 	if ((a_pixelDescriptor & static_cast<uint32_t>(SIE::ShaderCache::WaterShaderFlags::Flowmap)) != 0)
 		return TessellationVariant::None;
 	const uint32_t technique = (a_pixelDescriptor & kWaterTechniqueMask) >> kWaterTechniqueShift;
@@ -743,15 +1025,12 @@ void PhysicalWater::BeginWaterDraw(const RE::BSRenderPass* a_pass)
 	if (!hullShaders[variant] || !domainShaders[variant])
 		return;
 
-	// The water type's first noise amplitude is the pixel shader's NormalsAmplitude.x; the stencil pass's pixel shader
-	// has no material buffer, so both passes read it here and displace alike. Mirrors PhysicalWater::GetSurface.
-	const auto* material = static_cast<const RE::BSWaterShaderMaterial*>(a_pass->shaderProperty->material);
-	if (!material)
+	// The waves SetDrawWaterBody found for this draw, so the surface and stencil passes displace alike and match the
+	// shading. Mirrors PhysicalWater::GetSurface.
+	const auto& heights = drawWaves.height;
+	if (std::ranges::all_of(heights, [](float a_height) { return a_height <= 0.0f; }))
 		return;
-	const float calmness = std::clamp(material->amplitudeA[0] / settings.ReferenceAmplitude, 0.0f, 1.0f);
-	if (calmness <= 0.0f)
-		return;
-	drawCB->Update(DrawCB{ .Calmness = calmness });
+	drawCB->Update(DrawCB{ .WaveHeight = float4(heights[0], heights[1], heights[2], 0.0f) });
 	drawActive = true;
 }
 
@@ -866,7 +1145,9 @@ void PhysicalWater::Hooks::BSWaterShader_RestoreTechnique::thunk(RE::BSShader* T
 void PhysicalWater::Hooks::BSWaterShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
 {
 	func(This, Pass, RenderFlags);
-	globals::features::physicalWater.BeginWaterDraw(Pass);
+	auto& singleton = globals::features::physicalWater;
+	singleton.SetDrawWaterBody(Pass);
+	singleton.BeginWaterDraw(Pass);
 }
 
 void PhysicalWater::Hooks::BSWaterShader_RestoreGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)

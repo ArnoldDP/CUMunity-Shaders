@@ -7,16 +7,19 @@
 // reads the flags, and the light pass its light count, back from the draw's descriptor.
 //
 // Shading:
-// - Surface: the simulated slope and, from the slope texture's mips, the variance of the slopes
+// - Surface: the simulated slope, weighted per cascade by the draw's water body (a lake carries
+//   less of the sea's swell), and, from the slope texture's mips, the variance of the slopes
 //   inside the pixel. For GGX, alpha^2 is that total slope variance (Beckmann slopes have a
 //   variance of alpha^2 / 2 per axis), so distant water spreads the sun into a glitter path
-//   instead of aliasing. Water without the simulation, and flowmapped rivers, keep their
-//   vanilla noise and flow normals, with roughness from the water type's sun specular power.
+//   instead of aliasing. Flowmapped rivers carry the simulated waves downstream at the speed
+//   their flow normals scrolled. Water without the simulation keeps its vanilla noise and flow
+//   normals, with roughness from the water type's sun specular power.
 // - Reflection: water's F0 of 0.02 with the split-sum environment term for the sky and scene,
 //   and GGX for the sun and lights.
-// - Body: the scene behind, attenuated per channel along its path through the water, plus the
-//   light the water column scatters back. The deep colour sets both: the channels it lacks are
-//   the ones the water absorbs first, which is why deep water takes on that colour.
+// - Body: the scene behind, dimmed per channel by the daylight's way down to it and the view's
+//   way back, plus the light the water column scatters back, from the optics preset of the draw's
+//   water type (PhysicalWater::SetDrawWaterBody). Water types without a preset keep their colours:
+//   the deep colour sets which channels the water absorbs first, and the fog distance how fast.
 // - Foam where the simulated surface folds over and where waves break in shallow water, broken
 //   into a cellular lace fixed to the water, and sunlight through the thin tops of wave crests.
 
@@ -33,6 +36,8 @@ namespace WaterSurface
 	static const float kOpaquePath = 1e6;                // water path, game units, with nothing visible behind it
 	static const float kFoamAlbedo = 0.8;
 	static const float kCrestScattering = 8.0;
+	static const float kCrestPath = 2.0;         // metres of water sunlight crosses in the top of a crest, which tints it
+	static const float kSkyTransmission = 0.93;  // share of the sky's diffuse light a level water surface lets in
 	static const float kMinWaveHeight = 0.05;  // significant wave height, metres, below which water forms no crests and no surf
 	static const float kBreakingRatio = 0.78;  // wave height over water depth at which a wave breaks (McCowan 1894)
 	static const float kSurfTrough = 0.35;     // share of the surf's foam left between the crests
@@ -127,6 +132,54 @@ namespace WaterSurface
 	}
 #		endif
 
+#		if defined(SPECULAR) || defined(UNDERWATER)
+	static const float kFlowScroll = 9.26;  // flow normal texture tiles per flow clock unit at full speed: FlowmapNormal's mean multiplier
+
+	/**
+	 * Current of one flowmap cell, in TexCoord3 units per flow clock unit. GetFlowmapNormal samples the flow normals at
+	 * Rot(rg) * 64 sqrt(1.01 - b) TexCoord3 - (multiplier * clock * a, 0), so their pattern moves along (r, -g) at
+	 * multiplier * a / (64 sqrt(1.01 - b)) TexCoord3 units per clock unit; the waves drift at the same speed.
+	 */
+	float2 CellFlowVelocity(PS_INPUT input, float2 uvShift)
+	{
+		const float4 flow = FlowMapTex.SampleLevel(FlowMapSampler, input.TexCoord2.zw + uvShift, 0);
+		const float2 direction = flow.xy * 2 - 1;
+		return float2(direction.x, -direction.y) * (kFlowScroll * flow.w / (64.0 * sqrt(1.01 - flow.z)));
+	}
+
+	/**
+	 * The current at this pixel, camera-relative world units per flow clock unit: the flowmap's four nearest cells,
+	 * blended with FlowmapNormal's weights, and taken to world space through the screen derivatives of TexCoord3, so
+	 * cell, placed and Unified Water map it alike whatever their orientation.
+	 */
+	float2 FlowVelocity(PS_INPUT input)
+	{
+#			if defined(UNIFIED_WATER)
+		const float2 flowmapDimensions = input.TexCoord4.xy;
+#			else
+		const float2 flowmapDimensions = input.TexCoord4.xx;
+#			endif
+		const float2 uvShift = 1 / (128 * flowmapDimensions);
+		const float2 normalMul = 0.5 + -(-0.5 + abs(frac(input.TexCoord2.zw * (64 * flowmapDimensions)) * 2 - 1));
+		const float2 velocity0 = CellFlowVelocity(input, uvShift);
+		const float2 velocity1 = CellFlowVelocity(input, float2(0, uvShift.y));
+		const float2 velocity2 = CellFlowVelocity(input, 0.0.xx);
+		const float2 velocity3 = CellFlowVelocity(input, float2(uvShift.x, 0));
+		const float2 velocity = normalMul.y * (normalMul.x * velocity2 + (1 - normalMul.x) * velocity3) +
+		                        (1 - normalMul.y) * (normalMul.x * velocity1 + (1 - normalMul.x) * velocity0);
+
+		// velocity = c.x * ddx(TexCoord3) + c.y * ddy(TexCoord3) moves the surface c.x * ddx(position) + c.y * ddy(position)
+		const float2 texDx = ddx(input.TexCoord3.xy);
+		const float2 texDy = ddy(input.TexCoord3.xy);
+		const float3 position = RestPosition(input);
+		const float2 positionDx = ddx(position.xy);
+		const float2 positionDy = ddy(position.xy);
+		const float determinant = texDx.x * texDy.y - texDy.x * texDx.y;
+		const float2 coefficients = float2(texDy.y * velocity.x - texDy.x * velocity.y, texDx.x * velocity.y - texDx.y * velocity.x);
+		return abs(determinant) > 1e-20 ? (coefficients.x * positionDx + coefficients.y * positionDy) / determinant : 0.0;
+	}
+#		endif
+
 	/**
 	 * Normal, roughness and foam of the water at this pixel.
 	 * @param normalsDepthFactor The water type's damping of waves in shallow water, 1 in deep water
@@ -144,43 +197,53 @@ namespace WaterSurface
 		float variance = 0.0;
 #		if defined(SPECULAR) || defined(UNDERWATER)
 		const bool flowmap = HasFlag(Permutation::WaterFlags::Flowmap);
-		const bool flowOnly = flowmap && !HasFlag(Permutation::WaterFlags::BlendNormals);
-		[branch] if (!flowOnly)
 #		endif
+		[branch] if (PhysicalWater::Active)
 		{
-			[branch] if (PhysicalWater::Active)
-			{
-				const PhysicalWater::Surface simulated = PhysicalWater::GetSurface(RestPosition(input), FrameBuffer::CameraPosAdjust.xyz, amplitude.x, Normals01Sampler, SharedData::MipBias);
-				normal = normalize(float3(-simulated.slope, 1.0));
-				variance = simulated.variance;
-				surface.foam = simulated.foam;
-				surface.height = simulated.height;
-				surface.waveHeight = simulated.waveHeight;
-			}
-			else
-			{
-				normal = NoiseNormal(input, amplitude);
-				variance = NoiseVariance();
-			}
+			// Rivers carry the simulated waves downstream instead of scrolling their flow normal map
+			float2 flowVelocity = 0.0;
+#		if defined(SPECULAR) || defined(UNDERWATER)
+			[branch] if (flowmap)
+				flowVelocity = FlowVelocity(input);
+#		endif
+			const PhysicalWater::Surface simulated = PhysicalWater::GetSurface(RestPosition(input), FrameBuffer::CameraPosAdjust.xyz, flowVelocity, 0.001 * ReflectionColor.w, Normals01Sampler, SharedData::MipBias);
+			normal = normalize(float3(-simulated.slope, 1.0));
+			variance = simulated.variance;
+			surface.foam = simulated.foam;
+			surface.height = simulated.height;
+			surface.waveHeight = simulated.waveHeight;
 #		if !defined(UNDERWATER)
 			normal = normalize(lerp(float3(0, 0, 1), normal, normalsDepthFactor));
 			variance *= normalsDepthFactor * normalsDepthFactor;
 #		endif
 		}
-
-#		if defined(SPECULAR) || defined(UNDERWATER)
-		[branch] if (flowmap)
+		else
 		{
-			float blendFactor;
-			const float3 flowNormal = FlowmapNormal(input, normalsDepthFactor, blendFactor);
-			const float weight = flowOnly ? 1.0 : blendFactor;
-			normal = normalize(lerp(normal, flowNormal, weight));
-			variance = lerp(variance, NoiseVariance(), weight);
-			surface.foam *= 1.0 - weight;
-			surface.height *= 1.0 - weight;
-			surface.waveHeight *= 1.0 - weight;
+#		if defined(SPECULAR) || defined(UNDERWATER)
+			const bool flowOnly = flowmap && !HasFlag(Permutation::WaterFlags::BlendNormals);
+			[branch] if (!flowOnly)
+#		endif
+			{
+				normal = NoiseNormal(input, amplitude);
+				variance = NoiseVariance();
+#		if !defined(UNDERWATER)
+				normal = normalize(lerp(float3(0, 0, 1), normal, normalsDepthFactor));
+				variance *= normalsDepthFactor * normalsDepthFactor;
+#		endif
+			}
+#		if defined(SPECULAR) || defined(UNDERWATER)
+			[branch] if (flowmap)
+			{
+				float blendFactor;
+				const float3 flowNormal = FlowmapNormal(input, normalsDepthFactor, blendFactor);
+				const float weight = flowOnly ? 1.0 : blendFactor;
+				normal = normalize(lerp(normal, flowNormal, weight));
+				variance = lerp(variance, NoiseVariance(), weight);
+			}
+#		endif
 		}
 
+#		if defined(SPECULAR) || defined(UNDERWATER)
 		// Ripples the engine simulates around wading actors (mirrors GetWaterNormal)
 		[branch] if (HasFlag(Permutation::WaterFlags::Wading))
 		{
@@ -576,22 +639,42 @@ PS_OUTPUT main(PS_INPUT input)
 	[branch] if (SharedData::InInterior)
 		interiorWaterIrradiance = Color::Ambient(max(0, SharedData::GetAmbient(float3(0, 0, 1)))) + interiorLightIrradiance * Color::BRDFScale;
 
-	// The water column. Its extinction is set by the form's fog distance, faster in the channels the deep colour
-	// lacks; the light it scatters back shades from the shallow colour toward the deep one with depth.
+	// The water column, from the draw's optics preset where it has one, else from its water type's colours
+	const bool presetOptics = PhysicalWater::OpticsDeepAlbedo.w > 0.0;
 	const float3 shallowColor = GetWaterColor(ShallowColor.xyz);
-	const float3 deepColor = GetWaterColor(DeepColor.xyz);
-	const float3 absorptionColor = max(deepColor, 1e-4);
-	const float clearest = max(absorptionColor.x, max(absorptionColor.y, absorptionColor.z));
-	const float extinctionScale = WaterSurface::kOpticalDepthAtVisibility / visibility * SharedData::waterCustomizationSettings.Muddiness;
-	const float3 extinction = extinctionScale * min(clearest / absorptionColor, WaterSurface::kMaxAbsorptionRatio);
-	const float3 transmittance = body.hasScene ? exp(-extinction * body.pathLength) : 0.0;
-	float3 waterColor = lerp(shallowColor, deepColor, 1.0 - exp(-extinctionScale * body.pathLength));
+	float3 transmittance;
+	float3 waterColor;
+	float3 crestColor;
+	[branch] if (presetOptics)
+	{
+		// Light reaching the scene fades with its depth below the surface (diffuse attenuation) and the view of it along
+		// the path back (beam attenuation). The water in between scatters light back toward the deep water's radiance as
+		// the same optical depth grows; waterColor is that radiance per unit of the light falling on the water.
+		const float3 opticalDepth = (PhysicalWater::OpticsBeam.xyz * body.pathLength + PhysicalWater::OpticsDiffuse.xyz * body.verticalDepth) / PhysicalWater::kUnitsPerMetre;
+		transmittance = body.hasScene ? exp(-opticalDepth) : 0.0;
+		// Without Linear Lighting the scene and its colours are gamma encoded
+		transmittance = Color::LinearToPBRMaterial(transmittance);
+		waterColor = Color::LinearToPBRMaterial(PhysicalWater::OpticsDeepAlbedo.xyz);
+		crestColor = Color::LinearToPBRMaterial(exp(-PhysicalWater::OpticsDiffuse.xyz * WaterSurface::kCrestPath)) * Color::BRDFScale;
+	}
+	else
+	{
+		// The water type's colours: extinction set by its fog distance, faster in the channels the deep colour lacks,
+		// and the light the water scatters back shading from the shallow colour toward the deep one with depth
+		const float3 deepColor = GetWaterColor(DeepColor.xyz);
+		const float3 absorptionColor = max(deepColor, 1e-4);
+		const float clearest = max(absorptionColor.x, max(absorptionColor.y, absorptionColor.z));
+		const float extinctionScale = WaterSurface::kOpticalDepthAtVisibility / visibility * SharedData::waterCustomizationSettings.Muddiness;
+		const float3 extinction = extinctionScale * min(clearest / absorptionColor, WaterSurface::kMaxAbsorptionRatio);
+		transmittance = body.hasScene ? exp(-extinction * body.pathLength) : 0.0;
+		waterColor = lerp(shallowColor, deepColor, 1.0 - exp(-extinctionScale * body.pathLength));
+		crestColor = shallowColor;
+	}
 #			if defined(PARTICLE_SIM)
 	waterColor = ApplyBloodDye(waterColor, positionWS.xy + FrameBuffer::CameraPosAdjust.xy);
 	body.scene = ApplyBloodDye(body.scene, positionWS.xy + FrameBuffer::CameraPosAdjust.xy);
 #			endif
 
-	// Lit as vanilla lights the water colour: its directional share shadowed, its ambient share by the sky's visibility
 	float3 columnRadiance = waterColor;
 	float3 foamRadiance = WaterSurface::kFoamAlbedo * interiorWaterIrradiance;
 	[branch] if (SharedData::InInterior)
@@ -600,18 +683,30 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 	else
 	{
-		float3 dirColor;
-		float3 ambientColor;
-		ShadowSampling::ExtractLighting(columnRadiance, positionWS, dirColor, ambientColor);
-		columnRadiance = dirColor * dirShadow + ColorManagement::SceneColor::ScaleByLinear(ambientColor, skylightingDiffuse);
-
 		const float3 ambientLight = ColorManagement::SceneColor::ScaleByLinear(ShadowSampling::GetAmbientLighting(positionWS), skylightingDiffuse);
-		foamRadiance = WaterSurface::kFoamAlbedo * (ShadowSampling::GetDirectionalLighting() * (saturate(dot(normal, SunDir.xyz)) * surfaceShadow) + ambientLight);
+		[branch] if (presetOptics)
+		{
+			// The daylight entering the water: the sun on a level surface less what the surface reflects, shadowed inside
+			// the water, and the sky's light less its average reflection
+			const float sunCosine = saturate(SunDir.z);
+			const float sunReflected = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - sunCosine, 5.0);
+			const float3 sunIrradiance = ShadowSampling::GetDirectionalLighting() * (sunCosine * (1.0 - sunReflected) * dirShadow * Color::BRDFScale);
+			columnRadiance = waterColor * (sunIrradiance + WaterSurface::kSkyTransmission * ambientLight);
+		}
+		else
+		{
+			// Lit as vanilla lights the water colour: its directional share shadowed, its ambient share by the sky's visibility
+			float3 dirColor;
+			float3 ambientColor;
+			ShadowSampling::ExtractLighting(columnRadiance, positionWS, dirColor, ambientColor);
+			columnRadiance = dirColor * dirShadow + ColorManagement::SceneColor::ScaleByLinear(ambientColor, skylightingDiffuse);
+		}
+		foamRadiance = WaterSurface::kFoamAlbedo * (ShadowSampling::GetDirectionalLighting() * (saturate(dot(normal, SunDir.xyz)) * surfaceShadow * Color::BRDFScale) + ambientLight);
 	}
 
 #			if defined(UNDERWATER)
 	// Seen from below: the world above through Snell's window, and outside it the water reflecting itself
-	const float3 internalReflection = lerp(shallowColor * interiorWaterIrradiance, reflection + lightSpecular, 0.5);
+	const float3 internalReflection = lerp(presetOptics ? columnRadiance : shallowColor * interiorWaterIrradiance, reflection + lightSpecular, 0.5);
 	const float3 above = body.hasScene ? body.scene : columnRadiance;
 	const float toAir = GetWaterTransmissionToAir(normal, viewDirection, WATER_F0);
 	float3 finalColor = saturate(1 - length(positionWS) * 0.002) * (toAir * (above - internalReflection)) + internalReflection;
@@ -634,12 +729,13 @@ PS_OUTPUT main(PS_INPUT input)
 		const float3 sunDirection = LightDisk::SpecularDirection(normal, V, SunDir.xyz, disk);
 		sunSpecular = WaterSurface::Specular(normal, V, sunDirection, roughness, disk) * GetWaterDirectSpecularScale() * surfaceShadow * GetWaterSunLight(reflect(viewDirection, normal), positionWS);
 
-		// Sunlight through thin wave crests, seen against the light: steep faces turned from the sun glow with the shallow
-		// colour, most near the top of a wave, where the water the light crosses is thinnest
+		// Sunlight through thin wave crests, seen against the light: steep faces turned from the sun glow with the colour
+		// of daylight through a couple of metres of the water (the shallow colour without a preset), most near the top of
+		// a wave, where the water the light crosses is thinnest
 		const float towardSun = pow(saturate(dot(viewDirection, SunDir.xyz)), 4.0);
 		const float backFace = pow(0.5 - 0.5 * dot(SunDir.xyz, normal), 3.0);
 		const float thinness = length(normal.xy) * WaterSurface::CrestElevation(surface);
-		crestLight = (WaterSurface::kCrestScattering * PhysicalWater::CrestScattering * towardSun * backFace * thinness * surfaceShadow) * shallowColor * ShadowSampling::GetDirectionalLighting();
+		crestLight = (WaterSurface::kCrestScattering * PhysicalWater::CrestScattering * towardSun * backFace * thinness * surfaceShadow) * crestColor * ShadowSampling::GetDirectionalLighting();
 	}
 
 	// Light leaving the surface, and how much of the scene behind still shows through it
