@@ -20,8 +20,9 @@
 //   way back, plus the light the water column scatters back, from the optics preset of the draw's
 //   water type (PhysicalWater::SetDrawWaterBody). Water types without a preset keep their colours:
 //   the deep colour sets which channels the water absorbs first, and the fog distance how fast.
-// - Foam where the simulated surface folds over and where waves break in shallow water, broken
-//   into a cellular lace fixed to the water, and sunlight through the thin tops of wave crests.
+// - Foam where the simulated surface folds over, broken into a cellular lace fixed to the water;
+//   surf, where bores roll in parallel to the shore, break and leave foam that drains into a
+//   churning lace, with swash at the waterline; and sunlight through the thin tops of wave crests.
 
 #ifndef PHYSICAL_WATER_SURFACE_HLSLI
 #define PHYSICAL_WATER_SURFACE_HLSLI
@@ -36,21 +37,50 @@ namespace WaterSurface
 	static const float kOpaquePath = 1e6;                // water path, game units, with nothing visible behind it
 	static const float kFoamAlbedo = 0.8;
 	static const float kCrestScattering = 8.0;
-	static const float kCrestPath = 2.0;         // metres of water sunlight crosses in the top of a crest, which tints it
-	static const float kSkyTransmission = 0.93;  // share of the sky's diffuse light a level water surface lets in
-	static const float kMinWaveHeight = 0.05;    // significant wave height, metres, below which water forms no crests and no surf
-	static const float kBreakingRatio = 0.78;    // wave height over water depth at which a wave breaks (McCowan 1894)
-	static const float kSurfTrough = 0.35;       // share of the surf's foam left between the crests
-	static const float kSurfPatch = 5.0;         // size of the patches the surf's foam gathers in, metres
+	static const float kCrestPath = 2.0;            // metres of water sunlight crosses in the top of a crest, which tints it
+	static const float kSkyTransmission = 0.93;     // share of the sky's diffuse light a level water surface lets in
+	static const float kMinWaveHeight = 0.05;       // significant wave height, metres, below which water forms no crests and no surf
+	static const float kBreakingRatio = 0.78;       // wave height over water depth at which a wave breaks (McCowan 1894)
+	static const float kLoopPeriod = 1024.0;        // Mirrors PhysicalWater::kLoopPeriod: seconds after which FlowClock starts over
+	static const float kPeriodPerRootHeight = 5.0;  // peak period of a wind sea, seconds per root metre of significant wave height (Pierson & Moskowitz 1964)
+	static const float kMinSurfPeriod = 2.0;        // seconds between the waves coming ashore, at least ...
+	static const float kMaxSurfPeriod = 12.0;       // ... and at most
+	static const float kSurfBands = 2.5;            // waves between the depth the tallest break at and the shore
+	static const float kSurfSetMin = 0.45;          // height of the smallest wave, relative to the sea's significant wave height ...
+	static const float kSurfSetMax = 1.35;          // ... and of the tallest
+	static const float kSurfSetSize = 20.0;         // metres along the shore over which a wave keeps its height
+	static const float kSurfBend = 0.5;             // waves by which the bed's unevenness lets the bores lead or lag along the shore
+	static const float kSurfBendSize = 30.0;        // metres over which the bores' lead or lag changes
+	static const float kSurfOnset = 0.3;            // share of its breaking depth a wave runs in before its foam is full
+	static const float kRollerShare = 0.12;         // share of the period a bore's front stays white
+	static const float kFrontSoftness = 0.02;       // share of the period over which a bore's front whitens
+	static const float kSurfFoamLife = 3.0;         // seconds for the foam a bore leaves behind to thin to 1/e
+	static const float kSurfMaxCurrent = 0.4;       // current, metres per second, at which surf has given way to an even band of foam
+	static const float kSwashDepth = 0.2;           // depth the swash covers as a bore runs ashore, relative to the deepest breaking depth
+	static const float kSwashLife = 1.5;            // seconds for the swash's foam to thin to 1/e
 	static const uint kSurfSeed = 0x6A09E667u;
-	static const float kLaceCell = 1.2;         // foam lace cell size, metres: the holes foam leaves as it drains
-	static const float kLaceFineCell = 0.35;    // finer cells that break up the strands
-	static const float kLaceFineWeight = 0.35;  // share of the finer cells in the pattern
-	static const float kLaceBorder = 0.6;       // distance from a cell border, in cells, from which the pattern is a hole
-	static const float kLaceMinEdge = 0.04;     // softness of the lace's edges where they span less than a pixel
-	static const float kLaceMinPixels = 3.0;    // cell size, pixels, below which a scale of cells has faded to even coverage
-	static const float kLaceFadePixels = 5.0;   // ... over this many pixels more
+	static const float kLaceCell = 1.2;           // foam lace cell size, metres: the holes foam leaves as it drains
+	static const float kLaceFineCell = 0.35;      // finer cells that break up the strands
+	static const float kLaceFineWeight = 0.35;    // share of the finer cells in the pattern
+	static const float kLaceBorder = 0.6;         // distance from a cell border, in cells, from which the pattern is a hole
+	static const float kLaceHoleRadius = 0.75;    // distance from a cell's feature point, in cells, at which a hole has closed
+	static const float kLaceRoundness = 0.5;      // share of the round holes against the cells' straight borders
+	static const float kLaceWarp = 1.0;           // metres the pattern is pushed about by, which bends the cells' borders
+	static const float kLaceWarpSize = 2.5;       // metres over which the push changes
+	static const float kLaceFray = 0.35;          // share of the pattern's range the fine noise adds, which frays the lace's edges
+	static const float kLaceFrayCell = 0.3;       // metres; size of the coarser of its two octaves
+	static const float kLaceSoftness = 0.1;       // softness of the lace's edges, in the pattern's range
+	static const float kLaceMinPixels = 3.0;      // cell size, pixels, below which a scale of cells has faded to even coverage
+	static const float kLaceFadePixels = 5.0;     // ... over this many pixels more
+	static const float kThinFoamDensity = 0.55;   // opacity of thin foam, a film of bubbles the water shows through ...
+	static const float kSolidFoamCoverage = 0.7;  // ... rising to opaque by this coverage
+	static const float kFoamFilm = 0.15;          // opacity, per unit of coverage, of the scattered bubbles between the strands
+	static const float kFoamGrain = 0.3;          // share of the foam's opacity the fine noise takes away in its thinner patches
 	static const uint kLaceSeed = 0xBB67AE85u;
+	static const uint kSurfLaceSeed = 0x3C6EF372u;
+	static const float kSurfLaceChurn = 0.2;         // cells the surf lace's feature points wander by as its foam drains
+	static const float kLaceChurnMinCycles = 40.0;   // wanders a feature point makes per FlowClock loop, at least ...
+	static const float kLaceChurnCycleRange = 80.0;  // ... and up to this many more
 
 	bool HasFlag(uint flag)
 	{
@@ -74,6 +104,7 @@ namespace WaterSurface
 		float foam;        // fraction of the pixel covered by foam
 		float height;      // height of the surface above the mean water level, metres
 		float waveHeight;  // significant wave height of the water's waves, metres
+		float current;     // speed of the water's current, metres per second
 	};
 
 	/** Mirrors the noise normals of Water.hlsl's GetWaterNormal: three scrolling normal maps weighted by the water type's amplitudes. */
@@ -192,6 +223,7 @@ namespace WaterSurface
 		surface.foam = 0.0;
 		surface.height = 0.0;
 		surface.waveHeight = 0.0;
+		surface.current = 0.0;
 		const float4 amplitude = NormalsAmplitude;
 
 		float3 normal = float3(0, 0, 1);
@@ -217,6 +249,7 @@ namespace WaterSurface
 			surface.foam = 1.0 - (1.0 - simulated.foam) * (1.0 - shallow.foam * shallow.weight);
 			surface.height = simulated.height;
 			surface.waveHeight = simulated.waveHeight;
+			surface.current = length(flowVelocity) / PhysicalWater::kUnitsPerMetre;
 #	if !defined(UNDERWATER)
 			normal = normalize(lerp(float3(0, 0, 1), normal, normalsDepthFactor));
 			variance *= normalsDepthFactor * normalsDepthFactor;
@@ -335,40 +368,93 @@ namespace WaterSurface
 		return saturate(surface.height / max(0.5 * surface.waveHeight, kMinWaveHeight));
 	}
 
+	/** How far a wave of this height has broken at this depth: 0 until it is taller than 0.78 of the depth (McCowan 1894), 1 once its foam is full. */
+	float Broken(float waveHeight, float depth)
+	{
+		return saturate((1.0 - kBreakingRatio * depth / max(waveHeight, 1e-3)) / kSurfOnset);
+	}
+
 	/**
-	 * Share of the water covered by the foam of waves breaking in shallow water. A wave breaks once it is taller than
-	 * about 0.78 of the water depth (McCowan 1894). Wave heights in a sea follow a Rayleigh distribution, under which
-	 * exp(-2 (x / Hs)^2) of the waves are taller than x, so that is the share breaking at a given depth. They break at
-	 * their crests, so the foam is thickest there, and the surf they leave gathers in patches.
+	 * Share of the water covered by the foam of waves breaking on a shore, before the lace breaks it up.
+	 *
+	 * Waves come ashore once per peak period of the sea, about 5 sqrt(Hs) seconds for a wind sea (Pierson and
+	 * Moskowitz 1964), rounded so that FlowClock's loop holds a whole number of them. In shallow water a wave
+	 * travels at sqrt(g h), so on an even slope the time it takes to reach the shore grows with the root of the
+	 * depth: the bores roll in along the depth contours, parallel to the shore, slowing and crowding together as the
+	 * water shallows. The shader cannot see the slope, so the breaking zone always holds kSurfBands of them and the
+	 * slope sets only their spacing; the bed's unevenness along the shore lets them lead or lag. Each wave has its
+	 * own height, which varies along the shore, and breaks once it is taller than 0.78 of the depth; from there a
+	 * white roller rides its front, and the foam it leaves behind drains away. Where the bores crowd closer than a
+	 * pixel, and on flowing water, which carries no surf, the foam is the bores' average. Each bore that runs ashore
+	 * spreads a sheet of swash over the shallowest water.
 	 * @param depth Depth of the bottom below the surface, metres
+	 * @param depthWidth Change of the depth across the pixel, metres
 	 * @param restPosition Absolute rest position of the water, game units
 	 */
-	float ShoreFoam(SurfaceData surface, float depth, float2 restPosition)
+	float ShoreFoam(SurfaceData surface, float depth, float depthWidth, float2 restPosition)
 	{
 		const float breakingHeight = surface.waveHeight * PhysicalWater::ShoreFoam;
+		const float breakingDepth = kSurfSetMax * breakingHeight / kBreakingRatio;  // where the tallest waves break
+		depth = max(depth, 0.0);
 		float foam = 0.0;
-		[branch] if (breakingHeight >= kMinWaveHeight)
+		[branch] if (breakingHeight >= kMinWaveHeight && depth < breakingDepth)
 		{
-			const float ratio = kBreakingRatio * max(depth, 0.0) / breakingHeight;
-			const float breaking = exp(-2.0 * ratio * ratio);
-			const float crest = smoothstep(-0.5, 1.0, surface.height / max(0.5 * surface.waveHeight, kMinWaveHeight));
-			const float2 patchPosition = restPosition / (kSurfPatch * PhysicalWater::kUnitsPerMetre);
-			const float patches = 2.0 * smoothstep(0.15, 0.85, PhysicalWater::ValueNoise(patchPosition, kSurfSeed));
-			foam = saturate(breaking * lerp(kSurfTrough, 1.0, crest) * patches);
+			const float waves = max(round(kLoopPeriod / clamp(kPeriodPerRootHeight * sqrt(surface.waveHeight), kMinSurfPeriod, kMaxSurfPeriod)), 1.0);
+			const float period = kLoopPeriod / waves;
+			const float2 position = restPosition / PhysicalWater::kUnitsPerMetre;
+
+			// Waves that have come ashore here, and from that the bores between here and the shore
+			const float ashore = PhysicalWater::FlowClock * (waves / kLoopPeriod) + kSurfBend * PhysicalWater::ValueNoise(position / kSurfBendSize, kSurfSeed);
+			const float phase = ashore + kSurfBands * sqrt(depth / breakingDepth);
+			const float phaseWidth = kSurfBands * depthWidth / (2.0 * sqrt(max(depth, 1e-4) * breakingDepth));
+			const float flowing = saturate(surface.current / kSurfMaxCurrent);
+			const float spread = max(smoothstep(0.15, 0.5, phaseWidth), flowing);
+
+			// The last bore to pass, a share of a period ago, and the one before it
+			const float wave = floor(phase);
+			const float age = phase - wave;
+			const uint index = (uint)wave % (uint)waves;
+			const uint previous = (index + (uint)waves - 1) % (uint)waves;
+			const float2 setPosition = position / kSurfSetSize;
+			const float height = lerp(kSurfSetMin, kSurfSetMax, PhysicalWater::ValueNoise(setPosition, kSurfSeed + 1 + index)) * breakingHeight;
+			const float previousHeight = lerp(kSurfSetMin, kSurfSetMax, PhysicalWater::ValueNoise(setPosition, kSurfSeed + 1 + previous)) * breakingHeight;
+			const float life = kSurfFoamLife / period;
+			const float front = saturate(age / max(phaseWidth, kFrontSoftness));
+			const float latest = Broken(height, depth) * front * exp(-max(age - kRollerShare, 0.0) / life);
+			const float left = Broken(previousHeight, depth) * exp(-(age + 1.0 - kRollerShare) / life);
+			const float bores = 1.0 - (1.0 - latest) * (1.0 - left);
+
+			// The same over a whole period, for a wave of middling height
+			const float tail = exp(-(1.0 - kRollerShare) / life);
+			const float meanLatest = kRollerShare + life * (1.0 - tail);
+			const float meanLeft = life * tail * (1.0 - exp(-1.0 / life));
+			const float mean = Broken(0.5 * (kSurfSetMin + kSurfSetMax) * breakingHeight, depth) * (1.0 - (1.0 - meanLatest) * (1.0 - meanLeft));
+			foam = lerp(bores, mean, spread);
+
+			// Swash: each bore that runs ashore covers the shallowest water, which drains as the next comes in
+			const float sinceAshore = frac(ashore);
+			const float swashDepth = kSwashDepth * breakingDepth * (1.0 - sinceAshore);
+			const float swash = saturate(1.0 - depth / max(swashDepth, 1e-3)) * exp(-sinceAshore * period / kSwashLife) * (1.0 - flowing);
+			foam = 1.0 - (1.0 - foam) * (1.0 - swash);
 		}
 		return foam;
 	}
 
 	/**
-	 * Closeness to the nearest cell border of a jittered grid, from the two nearest of its feature points (Worley
-	 * 1996): 1 on a border, 0 from kLaceBorder cells inside it. The borders are the strands of a foam lace.
+	 * Lace pattern of a jittered grid of cells, from the distances to the two nearest of its feature points (Worley
+	 * 1996): 1 on a cell border and 0 at a feature point. Closeness to the border alone gives straight-sided holes,
+	 * and distance from the feature point alone round ones; foam drains into holes in between. With churn, each
+	 * feature point circles by that many cells on its own whole number of cycles per FlowClock loop, so the lace
+	 * changes as its foam drains and does not jump as the clock starts over.
 	 * @param position Position in cells
+	 * @param churn Cells the feature points wander by, at most 0.5
 	 */
-	float CellBorder(float2 position, uint seed)
+	float CellPattern(float2 position, uint seed, float churn)
 	{
 		const float2 lattice = floor(position);
 		const float2 f = position - lattice;
 		const int2 cell = (int2)lattice;
+		const float loop = PhysicalWater::FlowClock / kLoopPeriod;
 		float nearest = 1e6;  // squared distances to the nearest two feature points
 		float second = 1e6;
 		[unroll] for (int y = -1; y <= 1; y++)
@@ -376,41 +462,69 @@ namespace WaterSurface
 			[unroll] for (int x = -1; x <= 1; x++)
 			{
 				const int2 offset = int2(x, y);
-				const float2 toPoint = offset + PhysicalWater::LatticeRandom(cell + offset, seed).xy - f;
+				const float3 random = PhysicalWater::LatticeRandom(cell + offset, seed);
+				float2 wander;
+				sincos(6.2831853 * frac((kLaceChurnMinCycles + floor(random.z * kLaceChurnCycleRange)) * loop + random.z), wander.y, wander.x);
+				const float2 featurePoint = 0.5 + (random.xy - 0.5) * (1.0 - 2.0 * churn) + churn * wander;
+				const float2 toPoint = offset + featurePoint - f;
 				const float distance = dot(toPoint, toPoint);
 				second = distance < nearest ? nearest : min(second, distance);
 				nearest = min(nearest, distance);
 			}
 		}
-		return 1.0 - saturate((sqrt(second) - sqrt(nearest)) / kLaceBorder);
+		const float border = 1.0 - saturate((sqrt(second) - sqrt(nearest)) / kLaceBorder);
+		const float round = saturate(sqrt(nearest) / kLaceHoleRadius);
+		return lerp(border, round, kLaceRoundness);
 	}
 
 	/**
 	 * Foam over a share of the water, broken into lace. Foam drains through holes as it thins, so thin foam keeps only
 	 * strands along the borders of cells and thick foam leaves only small holes: the foam shows where the lace pattern
-	 * exceeds one minus the coverage. The pattern is two sizes of cells fixed to the rest position, so it rides the
-	 * waves and never repeats. Each size fades into even coverage as its cells shrink to a few pixels, so distant foam
-	 * keeps its amount without shimmering.
+	 * exceeds one minus the coverage. The pattern is two sizes of cells, bent by a slow push of the position so their
+	 * borders curve, with finer noise that frays the edges. It is fixed to the rest position, so it rides the waves and
+	 * never repeats. Thin foam is a film of bubbles the water shows through, so it is translucent, and the same noise
+	 * thins the foam in patches and scatters bubbles between the strands. Each size fades into even coverage as it
+	 * shrinks to a few pixels, so distant foam keeps its amount without shimmering.
 	 * @param restPosition Absolute rest position of the water, game units
 	 * @param footprint Size of the pixel on the water, metres
 	 * @param coverage Share of the water covered by foam
-	 * @return Share of the pixel covered by foam
+	 * @param churn Cells the pattern's feature points wander by over time (CellPattern); 0 holds it still
+	 * @return Opacity of the foam over the pixel
 	 */
-	float FoamLace(float2 restPosition, float footprint, float coverage)
+	float FoamLace(float2 restPosition, float footprint, float coverage, uint seed, float churn)
 	{
-		float foam = coverage;
+		const float density = lerp(kThinFoamDensity, 1.0, saturate(coverage / kSolidFoamCoverage));
+		const float film = kFoamFilm * coverage;
+		float foam = 1.0 - (1.0 - coverage * density) * (1.0 - film);
 		const float detail = saturate((kLaceCell / footprint - kLaceMinPixels) / kLaceFadePixels);
 		[branch] if (coverage > 0.0 && detail > 0.0)
 		{
 			const float2 position = restPosition / PhysicalWater::kUnitsPerMetre;
-			float pattern = CellBorder(position / kLaceCell, kLaceSeed);
+			const float2 warpPosition = position / kLaceWarpSize;
+			const float2 warped = position + kLaceWarp * (float2(PhysicalWater::ValueNoise(warpPosition, seed + 2), PhysicalWater::ValueNoise(warpPosition, seed + 3)) - 0.5);
+			float pattern = CellPattern(warped / kLaceCell, seed, churn);
 			const float fineDetail = saturate((kLaceFineCell / footprint - kLaceMinPixels) / kLaceFadePixels);
 			[branch] if (fineDetail > 0.0)
-				pattern = lerp(pattern, CellBorder(position / kLaceFineCell, kLaceSeed + 1), kLaceFineWeight * fineDetail);
+				pattern = lerp(pattern, CellPattern(warped / kLaceFineCell, seed + 1, churn), kLaceFineWeight * fineDetail);
+
+			// Two octaves of finer noise fray the edges and thin the foam in patches
+			const float frayDetail = saturate((kLaceFrayCell / footprint - kLaceMinPixels) / kLaceFadePixels);
+			float fray = 0.5;
+			[branch] if (frayDetail > 0.0)
+			{
+				const float2 frayPosition = position / kLaceFrayCell;
+				fray = lerp(0.5, 0.65 * PhysicalWater::ValueNoise(frayPosition, seed + 4) + 0.35 * PhysicalWater::ValueNoise(frayPosition * 2.2, seed + 5), frayDetail);
+			}
+			pattern += kLaceFray * (fray - 0.5);
+
 			// The threshold runs from just above the pattern's top at no coverage to just below its bottom at full coverage
-			const float edge = max(kLaceMinEdge, footprint / (kLaceBorder * kLaceCell));
-			const float threshold = 1.0 + edge - coverage * (1.0 + 2.0 * edge);
-			foam = lerp(coverage, smoothstep(threshold - edge, threshold + edge, pattern), detail);
+			const float edge = max(kLaceSoftness, footprint / (kLaceBorder * kLaceCell));
+			const float range = 1.0 + kLaceFray * frayDetail;
+			const float top = 0.5 + 0.5 * range;
+			const float threshold = top + edge - coverage * (range + 2.0 * edge);
+			const float lace = smoothstep(threshold - edge, threshold + edge, pattern);
+			const float grain = 1.0 - kFoamGrain * saturate(2.0 * fray - 1.0);
+			foam = lerp(foam, 1.0 - (1.0 - lace * density * grain) * (1.0 - film), detail);
 		}
 		return foam;
 	}
@@ -749,15 +863,19 @@ PS_OUTPUT main(PS_INPUT input)
 	const float sceneTransmittance = max(transmittance.x, max(transmittance.y, transmittance.z));
 	float opacity = 1.0 - transmission * sceneTransmittance;
 
-	// Waves breaking in shallow water add their foam to the simulation's, and the lace breaks both up
+	// The simulation's foam, broken into lace, and the surf of waves breaking on the shore in a churning lace of its own
 	const bool bottomKnown = body.hasScene && WaterHasSceneDepth();
 	const float2 restPosition = WaterSurface::RestPosition(input).xy + FrameBuffer::CameraPosAdjust.xy;
 	const float2 restMetres = restPosition / PhysicalWater::kUnitsPerMetre;
 	const float footprint = max(length(ddx(restMetres)), length(ddy(restMetres)));
-	float foamCoverage = surface.foam;
+	const float depthMetres = clamp(body.verticalDepth / PhysicalWater::kUnitsPerMetre, 0.0, 1e3);
+	const float depthWidth = fwidth(depthMetres);
+	float foam = WaterSurface::FoamLace(restPosition, footprint, surface.foam, WaterSurface::kLaceSeed, 0.0);
 	[branch] if (bottomKnown)
-		foamCoverage = 1.0 - (1.0 - foamCoverage) * (1.0 - WaterSurface::ShoreFoam(surface, body.verticalDepth / PhysicalWater::kUnitsPerMetre, restPosition));
-	const float foam = WaterSurface::FoamLace(restPosition, footprint, foamCoverage);
+	{
+		const float surf = WaterSurface::ShoreFoam(surface, depthMetres, depthWidth, restPosition);
+		foam = 1.0 - (1.0 - foam) * (1.0 - WaterSurface::FoamLace(restPosition, footprint, surf, WaterSurface::kSurfLaceSeed, WaterSurface::kSurfLaceChurn));
+	}
 	surfaceRadiance = lerp(surfaceRadiance, foamRadiance, foam);
 	opacity = lerp(opacity, 1.0, foam);
 
