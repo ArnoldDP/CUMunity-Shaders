@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "PhysicalWater/ShallowWater.h"
 #include "PhysicalWater/WaterOptics.h"
 
 /**
@@ -21,6 +22,10 @@
  * Near the camera the water surface is tessellated and displaced by the simulated waves
  * (PhysicalWater/Tessellation.hlsl). Gameplay, the planar reflection and the underwater test
  * keep the flat water plane.
+ *
+ * Within about 25 m of the camera a shallow-water simulation (PhysicalWater/ShallowWater.h)
+ * carries the waves with its own current, which flows around rocks and bodies, tilts the
+ * surface where water piles against them, and breaks into whitewater where it runs fast.
  *
  * The water column's colour and clarity, and the fetch, come from a preset per water type
  * (PhysicalWater/WaterOptics.h, PhysicalWater/WaterTypes.h), uploaded for each water draw. A
@@ -46,6 +51,9 @@ struct PhysicalWater : Feature
 	static constexpr uint32_t kConstantBufferSlot = 7;
 	/** @brief Pixel shader slot of the current draw's water body (WaterBodyCB); free in Water.hlsl. */
 	static constexpr uint32_t kWaterBodySlot = 8;
+	/** @brief Pixel shader slots of the flow simulation's current and slope, and its whitewater and weight; free in Water.hlsl. */
+	static constexpr uint32_t kShallowSurfaceSlot = 117;
+	static constexpr uint32_t kShallowCoverSlot = 118;
 	/**
 	 * @brief Largest share of a cascade's waves a water body may carry beyond the simulated sea's. A short fetch puts
 	 * more energy in the shortest waves than a long one, so a lake's ripples are rougher than the sea's.
@@ -115,6 +123,12 @@ struct PhysicalWater : Feature
 		float ShoreFoam = 1.0f;
 		/** @brief Scale on everything the water holds besides the water itself, in every preset. */
 		float Turbidity = 1.0f;
+		/** @brief Current of a river at full flow strength, m/s; the flowmap gives only its direction and strength. */
+		float RiverSpeed = 1.5f;
+		/** @brief Simulates the water's flow around the camera. */
+		bool ShallowWater = true;
+		/** @brief Scale on the whitewater the simulated flow breaks into. */
+		float Whitewater = 1.0f;
 		/** @brief Presets the user picked, by PhysicalWaterTypes::GetKey; water types not listed use their automatic preset. */
 		std::map<std::string, int> WaterTypePresets;
 	} settings;
@@ -159,8 +173,13 @@ struct PhysicalWater : Feature
 		uint Active;
 		float CrestScattering;
 		float ShoreFoam;
+		float4 ShallowWindow;  // ShallowWater::GetWindow
+		float FlowClock;
+		float ShallowLevelBase;
+		float RiverSpeed;  // game units per second
+		float Pad0;
 	};
-	static_assert(sizeof(WaterCB) == 64);
+	static_assert(sizeof(WaterCB) == 96);
 
 	/** @brief Mirrors TessellationCB in PhysicalWater/Tessellation.hlsl. */
 	struct alignas(16) TessellationCB
@@ -337,7 +356,11 @@ private:
 	ID3D11ShaderResourceView* savedDisplacement = nullptr;
 	ID3D11Buffer* savedConstantBuffer = nullptr;
 	ID3D11Buffer* savedWaterBodyBuffer = nullptr;
+	ID3D11ShaderResourceView* savedShallowSurface = nullptr;
+	ID3D11ShaderResourceView* savedShallowCover = nullptr;
 	bool waterResourcesBound = false;
+
+	ShallowWater shallowWater;
 
 	/** @brief Each preset's optics at opticsTurbidity. */
 	std::array<PhysicalWaterOptics::Coefficients, PhysicalWaterOptics::kPresetCount> presetOptics{};

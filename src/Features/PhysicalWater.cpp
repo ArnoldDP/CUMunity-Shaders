@@ -32,6 +32,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ShoreDepth,
 	ShoreFoam,
 	Turbidity,
+	RiverSpeed,
+	ShallowWater,
+	Whitewater,
 	WaterTypePresets)
 
 namespace
@@ -110,6 +113,8 @@ void PhysicalWater::LoadSettings(json& o_json)
 	settings.ShoreDepth = std::clamp(settings.ShoreDepth, 0.0f, 10.0f);
 	settings.ShoreFoam = std::clamp(settings.ShoreFoam, 0.0f, 2.0f);
 	settings.Turbidity = std::clamp(settings.Turbidity, 0.1f, 4.0f);
+	settings.Whitewater = std::clamp(settings.Whitewater, 0.0f, 4.0f);
+	settings.RiverSpeed = std::clamp(settings.RiverSpeed, 0.0f, 5.0f);
 	std::erase_if(settings.WaterTypePresets, [](const auto& entry) {
 		return entry.first.empty() || entry.second < 0 || entry.second >= static_cast<int>(PhysicalWaterOptics::kPresetCount);
 	});
@@ -221,6 +226,23 @@ void PhysicalWater::DrawSettings()
 		ImGui::SliderFloat(T(TKEY("shore_depth"), "Shore Depth"), &settings.ShoreDepth, 0.0f, 10.0f, T(TKEY("metres_format"), "%.1f m"));
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::Text("%s", T(TKEY("shore_depth_tooltip"), "Water depth over which waves grow to full height, so they stay off the shore.\n0 lets them reach full height everywhere."));
+	}
+
+	ImGui::SeparatorText(T(TKEY("shallow_water_section"), "Flowing Water"));
+
+	ImGui::SliderFloat(T(TKEY("river_speed"), "River Speed"), &settings.RiverSpeed, 0.0f, 5.0f, T(TKEY("metres_per_second_format"), "%.1f m/s"));
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("river_speed_tooltip"), "How fast rivers carry their waves downstream. The game's flowmap gives each river's direction but not its speed.\nA lowland river runs at about 0.5 m/s, a mountain stream at 1 to 3 m/s."));
+
+	ImGui::Checkbox(T(TKEY("shallow_water"), "Simulate Flow Nearby"), &settings.ShallowWater);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("shallow_water_tooltip"), "Simulates the water within about 25 m of you, so rivers flow around rocks and the people in them, water piles up against them,\nand fast water breaks into whitewater. Outdoors only. Costs a fraction of a millisecond of GPU time."));
+
+	{
+		Util::DisableGuard disable(!settings.ShallowWater);
+		ImGui::SliderFloat(T(TKEY("whitewater"), "Whitewater"), &settings.Whitewater, 0.0f, 4.0f, "%.2f");
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", T(TKEY("whitewater_tooltip"), "How much whitewater the simulated flow breaks into where it runs fast, piles up, or shears past rocks and bodies."));
 	}
 }
 
@@ -354,6 +376,9 @@ void PhysicalWater::DrawDebugSection()
 	RenderDebugView();
 	if (texDebug)
 		ImGui::Image(texDebug->srv.get(), { 256.0f, 256.0f });
+
+	ImGui::SeparatorText(T(TKEY("shallow_water_section"), "Flowing Water"));
+	shallowWater.DrawDebug();
 }
 
 #undef I18N_KEY_PREFIX
@@ -537,6 +562,7 @@ void PhysicalWater::SetupResources()
 	Util::SetResourceName(displacementSampler.get(), "PhysicalWater::DisplacementSampler");
 
 	CompileShaders();
+	shallowWater.SetupResources();
 }
 
 void PhysicalWater::ClearShaderCache()
@@ -551,6 +577,7 @@ void PhysicalWater::ClearShaderCache()
 		shader = nullptr;
 	spectrumValid = false;
 	CompileShaders();
+	shallowWater.ClearShaderCache();
 }
 
 void PhysicalWater::CompileShaders()
@@ -684,6 +711,10 @@ void PhysicalWater::Prepass()
 	RunSimulation();
 	if (displacementActive)
 		UpdateTessellationData(previousValid);
+	if (settings.ShallowWater && !showVanillaNormals)
+		shallowWater.Update(deltaTime, settings.Whitewater, settings.RiverSpeed);
+	else
+		shallowWater.Deactivate();
 
 	WaterCB water{};
 	for (uint32_t cascade = 0; cascade < kCascades; ++cascade)
@@ -692,6 +723,13 @@ void PhysicalWater::Prepass()
 	water.Active = showVanillaNormals ? 0u : 1u;
 	water.CrestScattering = settings.CrestScattering;
 	water.ShoreFoam = settings.ShoreFoam;
+	water.ShallowWindow = shallowWater.GetWindow();
+	// Rivers drift their waves in seconds of game time, at the simulated current near the camera and at the flowmap's
+	// direction and RiverSpeed beyond it, both per second, so the two meet without a seam. The clock loops after a
+	// whole number of flow cycles.
+	water.FlowClock = static_cast<float>(std::fmod(simulationTime, static_cast<double>(kLoopPeriod)));
+	water.ShallowLevelBase = shallowWater.GetLevelBase();
+	water.RiverSpeed = settings.RiverSpeed * kUnitsPerMetre;
 	waterCB->Update(water);
 }
 
@@ -818,6 +856,8 @@ void PhysicalWater::BindWaterResources()
 	context->PSGetShaderResources(kDisplacementSlot, 1, &savedDisplacement);
 	context->PSGetConstantBuffers(kConstantBufferSlot, 1, &savedConstantBuffer);
 	context->PSGetConstantBuffers(kWaterBodySlot, 1, &savedWaterBodyBuffer);
+	context->PSGetShaderResources(kShallowSurfaceSlot, 1, &savedShallowSurface);
+	context->PSGetShaderResources(kShallowCoverSlot, 1, &savedShallowCover);
 
 	ID3D11ShaderResourceView* slope = texSlope->srv.get();
 	ID3D11ShaderResourceView* displacement = texDisplacement->srv.get();
@@ -827,6 +867,9 @@ void PhysicalWater::BindWaterResources()
 	context->PSSetShaderResources(kDisplacementSlot, 1, &displacement);
 	context->PSSetConstantBuffers(kConstantBufferSlot, 1, &cb);
 	context->PSSetConstantBuffers(kWaterBodySlot, 1, &body);
+	ID3D11ShaderResourceView* shallow[2] = { shallowWater.GetSurfaceSRV(), shallowWater.GetCoverSRV() };
+	static_assert(kShallowCoverSlot == kShallowSurfaceSlot + 1);
+	context->PSSetShaderResources(kShallowSurfaceSlot, 2, shallow);
 	waterResourcesBound = true;
 }
 
@@ -840,6 +883,8 @@ void PhysicalWater::RestoreWaterResources()
 	context->PSSetShaderResources(kDisplacementSlot, 1, &savedDisplacement);
 	context->PSSetConstantBuffers(kConstantBufferSlot, 1, &savedConstantBuffer);
 	context->PSSetConstantBuffers(kWaterBodySlot, 1, &savedWaterBodyBuffer);
+	context->PSSetShaderResources(kShallowSurfaceSlot, 1, &savedShallowSurface);
+	context->PSSetShaderResources(kShallowCoverSlot, 1, &savedShallowCover);
 	if (savedSlope)
 		savedSlope->Release();
 	if (savedDisplacement)
@@ -848,10 +893,16 @@ void PhysicalWater::RestoreWaterResources()
 		savedConstantBuffer->Release();
 	if (savedWaterBodyBuffer)
 		savedWaterBodyBuffer->Release();
+	if (savedShallowSurface)
+		savedShallowSurface->Release();
+	if (savedShallowCover)
+		savedShallowCover->Release();
 	savedSlope = nullptr;
 	savedDisplacement = nullptr;
 	savedConstantBuffer = nullptr;
 	savedWaterBodyBuffer = nullptr;
+	savedShallowSurface = nullptr;
+	savedShallowCover = nullptr;
 	waterResourcesBound = false;
 }
 

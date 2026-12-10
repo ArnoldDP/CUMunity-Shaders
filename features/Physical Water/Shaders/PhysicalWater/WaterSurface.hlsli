@@ -26,7 +26,7 @@
 #ifndef PHYSICAL_WATER_SURFACE_HLSLI
 #define PHYSICAL_WATER_SURFACE_HLSLI
 
-#	if defined(SIMPLE) || defined(UNDERWATER) || defined(LOD) || defined(SPECULAR)
+#if defined(SIMPLE) || defined(UNDERWATER) || defined(LOD) || defined(SPECULAR)
 namespace WaterSurface
 {
 	static const float kMinAlpha = 0.01;                 // GGX alpha of the ripples finer than the smallest cascade
@@ -38,10 +38,10 @@ namespace WaterSurface
 	static const float kCrestScattering = 8.0;
 	static const float kCrestPath = 2.0;         // metres of water sunlight crosses in the top of a crest, which tints it
 	static const float kSkyTransmission = 0.93;  // share of the sky's diffuse light a level water surface lets in
-	static const float kMinWaveHeight = 0.05;  // significant wave height, metres, below which water forms no crests and no surf
-	static const float kBreakingRatio = 0.78;  // wave height over water depth at which a wave breaks (McCowan 1894)
-	static const float kSurfTrough = 0.35;     // share of the surf's foam left between the crests
-	static const float kSurfPatch = 5.0;       // size of the patches the surf's foam gathers in, metres
+	static const float kMinWaveHeight = 0.05;    // significant wave height, metres, below which water forms no crests and no surf
+	static const float kBreakingRatio = 0.78;    // wave height over water depth at which a wave breaks (McCowan 1894)
+	static const float kSurfTrough = 0.35;       // share of the surf's foam left between the crests
+	static const float kSurfPatch = 5.0;         // size of the patches the surf's foam gathers in, metres
 	static const uint kSurfSeed = 0x6A09E667u;
 	static const float kLaceCell = 1.2;         // foam lace cell size, metres: the holes foam leaves as it drains
 	static const float kLaceFineCell = 0.35;    // finer cells that break up the strands
@@ -60,19 +60,19 @@ namespace WaterSurface
 	/** Where this point of the water rests before the waves displace it; the simulation's textures are indexed by it. */
 	float3 RestPosition(PS_INPUT input)
 	{
-#		if defined(SPECULAR) || defined(UNDERWATER)
+#	if defined(SPECULAR) || defined(UNDERWATER)
 		return input.WPosition.xyz - input.SurfaceOffset;
-#		else
+#	else
 		return input.WPosition.xyz;
-#		endif
+#	endif
 	}
 
 	struct SurfaceData
 	{
 		float3 normal;
-		float roughness;  // perceptual GGX roughness: alpha = roughness^2
-		float foam;       // fraction of the pixel covered by foam
-		float height;     // height of the surface above the mean water level, metres
+		float roughness;   // perceptual GGX roughness: alpha = roughness^2
+		float foam;        // fraction of the pixel covered by foam
+		float height;      // height of the surface above the mean water level, metres
 		float waveHeight;  // significant wave height of the water's waves, metres
 	};
 
@@ -80,13 +80,13 @@ namespace WaterSurface
 	float3 NoiseNormal(PS_INPUT input, float4 amplitude)
 	{
 		const float3 normals1 = Normals01Tex.SampleBias(Normals01Sampler, input.TexCoord1.xy, SharedData::MipBias).xyz * 2.0 + float3(-1, -1, -2);
-#		if defined(LOD)
+#	if defined(LOD)
 		return normalize(float3(0, 0, 1) + amplitude.xxx * normals1);
-#		else
+#	else
 		const float3 normals2 = Normals02Tex.SampleBias(Normals02Sampler, input.TexCoord1.zw, SharedData::MipBias).xyz * 2.0 - 1.0;
 		const float3 normals3 = Normals03Tex.SampleBias(Normals03Sampler, input.TexCoord2.xy, SharedData::MipBias).xyz * 2.0 - 1.0;
 		return normalize(float3(0, 0, 1) + amplitude.x * normals1 + amplitude.y * normals2 + amplitude.z * normals3);
-#		endif
+#	endif
 	}
 
 	/** GGX alpha^2 of noise-normal water, from the water type's Phong sun specular power: alpha^2 = 2 / (n + 2) (Walter et al. 2007). */
@@ -95,7 +95,7 @@ namespace WaterSurface
 		return VarAmounts.x > 0.0 ? 2.0 / (VarAmounts.x + 2.0) : 0.01;
 	}
 
-#		if defined(SPECULAR) || defined(UNDERWATER)
+#	if defined(SPECULAR) || defined(UNDERWATER)
 	/**
 	 * Mirrors the flowmap normals of Water.hlsl's GetWaterNormal, without Water Effects' parallax: four flow-scrolled
 	 * samples of the flow normal map, blended across the flowmap's cells.
@@ -103,11 +103,11 @@ namespace WaterSurface
 	 */
 	float3 FlowmapNormal(PS_INPUT input, float normalsDepthFactor, out float blendFactor)
 	{
-#			if defined(UNIFIED_WATER)
+#		if defined(UNIFIED_WATER)
 		const float2 flowmapDimensions = input.TexCoord4.xy;
-#			else
+#		else
 		const float2 flowmapDimensions = input.TexCoord4.xx;
-#			endif
+#		endif
 		const float2 uvShift = 1 / (128 * flowmapDimensions);
 		const float2 normalMul = 0.5 + -(-0.5 + abs(frac(input.TexCoord2.zw * (64 * flowmapDimensions)) * 2 - 1));
 
@@ -130,45 +130,44 @@ namespace WaterSurface
 		              (1 - normalMul.y) * (normalMul.x * normal1.z + (1 - normalMul.x) * normal0.z);
 		return flowNormal;
 	}
-#		endif
+#	endif
 
-#		if defined(SPECULAR) || defined(UNDERWATER)
-	static const float kFlowScroll = 9.26;  // flow normal texture tiles per flow clock unit at full speed: FlowmapNormal's mean multiplier
-
+#	if defined(SPECULAR) || defined(UNDERWATER)
 	/**
-	 * Current of one flowmap cell, in TexCoord3 units per flow clock unit. GetFlowmapNormal samples the flow normals at
-	 * Rot(rg) * 64 sqrt(1.01 - b) TexCoord3 - (multiplier * clock * a, 0), so their pattern moves along (r, -g) at
-	 * multiplier * a / (64 sqrt(1.01 - b)) TexCoord3 units per clock unit; the waves drift at the same speed.
+	 * Direction and strength of one flowmap cell's current, in TexCoord3 space. GetFlowmapNormal samples the flow
+	 * normals at Rot(rg) * 64 sqrt(1.01 - b) TexCoord3 - (multiplier * clock * a, 0), so their pattern moves along
+	 * (r, -g), and a is the cell's flow strength. The flowmap holds no speed beyond that: nearly every river cell has
+	 * full strength, and b, which only sizes the flow normals, at 1.
 	 */
-	float2 CellFlowVelocity(PS_INPUT input, float2 uvShift)
+	float2 CellFlow(PS_INPUT input, float2 uvShift)
 	{
 		const float4 flow = FlowMapTex.SampleLevel(FlowMapSampler, input.TexCoord2.zw + uvShift, 0);
 		const float2 direction = flow.xy * 2 - 1;
-		return float2(direction.x, -direction.y) * (kFlowScroll * flow.w / (64.0 * sqrt(1.01 - flow.z)));
+		return float2(direction.x, -direction.y) * flow.w;
 	}
 
 	/**
-	 * The current at this pixel, camera-relative world units per flow clock unit: the flowmap's four nearest cells,
-	 * blended with FlowmapNormal's weights, and taken to world space through the screen derivatives of TexCoord3, so
-	 * cell, placed and Unified Water map it alike whatever their orientation.
+	 * The current at this pixel, game units per second: the flowmap's four nearest cells, blended with FlowmapNormal's
+	 * weights and turned to world space through the screen derivatives of TexCoord3, so cell, placed and Unified Water
+	 * map it alike whatever their orientation; at full strength it runs at PhysicalWater::RiverSpeed.
 	 */
 	float2 FlowVelocity(PS_INPUT input)
 	{
-#			if defined(UNIFIED_WATER)
+#		if defined(UNIFIED_WATER)
 		const float2 flowmapDimensions = input.TexCoord4.xy;
-#			else
+#		else
 		const float2 flowmapDimensions = input.TexCoord4.xx;
-#			endif
+#		endif
 		const float2 uvShift = 1 / (128 * flowmapDimensions);
 		const float2 normalMul = 0.5 + -(-0.5 + abs(frac(input.TexCoord2.zw * (64 * flowmapDimensions)) * 2 - 1));
-		const float2 velocity0 = CellFlowVelocity(input, uvShift);
-		const float2 velocity1 = CellFlowVelocity(input, float2(0, uvShift.y));
-		const float2 velocity2 = CellFlowVelocity(input, 0.0.xx);
-		const float2 velocity3 = CellFlowVelocity(input, float2(uvShift.x, 0));
-		const float2 velocity = normalMul.y * (normalMul.x * velocity2 + (1 - normalMul.x) * velocity3) +
-		                        (1 - normalMul.y) * (normalMul.x * velocity1 + (1 - normalMul.x) * velocity0);
+		const float2 flow0 = CellFlow(input, uvShift);
+		const float2 flow1 = CellFlow(input, float2(0, uvShift.y));
+		const float2 flow2 = CellFlow(input, 0.0.xx);
+		const float2 flow3 = CellFlow(input, float2(uvShift.x, 0));
+		const float2 velocity = normalMul.y * (normalMul.x * flow2 + (1 - normalMul.x) * flow3) +
+		                        (1 - normalMul.y) * (normalMul.x * flow1 + (1 - normalMul.x) * flow0);
 
-		// velocity = c.x * ddx(TexCoord3) + c.y * ddy(TexCoord3) moves the surface c.x * ddx(position) + c.y * ddy(position)
+		// velocity = c.x * ddx(TexCoord3) + c.y * ddy(TexCoord3) points along c.x * ddx(position) + c.y * ddy(position)
 		const float2 texDx = ddx(input.TexCoord3.xy);
 		const float2 texDy = ddy(input.TexCoord3.xy);
 		const float3 position = RestPosition(input);
@@ -176,9 +175,11 @@ namespace WaterSurface
 		const float2 positionDy = ddy(position.xy);
 		const float determinant = texDx.x * texDy.y - texDy.x * texDx.y;
 		const float2 coefficients = float2(texDy.y * velocity.x - texDy.x * velocity.y, texDx.x * velocity.y - texDx.y * velocity.x);
-		return abs(determinant) > 1e-20 ? (coefficients.x * positionDx + coefficients.y * positionDy) / determinant : 0.0;
+		const float2 world = abs(determinant) > 1e-20 ? (coefficients.x * positionDx + coefficients.y * positionDy) / determinant : 0.0;
+		const float worldLength = length(world);
+		return worldLength > 1e-6 ? world * (length(velocity) * PhysicalWater::RiverSpeed / worldLength) : 0.0;
 	}
-#		endif
+#	endif
 
 	/**
 	 * Normal, roughness and foam of the water at this pixel.
@@ -195,43 +196,47 @@ namespace WaterSurface
 
 		float3 normal = float3(0, 0, 1);
 		float variance = 0.0;
-#		if defined(SPECULAR) || defined(UNDERWATER)
+#	if defined(SPECULAR) || defined(UNDERWATER)
 		const bool flowmap = HasFlag(Permutation::WaterFlags::Flowmap);
-#		endif
+#	endif
 		[branch] if (PhysicalWater::Active)
 		{
 			// Rivers carry the simulated waves downstream instead of scrolling their flow normal map
 			float2 flowVelocity = 0.0;
-#		if defined(SPECULAR) || defined(UNDERWATER)
+#	if defined(SPECULAR) || defined(UNDERWATER)
 			[branch] if (flowmap)
 				flowVelocity = FlowVelocity(input);
-#		endif
-			const PhysicalWater::Surface simulated = PhysicalWater::GetSurface(RestPosition(input), FrameBuffer::CameraPosAdjust.xyz, flowVelocity, 0.001 * ReflectionColor.w, Normals01Sampler, SharedData::MipBias);
-			normal = normalize(float3(-simulated.slope, 1.0));
+#	endif
+			// Near the camera the flow simulation's current replaces the river's, and the water it piles against rocks and
+			// bodies, or draws down behind them, tilts the surface
+			const PhysicalWater::ShallowFlow shallow = PhysicalWater::GetShallowFlow(RestPosition(input), FrameBuffer::CameraPosAdjust.xyz, Normals01Sampler);
+			flowVelocity = lerp(flowVelocity, shallow.velocity, shallow.weight);
+			const PhysicalWater::Surface simulated = PhysicalWater::GetSurface(RestPosition(input), FrameBuffer::CameraPosAdjust.xyz, flowVelocity, PhysicalWater::FlowClock, Normals01Sampler, SharedData::MipBias);
+			normal = normalize(float3(-(simulated.slope + shallow.slope * shallow.weight), 1.0));
 			variance = simulated.variance;
-			surface.foam = simulated.foam;
+			surface.foam = 1.0 - (1.0 - simulated.foam) * (1.0 - shallow.foam * shallow.weight);
 			surface.height = simulated.height;
 			surface.waveHeight = simulated.waveHeight;
-#		if !defined(UNDERWATER)
+#	if !defined(UNDERWATER)
 			normal = normalize(lerp(float3(0, 0, 1), normal, normalsDepthFactor));
 			variance *= normalsDepthFactor * normalsDepthFactor;
-#		endif
+#	endif
 		}
 		else
 		{
-#		if defined(SPECULAR) || defined(UNDERWATER)
+#	if defined(SPECULAR) || defined(UNDERWATER)
 			const bool flowOnly = flowmap && !HasFlag(Permutation::WaterFlags::BlendNormals);
 			[branch] if (!flowOnly)
-#		endif
+#	endif
 			{
 				normal = NoiseNormal(input, amplitude);
 				variance = NoiseVariance();
-#		if !defined(UNDERWATER)
+#	if !defined(UNDERWATER)
 				normal = normalize(lerp(float3(0, 0, 1), normal, normalsDepthFactor));
 				variance *= normalsDepthFactor * normalsDepthFactor;
-#		endif
+#	endif
 			}
-#		if defined(SPECULAR) || defined(UNDERWATER)
+#	if defined(SPECULAR) || defined(UNDERWATER)
 			[branch] if (flowmap)
 			{
 				float blendFactor;
@@ -240,10 +245,10 @@ namespace WaterSurface
 				normal = normalize(lerp(normal, flowNormal, weight));
 				variance = lerp(variance, NoiseVariance(), weight);
 			}
-#		endif
+#	endif
 		}
 
-#		if defined(SPECULAR) || defined(UNDERWATER)
+#	if defined(SPECULAR) || defined(UNDERWATER)
 		// Ripples the engine simulates around wading actors (mirrors GetWaterNormal)
 		[branch] if (HasFlag(Permutation::WaterFlags::Wading))
 		{
@@ -251,9 +256,9 @@ namespace WaterSurface
 			const float3 displacement = normalize(float3(amplitude.w * (-0.5 + DisplacementTex.SampleLevel(DisplacementSampler, displacementUv, 0).zw), 0.04));
 			normal = lerp(displacement, normal, displacement.z);
 		}
-#		endif
+#	endif
 
-#		if defined(WETNESS_EFFECTS)
+#	if defined(WETNESS_EFFECTS)
 		// Raindrop rings (mirrors GetWaterNormal)
 		float4 raindropInfo = float4(0, 0, 1, 0);
 		const float maxRainDropDistance = SharedData::wetnessEffectsSettings.RaindropFxRange * SharedData::wetnessEffectsSettings.RaindropFxRange * 3;
@@ -263,19 +268,19 @@ namespace WaterSurface
 			(rainDropDistance < maxRainDropDistance) && wetnessOcclusion > 0.05) {
 			const float rippleStrengthModifier = (wetnessOcclusion * wetnessOcclusion) * distanceFadeout;
 			float3 rippleWPosition = input.WPosition.xyz + normal * 16;
-#			if defined(SPECULAR) || defined(UNDERWATER)
+#		if defined(SPECULAR) || defined(UNDERWATER)
 			[branch] if (flowmap)
 			{
 				// The rings drift with the current
 				const FlowmapData worldFlowData = GetFlowmapDataWorldSpace(input, float2(0, 0));
 				rippleWPosition.xy += WetnessEffects::GetFlowAwareRippleOffset(worldFlowData.flowVector, worldFlowData.color.w, 0.001 * ReflectionColor.w, 9.26, 0.125);
 			}
-#			endif
+#		endif
 			float rippleLens;
 			raindropInfo = WetnessEffects::GetRainDrops(rippleWPosition + FrameBuffer::CameraPosAdjust.xyz, SharedData::wetnessEffectsSettings.Time, normal, rippleLens, rippleStrengthModifier);
 		}
 		normal = ReorientNormal(normalize(raindropInfo.xyz), normal);
-#		endif
+#	endif
 
 		const float waveAmplitude = SharedData::waterCustomizationSettings.WaveAmplitude;
 		surface.normal = normalize(lerp(float3(0, 0, 1), normal, waveAmplitude));
@@ -317,10 +322,10 @@ namespace WaterSurface
 		const float path = distance - surfaceDistance;
 		const float depthBelow = abs(surfacePosition.z - surfacePosition.z * (distance / surfaceDistance));
 		float2 column = float2(path, path >= 0.0 ? depthBelow : -depthBelow);
-#		if defined(HORIZON_FIX)
+#	if defined(HORIZON_FIX)
 		if (HorizonFix::IsEmptyDepth(DepthTex.Load(float3(pixel, 0)).x))
 			column = kOpaquePath;
-#		endif
+#	endif
 		return column;
 	}
 
@@ -437,7 +442,7 @@ namespace WaterSurface
 		result.refractedDirection = viewDirection;
 		result.hasScene = false;
 
-#		if !defined(LOD)
+#	if !defined(LOD)
 		[branch] if (HasFlag(Permutation::WaterFlags::Refractions))
 		{
 			result.hasScene = true;
@@ -480,17 +485,17 @@ namespace WaterSurface
 			const float2 sampleUv = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(clamp(refractionUv, minUv, maxUv));
 			result.scene = PreExposure::Decode(RefractionTex.SampleLevel(RefractionSampler, sampleUv, 0).xyz);
 		}
-#		endif
+#	endif
 		return result;
 	}
 }
-#	endif
+#endif
 
 PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT psout;
 
-#	if defined(SIMPLE) || defined(UNDERWATER) || defined(LOD) || defined(SPECULAR)
+#if defined(SIMPLE) || defined(UNDERWATER) || defined(LOD) || defined(SPECULAR)
 	const float3 positionWS = input.WPosition.xyz;
 	const float3 viewDirection = normalize(positionWS);  // from the camera to the water
 	const float3 V = -viewDirection;
@@ -500,11 +505,11 @@ PS_OUTPUT main(PS_INPUT input)
 	const bool inWorld = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld);
 
 	const float distanceFactor = saturate(lerp(FrameBuffer::FrameParams.w, 1, (length(positionWS) - 8192) / (WaterParams.x - 8192)));
-#		if defined(UNIFIED_WATER)
+#	if defined(UNIFIED_WATER)
 	const float distanceBlendFactor = 1.0;
-#		else
+#	else
 	const float distanceBlendFactor = distanceFactor;
-#		endif
+#	endif
 
 	// Water under the pixel before refraction: measured from the scene depth, read from the vertex alpha where the mesh
 	// stores it, or else the water type's alpha
@@ -515,87 +520,87 @@ PS_OUTPUT main(PS_INPUT input)
 	{
 		column = max(WaterSurface::MeasureColumn(screenPosition, FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw, positionWS, sceneDepth), 0.0);
 	}
-#		if defined(SPECULAR) || defined(UNDERWATER)
+#	if defined(SPECULAR) || defined(UNDERWATER)
 	else if (WaterSurface::HasFlag(Permutation::WaterFlags::Depth) && WaterSurface::HasFlag(Permutation::WaterFlags::Vc))
 	{
 		column = saturate(input.TexCoord3.z) * visibility;
 	}
-#		endif
+#	endif
 
 	// The water type damps waves and refraction in shallow water
-#		if defined(UNDERWATER) || defined(LOD) || (defined(SPECULAR) && NUM_SPECULAR_LIGHTS != 0)
+#	if defined(UNDERWATER) || defined(LOD) || (defined(SPECULAR) && NUM_SPECULAR_LIGHTS != 0)
 	const float normalsDepthFactor = 1.0;
 	const float refractionsDepthFactor = 1.0;
-#		else
+#	else
 	const float4 depthControl = DepthControl * (saturate(float4(column.xx, column.yy) / visibility) - 1) + 1;
 	const float normalsDepthFactor = depthControl.z;
 	const float refractionsDepthFactor = depthControl.y;
-#		endif
+#	endif
 
-#		if defined(SKYLIGHTING)
+#	if defined(SKYLIGHTING)
 	sh2 skylightingSH = Skylighting::Sample(positionWS, float3(0, 0, 1));
 	const float skylighting = SphericalHarmonics::Unproject(skylightingSH, float3(0, 0, 1));
 	const float skylightingDiffuse = Skylighting::EvaluateDiffuse(skylightingSH, float3(0, 0, 1), Skylighting::GetFadeOutFactor(positionWS));
 	const float wetnessOcclusion = inWorld ? pow(saturate(skylighting), 2) : 0;
-#		else
+#	else
 	const float skylightingDiffuse = 1.0;
 	const float wetnessOcclusion = inWorld;
-#		endif
+#	endif
 
 	const WaterSurface::SurfaceData surface = WaterSurface::GetSurfaceData(input, normalsDepthFactor, wetnessOcclusion);
 	float3 normal = surface.normal;
 	const float roughness = surface.roughness;
 
-#		if defined(SPECULAR) && (NUM_SPECULAR_LIGHTS != 0)
+#	if defined(SPECULAR) && (NUM_SPECULAR_LIGHTS != 0)
 	// The light-pass techniques share this shader; the descriptor keeps the technique, which is the light count
 	float3 finalColor = 0.0;
-#			if !defined(LIGHT_LIMIT_FIX)
+#		if !defined(LIGHT_LIMIT_FIX)
 	const uint lightCount = clamp((Permutation::PixelShaderDescriptor >> 11) & 0xF, 1, 7);
 	[loop] for (uint lightIndex = 0; lightIndex < lightCount; ++lightIndex)
 	{
 		const float3 lightVector = LightPos[lightIndex].xyz - (PosAdjust.xyz + positionWS);
 		const float lightFade = saturate(length(lightVector) / LightPos[lightIndex].w);
 		float lightColorMul = 1 - lightFade * lightFade;
-#				if defined(ENABLE_LL)
+#			if defined(ENABLE_LL)
 		lightColorMul = pow(lightColorMul, TransferFunctions::GAME_GAMMA);
-#				endif
+#			endif
 		finalColor += WaterSurface::Specular(normal, V, normalize(lightVector), roughness, float2(0, 1)) * Color::PointLight(LightColor[lightIndex].xyz) * lightColorMul;
 	}
 	finalColor *= GetWaterDirectSpecularScale();
-#			endif
+#		endif
 	psout.Lighting = float4(PreExposure::EncodeScene(finalColor * SharedData::waterCustomizationSettings.Brightness), 1);
-#		else
+#	else
 
 	// Ice, as vanilla places it: not on vertex-coloured water
-#			if defined(SNOW_COVER)
+#		if defined(SNOW_COVER)
 	IceCover::Surface ice = (IceCover::Surface)0;
-#				if defined(UNDERWATER)
+#			if defined(UNDERWATER)
 	const bool iceSurface = true;
 	{
 		ice = IceCover::GetSurface(positionWS, float3(0.0, 0.0, -1.0), GetIceFlow(input), Normals01Sampler);
-#				else
+#			else
 	const bool iceSurface = !WaterSurface::HasFlag(Permutation::WaterFlags::Vc);
 	[branch] if (iceSurface)
 	{
 		ice = IceCover::GetSurface(positionWS, viewDirection, GetIceFlow(input), Normals01Sampler);
-#				endif
+#			endif
 		normal = normalize(lerp(normal, float3(0.0, 0.0, 1.0), IceCover::GetAlpha(ice)));
 	}
-#			endif
+#		endif
 
-#			if defined(SKYLIGHTING)
+#		if defined(SKYLIGHTING)
 	sh2 specularLobe = SphericalHarmonics::FauxSpecularLobe(normal, -viewDirection, 0.0);
 	const float skylightingSpecular = Skylighting::EvaluateSpecular(skylightingSH, specularLobe, Skylighting::GetFadeOutFactor(positionWS));
-#			else
+#		else
 	const float skylightingSpecular = 1.0;
-#			endif
+#		endif
 
 	const float3 reflection = GetWaterSpecularColor(input, normal, viewDirection, distanceBlendFactor, skylightingSpecular, roughness * WaterSurface::kCubemapLodPerRoughness);
 	WaterSurface::Column body = WaterSurface::GetColumn(input, normal, viewDirection, column, sceneDepth, refractionsDepthFactor);
 
 	float3 lightSpecular = 0.0;
 	float3 interiorLightIrradiance = 0.0;
-#			if defined(LIGHT_LIMIT_FIX)
+#		if defined(LIGHT_LIMIT_FIX)
 	uint clusterIndex = 0;
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
 		const uint lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
@@ -630,7 +635,7 @@ PS_OUTPUT main(PS_INPUT input)
 			lightSpecular += lightColor;
 		}
 	}
-#			endif
+#		endif
 
 	float surfaceShadow;
 	const float dirShadow = ShadowSampling::Get3DFilteredShadow(positionWS, body.refractedDirection, input.HPosition.xy, surfaceShadow);
@@ -670,10 +675,10 @@ PS_OUTPUT main(PS_INPUT input)
 		waterColor = lerp(shallowColor, deepColor, 1.0 - exp(-extinctionScale * body.pathLength));
 		crestColor = shallowColor;
 	}
-#			if defined(PARTICLE_SIM)
+#		if defined(PARTICLE_SIM)
 	waterColor = ApplyBloodDye(waterColor, positionWS.xy + FrameBuffer::CameraPosAdjust.xy);
 	body.scene = ApplyBloodDye(body.scene, positionWS.xy + FrameBuffer::CameraPosAdjust.xy);
-#			endif
+#		endif
 
 	float3 columnRadiance = waterColor;
 	float3 foamRadiance = WaterSurface::kFoamAlbedo * interiorWaterIrradiance;
@@ -704,17 +709,17 @@ PS_OUTPUT main(PS_INPUT input)
 		foamRadiance = WaterSurface::kFoamAlbedo * (ShadowSampling::GetDirectionalLighting() * (saturate(dot(normal, SunDir.xyz)) * surfaceShadow * Color::BRDFScale) + ambientLight);
 	}
 
-#			if defined(UNDERWATER)
+#		if defined(UNDERWATER)
 	// Seen from below: the world above through Snell's window, and outside it the water reflecting itself
 	const float3 internalReflection = lerp(presetOptics ? columnRadiance : shallowColor * interiorWaterIrradiance, reflection + lightSpecular, 0.5);
 	const float3 above = body.hasScene ? body.scene : columnRadiance;
 	const float toAir = GetWaterTransmissionToAir(normal, viewDirection, WATER_F0);
 	float3 finalColor = saturate(1 - length(positionWS) * 0.002) * (toAir * (above - internalReflection)) + internalReflection;
-#				if defined(SNOW_COVER)
+#			if defined(SNOW_COVER)
 	if (iceSurface)
 		finalColor = IceCover::ApplyUnderwater(ice, finalColor);
-#				endif
-#			else
+#			endif
+#		else
 	const float NdotV = saturate(dot(normal, V));
 	const float2 environmentBRDF = BRDF::EnvBRDF(roughness, NdotV);
 	const float fresnel = lerp(SharedData::waterCustomizationSettings.FresnelMin, SharedData::waterCustomizationSettings.FresnelMax, WATER_F0 * environmentBRDF.x + environmentBRDF.y);
@@ -763,10 +768,10 @@ PS_OUTPUT main(PS_INPUT input)
 
 	// Vanilla's composite: the surface colour over the scene by opacity, each through its own stretch of air
 	float3 surfaceColor = surfaceRadiance / max(opacity, 1e-3);
-#				if defined(SNOW_COVER)
+#			if defined(SNOW_COVER)
 	[branch] if (iceSurface)
 		IceCover::Apply(ice, positionWS, viewDirection, reflection, dirShadow, skylightingDiffuse, Normals01Sampler, surfaceColor, opacity);
-#				endif
+#			endif
 	surfaceColor = ApplyWaterSurfaceMedium(surfaceColor, input);
 
 	float3 sceneColor = 0.0;
@@ -775,17 +780,17 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 finalColor = lerp(sceneColor, surfaceColor, opacity);
 
-#				if defined(HORIZON_FIX) && (defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG))
+#			if defined(HORIZON_FIX) && (defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG))
 	if (SharedData::PostWaterComposite && inWorld && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
 		finalColor = ApplyFarWaterMedium(finalColor, positionWS, input.HPosition.z, screenUV);
-#				endif
 #			endif
+#		endif
 
 	psout.Lighting = float4(PreExposure::EncodeScene(finalColor * SharedData::waterCustomizationSettings.Brightness), 0);
-#		endif
 #	endif
+#endif
 
-#	if defined(STENCIL)
+#if defined(STENCIL)
 	// ISWaterBlend sets the water's history weight from this mask, sized for the angle between the view and the
 	// water plane. It is measured on the rest surface: facets of displaced waves that slope away from the camera
 	// would drive it to zero or below, holding reflections that slide over the surface in history for many frames
@@ -797,7 +802,7 @@ PS_OUTPUT main(PS_INPUT input)
 	psout.WaterMask = float4(0, 0, VdotN, 0);
 
 	psout.MotionVector = MotionBlur::GetSSMotionVector(input.WorldPosition, input.PreviousWorldPosition);
-#	endif
+#endif
 
 	return psout;
 }

@@ -13,11 +13,16 @@
 namespace PhysicalWater
 {
 	static const uint kCascades = 3;
-	static const float kUnitsPerMetre = 70.0;  // Mirrors PhysicalWater::kUnitsPerMetre
+	static const float kUnitsPerMetre = 70.0;        // Mirrors PhysicalWater::kUnitsPerMetre
 	static const float kFoamVariationPerTile = 0.6;  // noise lattice cells per cascade tile for the strength of its foam
 	static const uint kFoamVariationSeed = 0x2C1B3C6Du;
-	static const float kFlowCycle = 2.0;      // flow clock units a river's waves drift before they start over
-	static const float kRapidsSpeed = 210.0;  // current, game units per flow clock unit, at which the finest waves are twice as steep
+	static const float kFlowCycle = 2.0;      // seconds a river's waves drift before they start over
+	static const float kRapidsSpeed = 210.0;  // current, game units per second, at which the finest waves are twice as steep
+	// How far, game units, the two drifting copies of the waves must lie apart before they are unrelated: well past
+	// the shortest waves, which carry most of the slope. Closer copies are the same waves and are not rescaled.
+	static const float kFlowDecorrelation = 10.0;
+	static const float kStillSpeed = 0.01;             // current, game units per second, below which water is still
+	static const float kShallowLevelTolerance = 0.25;  // metres a water draw may lie from the flow simulation's water level and still show it
 
 	// Bound only around water draws, by the BSWaterShader technique hooks
 	cbuffer PhysicalWaterCB : register(b7)
@@ -29,6 +34,13 @@ namespace PhysicalWater
 		uint Active;            // 0 while the simulation is unavailable; water falls back to its vanilla noise normals
 		float CrestScattering;  // strength of the sunlight scattered through thin wave crests
 		float ShoreFoam;        // scale on the wave height that decides where waves break in shallow water
+		// The flow simulation around the camera (ShallowWater.hlsli): xy = its window's south-west corner, game units;
+		// z = 1 / the window's size; w = 1 while it runs
+		float4 ShallowWindow;
+		float FlowClock;         // seconds; the clock every river's waves drift with
+		float ShallowLevelBase;  // metres; the simulation's water levels are relative to it
+		float RiverSpeed;        // game units per second of a river at full flow strength
+		float PadShallow;
 	};
 
 	// The current water draw's water body, from its water type's preset (PhysicalWater::SetDrawWaterBody)
@@ -50,6 +62,10 @@ namespace PhysicalWater
 	Texture2DArray<float4> Slope : register(t112);
 	// xy = horizontal displacement, z = height, w = Jacobian of the horizontal displacement; metres
 	Texture2DArray<float4> WaveDisplacement : register(t113);
+	// The flow simulation: xy = current, m/s; zw = slope of the water's rise above its level
+	Texture2D<float4> ShallowSurface : register(t117);
+	// The flow simulation: x = whitewater, y = its weight on the surface, z = its water level less ShallowLevelBase, metres
+	Texture2D<float4> ShallowCover : register(t118);
 
 	/** Uniform random values in [0, 1) for a lattice point, the same wherever and whenever it is asked for. */
 	float3 LatticeRandom(int2 cell, uint seed)
@@ -82,10 +98,10 @@ namespace PhysicalWater
 	/** Simulated surface over the footprint of one pixel. */
 	struct Surface
 	{
-		float2 slope;    // mean slope, metres per metre
-		float variance;  // slope variance inside the footprint, summed over both axes
-		float foam;      // fraction covered by foam
-		float height;    // height of this point of the surface above the mean water level, metres
+		float2 slope;      // mean slope, metres per metre
+		float variance;    // slope variance inside the footprint, summed over both axes
+		float foam;        // fraction covered by foam
+		float height;      // height of this point of the surface above the mean water level, metres
 		float waveHeight;  // significant wave height of this water's waves, metres
 	};
 
@@ -128,17 +144,18 @@ namespace PhysicalWater
 	 * Flowing water takes two copies of the waves, each drifting with the current for kFlowCycle and then
 	 * starting over, half a cycle apart; each copy is weighted out as it starts over (Vlachos, "Water Flow in
 	 * Portal 2", SIGGRAPH 2010). The two copies are uncorrelated, so the blend is rescaled to keep the waves'
-	 * variance and does not flatten between them. Faster currents roughen the finest waves, as turbulence does.
+	 * variance and does not flatten between them; slow currents, whose copies lie too close to differ, are not.
+	 * Faster currents roughen the finest waves, as turbulence does.
 	 * @param positionWS Camera-relative world position, game units
 	 * @param cameraPosition Absolute camera position, game units
-	 * @param flowVelocity The current, game units per unit of flowClock; zero on still water
-	 * @param flowClock The water's flow clock, which its flowmap speeds are given against
+	 * @param flowVelocity The current, game units per second; zero on still water
+	 * @param flowClock FlowClock, seconds
 	 */
 	Surface GetSurface(float3 positionWS, float3 cameraPosition, float2 flowVelocity, float flowClock, SamplerState samplerState, float mipBias)
 	{
 		const float2 position = positionWS.xy + cameraPosition.xy;
 		Surface surface;
-		[branch] if (all(flowVelocity == 0.0))
+		[branch] if (dot(flowVelocity, flowVelocity) < kStillSpeed * kStillSpeed)
 		{
 			surface = SampleSurface(position, samplerState, mipBias, 1.0);
 		}
@@ -151,7 +168,8 @@ namespace PhysicalWater
 			const float gain = 1.0 + saturate(length(flowVelocity) / kRapidsSpeed);
 			const Surface copyA = SampleSurface(position - flowVelocity * ((phaseA - 0.5) * kFlowCycle), samplerState, mipBias, gain);
 			const Surface copyB = SampleSurface(position - flowVelocity * ((phaseB - 0.5) * kFlowCycle), samplerState, mipBias, gain);
-			const float rescale = rsqrt(weightA * weightA + weightB * weightB);
+			const float decorrelation = saturate(length(flowVelocity) * 0.5 * kFlowCycle / kFlowDecorrelation);
+			const float rescale = lerp(1.0, rsqrt(weightA * weightA + weightB * weightB), decorrelation);
 			surface.slope = (copyA.slope * weightA + copyB.slope * weightB) * rescale;
 			surface.variance = (copyA.variance * weightA * weightA + copyB.variance * weightB * weightB) * rescale * rescale;
 			surface.foam = copyA.foam * weightA + copyB.foam * weightB;
@@ -160,6 +178,46 @@ namespace PhysicalWater
 		}
 		surface.foam = saturate(surface.foam);
 		return surface;
+	}
+
+	/** The flow simulation's water at a point: its current, the slope of its rise above its level, and its whitewater. */
+	struct ShallowFlow
+	{
+		float2 velocity;  // game units per second
+		float2 slope;
+		float foam;
+		float weight;  // 0 outside the simulation's water, 1 where it replaces the river's own current
+	};
+
+	/**
+	 * The flow simulation around the camera at a point on a water draw. Only a draw at the simulation's water level
+	 * shows it, so another water plane above or below, such as a pool under a waterfall, keeps its own surface.
+	 * @param positionWS Camera-relative world position, game units
+	 * @param cameraPosition Absolute camera position, game units
+	 */
+	ShallowFlow GetShallowFlow(float3 positionWS, float3 cameraPosition, SamplerState samplerState)
+	{
+		ShallowFlow flow;
+		flow.velocity = 0.0;
+		flow.slope = 0.0;
+		flow.foam = 0.0;
+		flow.weight = 0.0;
+		const float3 position = positionWS + cameraPosition;
+		const float2 uv = (position.xy - ShallowWindow.xy) * ShallowWindow.z;
+		[branch] if (ShallowWindow.w > 0.0 && all(uv > 0.0) && all(uv < 1.0))
+		{
+			const float4 cover = ShallowCover.SampleLevel(samplerState, uv, 0);
+			const float levelGap = abs(position.z / kUnitsPerMetre - (ShallowLevelBase + cover.z));
+			flow.weight = cover.y * saturate(2.0 - levelGap / kShallowLevelTolerance);
+			[branch] if (flow.weight > 0.0)
+			{
+				const float4 surface = ShallowSurface.SampleLevel(samplerState, uv, 0);
+				flow.velocity = surface.xy * kUnitsPerMetre;
+				flow.slope = surface.zw;
+				flow.foam = cover.x;
+			}
+		}
+		return flow;
 	}
 }
 
