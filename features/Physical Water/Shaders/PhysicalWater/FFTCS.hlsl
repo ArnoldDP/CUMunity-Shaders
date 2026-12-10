@@ -6,10 +6,14 @@
 //
 // Each spectrum below is Hermitian, so its inverse transform is real, and two of them
 // share one complex transform as F_a + i F_b -> a + i b:
-//   AB.xy = Dx  + i Dy    horizontal displacement, -i (k/|k|) h
+//   AB.xy = Dx  + i Dy    horizontal displacement, i (k/|k|) h
 //   AB.zw = H   + i Sx    height h, and its x slope  i kx h
-//   CD.xy = Sy  + i Dxx   y slope i ky h, and d(Dx)/dx = kx^2/|k| h
-//   CD.zw = Dyy + i Dxy   d(Dy)/dy = ky^2/|k| h, and d(Dx)/dy = kx ky/|k| h
+//   CD.xy = Sy  + i Dxx   y slope i ky h, and d(Dx)/dx = -kx^2/|k| h
+//   CD.zw = Dyy + i Dxy   d(Dy)/dy = -ky^2/|k| h, and d(Dx)/dy = -kx ky/|k| h
+//
+// The surface is h(x) = sum of h(k) e^{ik.x}, so D = i (k/|k|) h moves every point toward
+// the nearest crest, as the water of a Gerstner wave moves: x + lambda D with lambda > 0
+// sharpens the crests and flattens the troughs (Tessendorf 2001, section 4.6).
 //
 // The transform is a radix-2 Stockham autosort in groupshared memory: natural order
 // in and out, kN/2 butterflies per stage, one butterfly per thread.
@@ -43,10 +47,10 @@ void LoadSpectrum(uint2 texel, uint cascade)
 	const float2 h = ComplexMul(h0.xy, rotation) + ComplexMul(h0.zw, float2(rotation.x, -rotation.y));
 
 	const float2 direction = k > 0.0 ? waveVector / k : 0.0;
-	const float2 displacement = -ComplexMulI(h * direction.x) + h * direction.y;
+	const float2 displacement = ComplexMulI(h * direction.x) - h * direction.y;
 	const float2 heightSlopeX = h * (1.0 - waveVector.x);
-	const float2 slopeYDxx = ComplexMulI(h * (waveVector.y + waveVector.x * direction.x));
-	const float2 dyyDxy = h * (waveVector.y * direction.y) + ComplexMulI(h * (waveVector.x * direction.y));
+	const float2 slopeYDxx = ComplexMulI(h * (waveVector.y - waveVector.x * direction.x));
+	const float2 dyyDxy = -(h * (waveVector.y * direction.y) + ComplexMulI(h * (waveVector.x * direction.y)));
 
 	sharedAB[0][texel.x] = float4(displacement, heightSlopeX);
 	sharedCD[0][texel.x] = float4(slopeYDxx, dyyDxy);
