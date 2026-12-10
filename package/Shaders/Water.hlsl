@@ -819,11 +819,19 @@ float3 CubemapAmbientCube(TextureCube<float3> cube, float3 d)
 
 // The cubemap is captured once at the camera, so where the traced and screen-space reflections run
 // out (screen edges, behind objects standing in the water) it shows the right detail at the wrong
-// brightness: open sky under a bridge, daylight in a cave. Radiance Cascades' interior probes know
-// the light at the water along R, but only as a wide lobe, too blurry to show on a mirror. So the
-// cubemap keeps its detail and takes the probes' brightness and tint: it is scaled by the probes
-// over its own ambient cube along R. The probes are read where the reflected ray stays open, for
-// parallax, and fade back to the plain cubemap toward the clipmap's edge.
+// brightness: open sky under a bridge, daylight in a cave. Radiance Cascades' probes know the light
+// at the water along R, but only as a wide lobe, too blurry to show on a mirror. So the cubemap keeps
+// its detail and takes the probes' brightness and tint: it is scaled by the probes over its own
+// ambient cube along R.
+// The interior layer, the clipmap that follows the camera indoors and out, is read where the
+// reflected ray stays open, for parallax. The far layer fills the share the interior layer's fade
+// toward the clipmap's edge leaves, as in Radiance Reflections' ProbeReflection, so the interior
+// layer's edge hands over to the far layer rather than to the plain cubemap; past the far layer's
+// edge the plain cubemap is left.
+// Both layers hold bounce light only: a probe ray that escapes to the sky carries nothing. Outdoors
+// the sky they leave out (all of it for the interior layer, all but FarSky for the far layer) comes
+// from the game's ambient, as much of it as Skylighting says reaches the water. Without it the
+// interior layer would scale open-water reflections toward black inside the clipmap.
 float3 ProbeLitCubemap(float3 cubemapColor, float3 cubemapAmbient, float3 positionWS, float3 R, float skyVisibility)
 {
 	const uint mode = SharedData::waterCustomizationSettings.ProbeLitFallback;
@@ -833,27 +841,33 @@ float3 ProbeLitCubemap(float3 cubemapColor, float3 cubemapAmbient, float3 positi
 	[branch] if (mode != 0)
 	{
 		const float3 up = float3(0, 0, 1);
-		float4 probe = 0.0;
-		bool probesAvailable = true;
-		[branch] if (ForwardProbes::InteriorAvailable())
+		const bool interiorLayer = ForwardProbes::InteriorAvailable();
+		const bool farLayer = ForwardProbes::FarAvailable();
+		const bool probesAvailable = interiorLayer || farLayer;
+		float4 probe = 0.0;    // rgb: light along R, premultiplied by a, the share of it the layers cover
+		float skyShare = 0.0;  // share of the light along R whose sky the layers leave out
+		[branch] if (interiorLayer)
 		{
 			const float3 lookup = positionWS + R * ForwardProbes::OpenDistance(positionWS, up, R, kProbeLitMaxDistance);
 			probe = ForwardProbes::Light(lookup, up, R);
+			// An interior cell has no sky to add
+			skyShare = SharedData::InInterior ? 0.0 : probe.a;
 		}
-		else if (ForwardProbes::FarAvailable())
+		[branch] if (farLayer && probe.a < 1.0)
 		{
-			// The far layer is bounce light; the sky it leaves out comes from the game's ambient, as much
-			// of it as Skylighting says reaches the water.
-			probe = ForwardProbes::FarLight(positionWS, up, R, CubeMapSampler);
+			const float4 farLight = ForwardProbes::FarLight(positionWS, up, R, CubeMapSampler);
+			const float rest = 1.0 - probe.a;
+			probe.rgb += rest * farLight.rgb;
+			skyShare += rest * farLight.a * saturate(1.0 - SharedData::radianceCascadesSettings.FarSky);
+			probe.a += rest * farLight.a;
+		}
+		[branch] if (skyShare > 0.0)
+		{
 			const float3 sky = ColorManagement::SceneToLinear(Color::Ambient(max(0, SharedData::GetAmbient(R))));
-			probe.rgb += probe.a * saturate(1.0 - SharedData::radianceCascadesSettings.FarSky) * skyVisibility * sky;
+			probe.rgb += skyShare * skyVisibility * sky;
 		}
-		else
-		{
-			probesAvailable = false;
-			if (debugView)
-				result = float3(1, 0, 0);
-		}
+		if (!probesAvailable && debugView)
+			result = float3(1, 0, 0);
 
 		[branch] if (probesAvailable && probe.a <= 0)
 		{
