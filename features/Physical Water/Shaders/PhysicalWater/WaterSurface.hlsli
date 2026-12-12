@@ -758,9 +758,11 @@ PS_OUTPUT main(PS_INPUT input)
 	[branch] if (SharedData::InInterior)
 		interiorWaterIrradiance = Color::Ambient(max(0, SharedData::GetAmbient(float3(0, 0, 1)))) + interiorLightIrradiance * Color::BRDFScale;
 
-	// The water column, from the draw's optics preset where it has one, else from its water type's colours
+	// The water column, from the draw's optics preset where it has one, else from its water type's colours tinted as the
+	// user asks
 	const bool presetOptics = PhysicalWater::OpticsDeepAlbedo.w > 0.0;
-	const float3 shallowColor = GetWaterColor(ShallowColor.xyz);
+	const float3 waterTint = Color::LinearToPBRMaterial(PhysicalWater::WaterTint.xyz);
+	const float3 shallowColor = GetWaterColor(ShallowColor.xyz) * waterTint;
 	float3 transmittance;
 	float3 waterColor;
 	float3 crestColor;
@@ -780,7 +782,7 @@ PS_OUTPUT main(PS_INPUT input)
 	{
 		// The water type's colours: extinction set by its fog distance, faster in the channels the deep colour lacks,
 		// and the light the water scatters back shading from the shallow colour toward the deep one with depth
-		const float3 deepColor = GetWaterColor(DeepColor.xyz);
+		const float3 deepColor = GetWaterColor(DeepColor.xyz) * waterTint;
 		const float3 absorptionColor = max(deepColor, 1e-4);
 		const float clearest = max(absorptionColor.x, max(absorptionColor.y, absorptionColor.z));
 		const float extinctionScale = WaterSurface::kOpticalDepthAtVisibility / visibility * SharedData::waterCustomizationSettings.Muddiness;

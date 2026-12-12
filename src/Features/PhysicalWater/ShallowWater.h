@@ -84,7 +84,7 @@ public:
 	/** @brief The simulation has run this frame and the water shader reads it. */
 	bool IsActive() const { return active; }
 	/** @brief Whether a draw is a foam or water shape of a rapids mesh the simulation draws instead (Rapids::Replaces). */
-	bool ReplacesMesh(RE::BSGeometry* a_geometry, bool a_effectShader) const { return active && rapids.Replaces(a_geometry, a_effectShader); }
+	bool ReplacesMesh(RE::BSGeometry* a_geometry, const RE::BSShaderProperty* a_shader, bool a_effectShader) const { return active && rapids.Replaces(a_geometry, a_shader, a_effectShader); }
 
 	/** @brief For the water shader: xy = the window's south-west corner, game units; z = 1 / its size; w = 1 while active. */
 	float4 GetWindow() const;

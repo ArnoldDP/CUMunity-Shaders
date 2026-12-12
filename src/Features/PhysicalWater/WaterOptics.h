@@ -51,4 +51,11 @@ namespace PhysicalWaterOptics
 	 * @param a_turbidity Scale on everything the water holds besides the water itself; 1 is the preset as defined
 	 */
 	Coefficients Compute(Preset a_preset, float a_turbidity);
+
+	/**
+	 * @brief The optics of water with a dye dissolved in it that tints its deep colour.
+	 * @param a_coefficients The water without the dye
+	 * @param a_tint Linear factor on each channel of the deep colour, in (0, 1]; 1 adds no dye to that channel
+	 */
+	Coefficients Dye(const Coefficients& a_coefficients, const std::array<float, 3>& a_tint);
 }

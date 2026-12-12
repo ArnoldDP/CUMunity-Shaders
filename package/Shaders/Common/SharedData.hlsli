@@ -857,7 +857,8 @@ namespace SharedData
 	{
 		float4 ShallowWindow;    // Physical Water's flow simulation: xy = its window's south-west corner, game units; z = 1 / its size; w = 1 while it takes over rapids meshes
 		float ShallowLevelBase;  // metres; the water levels in its cover are relative to it
-		float3 Pad0;
+		float FlowClock;         // Physical Water's seconds, looping after 1024 (PhysicalWater::kLoopPeriod)
+		float2 Pad0;
 	};
 
 	cbuffer FeatureData : register(b6)

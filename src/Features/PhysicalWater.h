@@ -3,6 +3,7 @@
 #include "Buffer.h"
 #include "PhysicalWater/ShallowWater.h"
 #include "PhysicalWater/WaterOptics.h"
+#include "PhysicalWater/Waterfalls.h"
 
 /**
  * @brief Simulates wind-driven waves with an FFT ocean and shades water with a physical model.
@@ -131,6 +132,8 @@ struct PhysicalWater : Feature
 		float ShoreFoam = 1.0f;
 		/** @brief Scale on everything the water holds besides the water itself, in every preset. */
 		float Turbidity = 1.0f;
+		/** @brief Tint of all the water, sRGB: a dye that deep water and the view through it take on; white adds none. */
+		std::array<float, 3> WaterTint{ 1.0f, 1.0f, 1.0f };
 		/** @brief Current of a river at full flow strength, m/s; the flowmap gives only its direction and strength. */
 		float RiverSpeed = 1.5f;
 		/** @brief Simulates the water's flow around the camera. */
@@ -139,6 +142,8 @@ struct PhysicalWater : Feature
 		float Whitewater = 1.0f;
 		/** @brief Hands the rapids meshes near the camera to the flow simulation. */
 		bool SimulateRapids = true;
+		/** @brief Draws falling water along the game's waterfall meshes instead of their own look. */
+		bool DrawWaterfalls = true;
 		/** @brief Presets the user picked, by PhysicalWaterTypes::GetKey; water types not listed use their automatic preset. */
 		std::map<std::string, int> WaterTypePresets;
 	} settings;
@@ -196,7 +201,8 @@ struct PhysicalWater : Feature
 	{
 		float4 ShallowWindow;  // ShallowWater::GetWindow, w = 0 while no rapids mesh is taken over
 		float ShallowLevelBase;
-		float Pad0[3];
+		float FlowClock;  // seconds, looping after kLoopPeriod
+		float Pad0[2];
 	};
 	static_assert(sizeof(CommonBufferData) == 32);
 
@@ -231,8 +237,9 @@ struct PhysicalWater : Feature
 		float4 Diffuse;
 		float4 WaveSlope;   // xyz = WaveScales::slope
 		float4 WaveHeight;  // xyz = WaveScales::height
+		float4 WaterTint;   // xyz = PhysicalWater::waterTint, for the water type's colours; a preset's optics carry it already
 	};
-	static_assert(sizeof(WaterBodyCB) == 80);
+	static_assert(sizeof(WaterBodyCB) == 96);
 
 	virtual void RestoreDefaultSettings() override;
 	virtual void LoadSettings(json& o_json) override;
@@ -254,11 +261,13 @@ struct PhysicalWater : Feature
 	/** @brief Puts back the slots BindWaterResources replaced. */
 	void RestoreWaterResources();
 
-	/** @brief The flow simulation's window, for the Lighting and Effect shaders to fade the rapids meshes it takes over. */
+	/** @brief The flow simulation's window, for the Lighting and Effect shaders to fade the rapids meshes it takes over, and the clock waterfalls run on. */
 	CommonBufferData GetCommonBufferData() const;
 	/**
 	 * @brief Flags a Lighting or Effect draw that is a foam or water shape of a rapids mesh the flow simulation takes over,
-	 * so its shader fades it where the simulation covers the water (State::ExtraShaderDescriptors::ShallowWaterMesh).
+	 * so its shader fades it where the simulation covers the water (State::ExtraShaderDescriptors::ShallowWaterMesh), and a
+	 * Lighting draw of a waterfall shape, whose water the shader draws itself (State::ExtraShaderDescriptors::Waterfall,
+	 * with the falls' lip in PermutationCB::WaterfallData).
 	 * @param a_pass The draw
 	 * @param a_effectShader The draw uses the Effect shader rather than the Lighting shader
 	 */
@@ -292,11 +301,11 @@ private:
 	bool IsDrawShaderValid() const;
 	void BeginWaterDraw(const RE::BSRenderPass* a_pass);
 	void EndWaterDraw();
-	/** @brief Records which water type each loaded water's shader property draws, and the sea level, for this frame's draws. */
+	/** @brief Records the water type of each loaded cell and of each loaded water's shader property, and the sea level, for this frame's draws. */
 	void UpdateWaterTypes();
 	/** @brief A water type's presets, cached for the frame; lists the type in the menu the first time it is seen. */
 	const PresetPair& PresetsOf(RE::TESWaterForm* a_form);
-	/** @brief The presets of the water type a draw shows: a loaded water's, a Unified Water tile's, else the distant water's. */
+	/** @brief The presets of the water type a draw shows: its loaded cell's, a loaded water's, a Unified Water tile's, else the distant water's. */
 	const PresetPair& GetDrawPresets(const RE::BSRenderPass* a_pass);
 	/** @brief Recomputes the presets' optics when the turbidity has changed. */
 	void UpdateOptics();
@@ -390,10 +399,13 @@ private:
 	bool waterResourcesBound = false;
 
 	ShallowWater shallowWater;
+	Waterfalls waterfalls;
 
 	/** @brief Each preset's optics at opticsTurbidity. */
 	std::array<PhysicalWaterOptics::Coefficients, PhysicalWaterOptics::kPresetCount> presetOptics{};
 	float opticsTurbidity = -1.0f;
+	/** @brief Settings::WaterTint, linear. */
+	std::array<float, 3> waterTint{ 1.0f, 1.0f, 1.0f };
 	/** @brief What waterBodyCB holds, so draws of the same water body skip the upload. */
 	std::optional<WaterBodyCB> uploadedWaterBody;
 	/** @brief Each preset's waves for the spectrum inputs in waveHeightData, valid where presetWavesValid is set. */
@@ -405,14 +417,34 @@ private:
 	std::unordered_map<const RE::TESWaterForm*, PresetPair> formPresets;
 	/** @brief Presets of each loaded water's shader property, rebuilt every frame. */
 	std::unordered_map<const RE::BSShaderProperty*, PresetPair> drawPresets;
-	/** @brief Presets of a draw outside the loaded water, and whether it is a Unified Water tile. */
-	struct UnlistedDraw
+	/** @brief Where a water draw's water type came from. */
+	enum class WaterSource : uint8_t
+	{
+		Cell,     // the loaded cell it lies in, at that cell's water level
+		Loaded,   // the loaded water object whose mesh it is
+		Tile,     // the Unified Water tile it is
+		Distant,  // none of those: the worldspace's LOD water
+		Count
+	};
+	static constexpr size_t kWaterSourceCount = static_cast<size_t>(WaterSource::Count);
+	/** @brief The presets of a water draw, and where its water type came from. */
+	struct DrawWater
 	{
 		PresetPair presets{};
-		bool tile = false;
+		WaterSource source = WaterSource::Distant;
 	};
-	/** @brief Draws outside the loaded water seen this frame, by geometry. */
-	std::unordered_map<const RE::NiAVObject*, UnlistedDraw> unlistedDraws;
+	/** @brief Water draws seen this frame, by geometry. */
+	std::unordered_map<const RE::NiAVObject*, DrawWater> drawWater;
+	/** @brief A loaded exterior cell's water: its grid position, level and water type's presets. */
+	struct CellWater
+	{
+		int32_t x = 0;
+		int32_t y = 0;
+		float level = 0.0f;
+		PresetPair presets{};
+	};
+	/** @brief The loaded cells that have water, rebuilt every frame. */
+	std::vector<CellWater> cellWater;
 	/** @brief Presets of draws whose water type is unknown, such as vanilla LOD water: those of the worldspace's LOD water. */
 	PresetPair distantPresets{};
 	/** @brief Water types in the order first found this frame (loaded water, the worldspace's LOD water, then Unified Water tiles), for the menu. */
@@ -434,10 +466,8 @@ private:
 	{
 		uint32_t displaced = 0;
 		uint32_t rejected = 0;
-		/** @brief Water draws whose water type came from the loaded water, a Unified Water tile, or the distant water fallback. */
-		uint32_t loadedWater = 0;
-		uint32_t tileWater = 0;
-		uint32_t distantWater = 0;
+		/** @brief Water draws by where their water type came from. */
+		std::array<uint32_t, kWaterSourceCount> sources{};
 		/** @brief Water draws per preset they were shaded with. */
 		std::array<uint32_t, PhysicalWaterOptics::kPresetCount> presets{};
 	};

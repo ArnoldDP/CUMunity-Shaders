@@ -6,6 +6,7 @@
 #include "PhysicalWater/WaterTypes.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "Utils/ColorSpace.h"
 #include "Utils/D3D.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
@@ -32,10 +33,12 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ShoreDepth,
 	ShoreFoam,
 	Turbidity,
+	WaterTint,
 	RiverSpeed,
 	ShallowWater,
 	Whitewater,
 	SimulateRapids,
+	DrawWaterfalls,
 	WaterTypePresets)
 
 namespace
@@ -44,6 +47,8 @@ namespace
 	constexpr float kGravity = 9.81f;
 	/** @brief How far a water draw's centre may lie from the sea level and still count as the sea, game units. */
 	constexpr float kSeaLevelTolerance = 16.0f;
+	/** @brief How far a water draw's centre may lie from its cell's water level and still be that cell's water, game units. */
+	constexpr float kCellWaterTolerance = 16.0f;
 
 	using PhysicalWaterOptics::Preset;
 
@@ -114,6 +119,8 @@ void PhysicalWater::LoadSettings(json& o_json)
 	settings.ShoreDepth = std::clamp(settings.ShoreDepth, 0.0f, 10.0f);
 	settings.ShoreFoam = std::clamp(settings.ShoreFoam, 0.0f, 2.0f);
 	settings.Turbidity = std::clamp(settings.Turbidity, 0.1f, 4.0f);
+	for (float& channel : settings.WaterTint)
+		channel = std::clamp(channel, 0.0f, 1.0f);
 	settings.Whitewater = std::clamp(settings.Whitewater, 0.0f, 4.0f);
 	settings.RiverSpeed = std::clamp(settings.RiverSpeed, 0.0f, 5.0f);
 	std::erase_if(settings.WaterTypePresets, [](const auto& entry) {
@@ -249,6 +256,10 @@ void PhysicalWater::DrawSettings()
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::Text("%s", T(TKEY("simulate_rapids_tooltip"), "Hands the game's rapids, waterfall pools and creek riffles near you to the simulated flow: the river breaks over\nboulders beneath them and churns white, and their foam meshes fade out where the simulated water takes over."));
 	}
+
+	ImGui::Checkbox(T(TKEY("draw_waterfalls"), "Draw Waterfalls"), &settings.DrawWaterfalls);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("draw_waterfalls_tooltip"), "Draws falling water along the game's waterfall meshes instead of their own look: clear and glassy where it leaves\nthe lip, faster and whiter the further it falls, fraying into streaks at its edges, and churning white where it lands."));
 }
 
 void PhysicalWater::DrawWaterTypeSettings()
@@ -258,6 +269,10 @@ void PhysicalWater::DrawWaterTypeSettings()
 	ImGui::SliderFloat(T(TKEY("turbidity"), "Turbidity"), &settings.Turbidity, 0.1f, 4.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("turbidity_tooltip"), "How much every preset's water holds besides the water itself: plankton, dissolved organic matter and silt.\nHigher values make the water murkier and deepen the colour those give it; 1 is the preset as measured."));
+
+	ImGui::ColorEdit3(T(TKEY("water_tint"), "Water Tint"), settings.WaterTint.data());
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("water_tint_tooltip"), "Tints all the water as a dye would: deep water takes on this colour, and so does what you see through the water,\nthe more the deeper it lies. Darker colours make the water darker and less clear. White leaves the water as its preset makes it."));
 
 	if (nearbyWaterTypes.empty()) {
 		ImGui::TextDisabled("%s", T(TKEY("no_water_nearby"), "No water is loaded nearby."));
@@ -322,6 +337,8 @@ void PhysicalWater::DrawDebugSection()
 	ImGui::Text(T(TKEY("debug_status"), "Simulation: %s"), !ShadersReady() ? T(TKEY("debug_status_failed"), "shaders failed to compile") : simulated ? T(TKEY("debug_status_running"), "running") :
 																																					   T(TKEY("debug_status_idle"), "idle, no water drawn"));
 
+	ImGui::Text(T(TKEY("debug_waterfalls"), "Waterfall shapes drawn: %u"), waterfalls.GetDrawnCount());
+
 	ImGui::Checkbox(T(TKEY("show_vanilla_normals"), "Show Vanilla Normals"), &showVanillaNormals);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("show_vanilla_normals_tooltip"), "Shades water with its vanilla noise normals instead of the simulation, for comparison."));
@@ -347,9 +364,10 @@ void PhysicalWater::DrawDebugSection()
 		ImGui::Text("%s", T(TKEY("displaced_passes_tooltip"), "Which water passes the waves move. The surface pass draws the water you see; the motion pass writes the water's motion vectors and the mask the temporal blend reads. Leaving one flat shows which of them an artifact comes from."));
 
 	ImGui::SeparatorText(T(TKEY("water_types_section"), "Water Types"));
-	ImGui::Text(T(TKEY("debug_water_type_sources"), "Water types from loaded water: %u, Unified Water tiles: %u, distant fallback: %u"), lastDrawStats.loadedWater, lastDrawStats.tileWater, lastDrawStats.distantWater);
+	const auto& sources = lastDrawStats.sources;
+	ImGui::Text(T(TKEY("debug_water_sources"), "Water types from loaded cells: %u, other loaded water: %u, Unified Water tiles: %u, distant fallback: %u"), sources[static_cast<size_t>(WaterSource::Cell)], sources[static_cast<size_t>(WaterSource::Loaded)], sources[static_cast<size_t>(WaterSource::Tile)], sources[static_cast<size_t>(WaterSource::Distant)]);
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("debug_water_type_sources_tooltip"), "Where last frame's water draws found their water type: the loaded cells' water, the tile Unified Water built for the distant cells, or the worldspace's LOD water when neither applies."));
+		ImGui::Text("%s", T(TKEY("debug_water_sources_tooltip"), "Where last frame's water draws found their water type: the loaded cell a draw lies in, at that cell's water level; the loaded\nwater object it belongs to; the tile Unified Water built for the distant cells; or the worldspace's LOD water when none applies."));
 	const auto names = PresetNames();
 	for (size_t index = 0; index < PhysicalWaterOptics::kPresetCount; ++index) {
 		const uint32_t draws = lastDrawStats.presets[index];
@@ -688,13 +706,18 @@ void PhysicalWater::Prepass()
 	drawStats = {};
 	UpdateOptics();
 	UpdateWaterTypes();
-	if (!ShadersReady())
-		return;
 
 	const float timer = globals::state->timer;
 	const float deltaTime = std::clamp(timer - lastTimer, 0.0f, 0.25f);
 	lastTimer = timer;
 	simulationTime += deltaTime;
+	// Waterfalls are drawn by the Lighting shader, with or without the water's own shaders
+	if (settings.DrawWaterfalls)
+		waterfalls.Update(static_cast<float>(simulationTime));
+	else
+		waterfalls.Clear();
+	if (!ShadersReady())
+		return;
 
 	// Only simulate while water is being drawn; the waves are a function of time, so
 	// nothing is lost while they are off screen
@@ -921,6 +944,7 @@ void PhysicalWater::RestoreWaterResources()
 PhysicalWater::CommonBufferData PhysicalWater::GetCommonBufferData() const
 {
 	CommonBufferData data{};
+	data.FlowClock = static_cast<float>(std::fmod(simulationTime, static_cast<double>(kLoopPeriod)));
 	if (loaded && shallowWater.IsActive() && settings.SimulateRapids) {
 		data.ShallowWindow = shallowWater.GetWindow();
 		data.ShallowLevelBase = shallowWater.GetLevelBase();
@@ -930,15 +954,27 @@ PhysicalWater::CommonBufferData PhysicalWater::GetCommonBufferData() const
 
 void PhysicalWater::SetupGeometry(RE::BSRenderPass* a_pass, bool a_effectShader)
 {
-	constexpr auto flag = static_cast<uint32_t>(State::ExtraShaderDescriptors::ShallowWaterMesh);
-	auto& descriptor = globals::state->permutationData.ExtraShaderDescriptor;
-	descriptor &= ~flag;
-	if (a_pass && shallowWater.ReplacesMesh(a_pass->geometry, a_effectShader))
-		descriptor |= flag;
+	constexpr auto meshFlag = static_cast<uint32_t>(State::ExtraShaderDescriptors::ShallowWaterMesh);
+	constexpr auto waterfallFlag = static_cast<uint32_t>(State::ExtraShaderDescriptors::Waterfall);
+	auto& permutation = globals::state->permutationData;
+	permutation.ExtraShaderDescriptor &= ~(meshFlag | waterfallFlag);
+	if (!a_pass)
+		return;
+	if (shallowWater.ReplacesMesh(a_pass->geometry, a_pass->shaderProperty, a_effectShader))
+		permutation.ExtraShaderDescriptor |= meshFlag;
+	if (!a_effectShader && settings.DrawWaterfalls) {
+		const auto waterfall = waterfalls.Describe(a_pass);
+		if (waterfall.kind != Waterfalls::Kind::None) {
+			permutation.ExtraShaderDescriptor |= waterfallFlag;
+			permutation.WaterfallData = { waterfall.lip, waterfall.kind == Waterfalls::Kind::Churn ? 1.0f : 0.0f, 0.0f, 0.0f };
+		}
+	}
 }
 
 void PhysicalWater::UpdateOptics()
 {
+	for (size_t channel = 0; channel < waterTint.size(); ++channel)
+		waterTint[channel] = Util::ColorSpace::SRGBToLinear(settings.WaterTint[channel]);
 	if (settings.Turbidity == opticsTurbidity)
 		return;
 	opticsTurbidity = settings.Turbidity;
@@ -961,7 +997,8 @@ void PhysicalWater::UpdateWaterTypes()
 {
 	formPresets.clear();
 	drawPresets.clear();
-	unlistedDraws.clear();
+	drawWater.clear();
+	cellWater.clear();
 	nearbyWaterTypes.clear();
 	distantPresets = { Preset::WaterType, Preset::WaterType };
 	hasSeaLevel = false;
@@ -991,6 +1028,24 @@ void PhysicalWater::UpdateWaterTypes()
 		hasSeaLevel = true;
 		if (auto* distantWater = worldSpace->lodWater ? worldSpace->lodWater : worldSpace->worldWater)
 			distantPresets = PresetsOf(distantWater);
+
+		// Each loaded cell's water, of its own water type or else the worldspace's
+		const auto* tes = globals::game::tes;
+		if (const auto* grid = tes ? tes->gridCells : nullptr) {
+			for (uint32_t x = 0; x < grid->length; ++x) {
+				for (uint32_t y = 0; y < grid->length; ++y) {
+					auto* cell = grid->GetCell(x, y);
+					if (!cell || !cell->IsAttached() || cell->cellFlags.none(RE::TESObjectCELL::Flag::kHasWater))
+						continue;
+					const auto* coordinates = cell->GetCoordinates();
+					const auto* extraWater = cell->extraList.GetByType<RE::ExtraCellWaterType>();
+					auto* waterType = extraWater && extraWater->water ? extraWater->water : worldSpace->worldWater;
+					if (!coordinates || !waterType)
+						continue;
+					cellWater.push_back({ coordinates->cellX, coordinates->cellY, cell->GetExteriorWaterHeight(), PresetsOf(waterType) });
+				}
+			}
+		}
 	}
 }
 
@@ -1006,20 +1061,29 @@ const PhysicalWater::PresetPair& PhysicalWater::PresetsOf(RE::TESWaterForm* a_fo
 
 const PhysicalWater::PresetPair& PhysicalWater::GetDrawPresets(const RE::BSRenderPass* a_pass)
 {
-	if (const auto found = drawPresets.find(a_pass->shaderProperty); found != drawPresets.end()) {
-		drawStats.loadedWater++;
-		return found->second;
-	}
-
-	// Unified Water's tiles replace the distant water, each with the water type of the cells it covers
-	const auto [entry, added] = unlistedDraws.try_emplace(a_pass->geometry);
+	const auto [entry, added] = drawWater.try_emplace(a_pass->geometry);
 	if (added) {
-		if (auto* waterType = UnifiedWater::GetTileWaterType(a_pass->geometry))
-			entry->second = { PresetsOf(waterType), true };
+		DrawWater& water = entry->second;
+		const RE::NiPoint3 center = a_pass->geometry ? a_pass->geometry->worldBound.center : RE::NiPoint3{};
+		int32_t cellX = 0;
+		int32_t cellY = 0;
+		Util::WorldToCell(center, cellX, cellY);
+		const auto cell = std::find_if(cellWater.begin(), cellWater.end(), [&](const CellWater& a_cell) {
+			return a_cell.x == cellX && a_cell.y == cellY && std::abs(center.z - a_cell.level) < kCellWaterTolerance;
+		});
+		// A loaded cell's water plane draws its cell's water type. A water object names a single mesh while every loaded
+		// cell draws its own plane, so the cell is asked first.
+		if (a_pass->geometry && cell != cellWater.end())
+			water = { cell->presets, WaterSource::Cell };
+		else if (const auto found = drawPresets.find(a_pass->shaderProperty); found != drawPresets.end())
+			water = { found->second, WaterSource::Loaded };
+		// Unified Water's tiles replace the distant water, each with the water type of the cells it covers
+		else if (auto* waterType = UnifiedWater::GetTileWaterType(a_pass->geometry))
+			water = { PresetsOf(waterType), WaterSource::Tile };
 		else
-			entry->second = { distantPresets, false };
+			water = { distantPresets, WaterSource::Distant };
 	}
-	(entry->second.tile ? drawStats.tileWater : drawStats.distantWater)++;
+	drawStats.sources[static_cast<size_t>(entry->second.source)]++;
 	return entry->second.presets;
 }
 
@@ -1040,7 +1104,7 @@ void PhysicalWater::SetDrawWaterBody(const RE::BSRenderPass* a_pass)
 		const auto* material = a_pass->shaderProperty ? static_cast<const RE::BSWaterShaderMaterial*>(a_pass->shaderProperty->material) : nullptr;
 		drawWaves = CalmnessWaves(material ? material->amplitudeA[0] / settings.ReferenceAmplitude : 1.0f);
 	} else {
-		const auto& optics = presetOptics[index];
+		const auto optics = PhysicalWaterOptics::Dye(presetOptics[index], waterTint);
 		data.DeepAlbedo = float4(optics.deepAlbedo[0], optics.deepAlbedo[1], optics.deepAlbedo[2], 1.0f);
 		data.Beam = float4(optics.beam[0], optics.beam[1], optics.beam[2], 0.0f);
 		data.Diffuse = float4(optics.diffuse[0], optics.diffuse[1], optics.diffuse[2], 0.0f);
@@ -1049,6 +1113,7 @@ void PhysicalWater::SetDrawWaterBody(const RE::BSRenderPass* a_pass)
 	static_assert(kCascades == 3, "the water body's waves fill three components");
 	data.WaveSlope = float4(drawWaves.slope[0], drawWaves.slope[1], drawWaves.slope[2], 0.0f);
 	data.WaveHeight = float4(drawWaves.height[0], drawWaves.height[1], drawWaves.height[2], 0.0f);
+	data.WaterTint = float4(waterTint[0], waterTint[1], waterTint[2], 0.0f);
 
 	if (uploadedWaterBody && std::memcmp(&*uploadedWaterBody, &data, sizeof(data)) == 0)
 		return;

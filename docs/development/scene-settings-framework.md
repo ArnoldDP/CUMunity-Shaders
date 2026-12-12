@@ -401,8 +401,9 @@ are **blocked** rather than clobbering it, and unknown fields on an entry are pr
       `LUT` (`LUT::LoadSettings` rereads its texture from disk), DoF `HighlightShape`, Motion Blur
       `VelocityScale`, and the Color Grading tonemapper selection (`enableTonemap`, `useOpenDrt`,
       `currentTonemapper`, `tonemapParams`), which recompiles shaders.
-- `kLocationFeatureWhitelist` (9) and `kTimeOfDayFeatureWhitelist` (11): which features those scene types
-  may target.
+- `kLocationFeatureWhitelist` (10) and `kTimeOfDayFeatureWhitelist` (11): which features those scene types
+  may target. An entry longer than a feature name narrows the grant to those settings: Physical Water
+  takes location and interior values only for its water's tint and turbidity.
 
 `PostProcessing` defers its load: `LoadSettings` stores the JSON and `ProcessSettings` applies it in
 `Prepass`. Its per-load path must stay cheap because a blend reloads every frame, so sub-features reconcile

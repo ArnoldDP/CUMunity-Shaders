@@ -465,6 +465,7 @@ public:
 		CharacterLightEquipment = 1 << 27,
 		ShallowWaterMesh = 1 << 28,
 		SnowInactive = 1 << 29,
+		Waterfall = 1 << 30,
 	};
 
 	/** @brief Bitflags describing extra feature-specific properties related to terrain displacement and material models. */
@@ -550,6 +551,9 @@ public:
 		uint RenderToUI;
 		// Model-space height of the grass mesh being drawn, for root-to-tip canopy occlusion.
 		float GrassCanopyHeight;
+		// Physical Water's falling water, read only by draws flagged Waterfall: x = absolute world height of the lip the
+		// water left, game units; y = 1 for the churn where a falls lands, 0 for falling water; zw unused.
+		float4 WaterfallData;
 
 		float MaterialEmissiveMultiplier = 1.0f;
 		float MaterialPadding[3]{};
@@ -561,7 +565,8 @@ public:
 			       ExtraShaderDescriptor == other.ExtraShaderDescriptor &&
 			       ExtraFeatureDescriptor == other.ExtraFeatureDescriptor &&
 			       EffectRadius == other.EffectRadius && BaseTextureIsWorking == other.BaseTextureIsWorking && RenderToUI == other.RenderToUI &&
-			       GrassCanopyHeight == other.GrassCanopyHeight && MaterialEmissiveMultiplier == other.MaterialEmissiveMultiplier;
+			       GrassCanopyHeight == other.GrassCanopyHeight && WaterfallData == other.WaterfallData &&
+			       MaterialEmissiveMultiplier == other.MaterialEmissiveMultiplier;
 		}
 	};
 	STATIC_ASSERT_ALIGNAS_16(PermutationCB);

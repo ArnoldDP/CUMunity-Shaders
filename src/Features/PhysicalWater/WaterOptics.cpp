@@ -6,6 +6,10 @@
 namespace
 {
 	constexpr float kPi = 3.14159265f;
+	// Sunlight refracted into the water travels about 30 degrees from vertical on average
+	constexpr float kRefractedSunCosine = 0.85f;
+	// The darkest tint a dye gives a channel, short of making the water opaque in it
+	constexpr float kMinTint = 0.02f;
 
 	// The visible spectrum, 380 to 720 nm in 10 nm steps
 	constexpr std::size_t kSamples = 35;
@@ -230,9 +234,7 @@ namespace PhysicalWaterOptics
 
 		const InherentOptics optics = BuildOptics(kConstituents[index], std::max(a_turbidity, 0.0f));
 
-		// Sunlight refracted into the water travels about 30 degrees from vertical on average
-		constexpr float kRefractedSunCosine = 0.85f;
-		// Kirk's (1991) scattering weight for that angle
+		// Kirk's (1991) scattering weight for the refracted sun's angle
 		constexpr float kScatteringWeight = 0.425f * kRefractedSunCosine - 0.19f;
 
 		Spectrum albedo;
@@ -262,6 +264,22 @@ namespace PhysicalWaterOptics
 			result.deepAlbedo[channel] = std::max(deep[channel], 0.0f);
 		result.beam = EffectiveAttenuation(beam);
 		result.diffuse = EffectiveAttenuation(diffuse);
+		return result;
+	}
+
+	Coefficients Dye(const Coefficients& a_coefficients, const std::array<float, 3>& a_tint)
+	{
+		// Deep water's colour follows b_b / (a + b_b) and daylight fades with depth at about (a + b_b) / mu (Gordon 1989),
+		// so a dye that scales the colour by t raises a + b_b by 1 / t: it absorbs (1 / t - 1)(a + b_b), with a + b_b read
+		// back from the diffuse attenuation. The view through the water fades by the same absorption.
+		Coefficients result = a_coefficients;
+		for (std::size_t channel = 0; channel < 3; ++channel) {
+			const float tint = std::clamp(a_tint[channel], kMinTint, 1.0f);
+			const float absorption = (1.0f / tint - 1.0f) * a_coefficients.diffuse[channel] * kRefractedSunCosine;
+			result.deepAlbedo[channel] *= tint;
+			result.beam[channel] += absorption;
+			result.diffuse[channel] += absorption / kRefractedSunCosine;
+		}
 		return result;
 	}
 }

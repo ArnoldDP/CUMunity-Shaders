@@ -75,7 +75,7 @@ static const float kCurrentTime = 3.0;       // seconds over which the current r
 static const float kLevelTime = 2.0;         // seconds over which the surface relaxes toward the game's water level
 static const float kSpongeTime = 0.05;       // ... and both along the window's edge
 static const float kDefaultDepth = 1.5;      // metres of water assumed where neither the terrain nor the top-down capture shows the bed
-static const float kMinDepth = 0.3;          // ... at least, where only the terrain does: rivers cut below it
+static const float kMinDepth = 0.3;          // ... at least, where only the terrain or a floating mesh shows it: rivers cut below the terrain
 static const float kOverhang = 3.0;          // metres above the water above which a surface spans the water rather than standing in it
 static const float kFloatBelow = 0.03;       // a surface within this far below the water level ...
 static const float kFloatAbove = 0.3;        // ... and this far above is on the water, such as a foam mesh, not the bed
@@ -329,10 +329,13 @@ float Patches(float2 position)
 	float bed = fallback;
 	if (seen) {
 		// A surface high over the water is a canopy, a bridge or an overhang, and one at the waterline a mesh floating on it;
-		// the bed beneath either is unseen. Anything else is the bed, or a rock or bank standing out of the water.
+		// the bed beneath either is unseen. Anything else is the bed, or a rock or bank standing out of the water. A
+		// floating mesh shows there is water under it, even where the coarse terrain rises above the level (rapids
+		// meshes often lie over such mounds), so the bed there lies below the water.
 		const bool spans = hasLevel && captured > level + kOverhang;
 		const bool floats = hasLevel && captured > level - kFloatBelow && captured < level + kFloatAbove;
-		bed = spans || floats ? fallback : captured;
+		bed = spans ? fallback : floats ? min(fallback, level - kMinDepth) :
+		                                  captured;
 	}
 	// Rapids lay boulders on the bed for the river to break over, always under some water
 	SourceEffect sources = (SourceEffect)0;

@@ -56,6 +56,8 @@ namespace PhysicalWater
 		// fetch leaves it less of the long waves and somewhat more of the shortest
 		float4 WaveSlope;   // on the slopes
 		float4 WaveHeight;  // on the displacement, height and foam; at most 1
+		// rgb = the user's tint, linear sRGB, on the water type's colours; a preset's optics carry it already
+		float4 WaterTint;
 	};
 
 	// xy = slope, z = mean squared slope (its mips give the slope variance), w = foam
