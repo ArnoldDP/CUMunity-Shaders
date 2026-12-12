@@ -28,6 +28,7 @@
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
 #include "Features/LandscapeSeams.h"
+#include "Features/LightBleedFix.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/NightEye.h"
@@ -100,6 +101,7 @@ namespace globals
 		HairSpecular hairSpecular{};
 		HiZOcclusion hiZOcclusion{};
 		HorizonFix horizonFix{};
+		LightBleedFix lightBleedFix{};
 		InteriorSun interiorSun{};
 		PhysicalSky physicalSky{};
 		RainRefraction rainRefraction{};

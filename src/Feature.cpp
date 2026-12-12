@@ -28,6 +28,7 @@
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
 #include "Features/LandscapeSeams.h"
+#include "Features/LightBleedFix.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/NightEye.h"
@@ -263,6 +264,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::rainRefraction,
 		&globals::features::unifiedWater,
 		&globals::features::horizonFix,
+		&globals::features::lightBleedFix,
 		&globals::features::wind,
 		&globals::features::exponentialHeightFog,
 		&globals::features::hdrDisplay,

@@ -888,6 +888,9 @@ float3 GetWorldMapBaseColor(float3 sampledBaseColor, float3 workingBaseColor, fl
 
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
+#		if defined(LIGHT_BLEED_FIX)
+#			include "LightBleedFix/LightBleedFix.hlsli"
+#		endif
 #	endif
 
 #	if defined(TREE_ANIM)
@@ -3246,6 +3249,16 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				lightShadow *= shadowComponent;
 			}
 		}
+
+#			if defined(LIGHT_BLEED_FIX)
+		[branch] if (light.lightFlags & LightBleedFix::LightFlag)
+		{
+			const float3 lightBleedEye = LightLimitFix::FirstPerson ? LightLimitFix::WorldEyePosition.xyz : FrameBuffer::CameraPosAdjust.xyz;
+			const float lightBleedVisibility = LightBleedFix::GetVisibility(light.positionWS.xyz, input.WorldPosition.xyz, lightBleedEye, SampColorSampler);
+			shadowComponent *= lightBleedVisibility;
+			lightShadow *= lightBleedVisibility;
+		}
+#			endif
 
 		float3 shadowGateNormal = worldNormal.xyz;
 #			if defined(CS_HAIR_SHADING)
