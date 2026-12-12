@@ -1187,7 +1187,17 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 		return ReflectionColor.xyz * VarAmounts.y * SharedData::waterCustomizationSettings.ReflectionAmount;
 #			endif
 
+#			if defined(PHYSICAL_WATER)
+	// Physical Water's normal is the simulated surface's own, so reflections follow it in full, as its sun glint and
+	// Fresnel term do, rather than the share of it the water type's reflection magnitude gives the vanilla normals.
+	// A ray a facet sends below the horizon meets the next wave and is reflected again, back above it.
+	float3 R = reflect(viewDirection, normal);
+#				if !defined(UNDERWATER)
+	R.z = abs(R.z);
+#				endif
+#			else
 	float3 R = reflect(viewDirection, WaterParams.y * normal + float3(0, 0, 1 - WaterParams.y));
+#			endif
 
 	// Interiors reflect the probe-lit cubemap alone. One exit: fxc reports an early return ahead of
 	// the probe and trace loops as a possibly uninitialized result.

@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "PhysicalWater/ShallowWater.h"
+#include "PhysicalWater/ShoreWaves.h"
 #include "PhysicalWater/WaterOptics.h"
 #include "PhysicalWater/Waterfalls.h"
 
@@ -57,6 +58,12 @@ struct PhysicalWater : Feature
 	/** @brief Pixel shader slots of the flow simulation's current and slope, and its whitewater and weight; free in Water.hlsl. */
 	static constexpr uint32_t kShallowSurfaceSlot = 117;
 	static constexpr uint32_t kShallowCoverSlot = 118;
+	/** @brief Pixel shader slot of the shore waves' travel times (ShoreWaves::GetFieldSRV); free in Water.hlsl. */
+	static constexpr uint32_t kShoreFieldSlot = 119;
+	/** @brief Domain shader slot of the shore waves' travel times. */
+	static constexpr uint32_t kDomainShoreFieldSlot = 3;
+	/** @brief Waves after which a water body's shore clock starts over. Mirrors ShoreWaves::kWaveIndexPeriod. */
+	static constexpr double kShorePhaseLoop = 4096.0;
 	/** @brief Pixel shader slot of the flow simulation's cover for the Lighting and Effect shaders, which fade the rapids meshes it takes over; free in both. */
 	static constexpr uint32_t kMeshCoverSlot = 58;
 	/**
@@ -125,11 +132,17 @@ struct PhysicalWater : Feature
 		float FoamCoverage = 0.3f;
 		float FoamLifetime = 2.0f;
 		float CrestScattering = 1.0f;
+		/** @brief Sunlight focused onto the bed by the waves. */
+		bool Caustics = true;
+		/** @brief Shadows falling through the water along the view, not only onto the bed. */
+		bool LightShafts = true;
 		bool Displacement = true;
 		float TrianglePixels = 12.0f;
 		float DisplacementDistance = 300.0f;
 		float ShoreDepth = 2.0f;
 		float ShoreFoam = 1.0f;
+		/** @brief Waves turn toward the shore, grow and break over the terrain near the camera. */
+		bool ShoreWaves = true;
 		/** @brief Scale on everything the water holds besides the water itself, in every preset. */
 		float Turbidity = 1.0f;
 		/** @brief Tint of all the water, sRGB: a dye that deep water and the view through it take on; white adds none. */
@@ -191,10 +204,18 @@ struct PhysicalWater : Feature
 		float4 ShallowWindow;  // ShallowWater::GetWindow
 		float FlowClock;
 		float ShallowLevelBase;
-		float RiverSpeed;  // game units per second
-		float Pad0;
+		float RiverSpeed;     // game units per second
+		uint32_t LightFlags;  // LightFlags
+		float4 ShoreWindow;   // ShoreWaves::GetWindow
 	};
-	static_assert(sizeof(WaterCB) == 96);
+	static_assert(sizeof(WaterCB) == 112);
+
+	/** @brief How the sunlight inside the water is drawn; mirrors kLightCaustics and kLightShafts in PhysicalWater/PhysicalWater.hlsli. */
+	enum LightFlags : uint32_t
+	{
+		kLightCaustics = 1u << 0,
+		kLightShafts = 1u << 1,
+	};
 
 	/** @brief Mirrors PhysicalWaterSettings in Common/SharedData.hlsli, for the Lighting and Effect shaders. */
 	struct alignas(16) CommonBufferData
@@ -226,8 +247,9 @@ struct PhysicalWater : Feature
 	struct alignas(16) DrawCB
 	{
 		float4 WaveHeight;  // xyz = the draw's WaveScales::height
+		float4 Shore;       // the draw's WaterBodyCB::Shore, with w = its phase last frame
 	};
-	static_assert(sizeof(DrawCB) == 16);
+	static_assert(sizeof(DrawCB) == 32);
 
 	/** @brief Mirrors PhysicalWaterBodyCB in PhysicalWater/PhysicalWater.hlsli. */
 	struct alignas(16) WaterBodyCB
@@ -235,11 +257,12 @@ struct PhysicalWater : Feature
 		float4 DeepAlbedo;  // w = 1 when the draw uses an optics preset, 0 to keep the water type's colours
 		float4 Beam;
 		float4 Diffuse;
-		float4 WaveSlope;   // xyz = WaveScales::slope
+		float4 WaveSlope;   // xyz = WaveScales::slope, w = WaveScales::ripples
 		float4 WaveHeight;  // xyz = WaveScales::height
 		float4 WaterTint;   // xyz = PhysicalWater::waterTint, for the water type's colours; a preset's optics carry it already
+		float4 Shore;       // x = waves come ashore, looping after kShorePhaseLoop; y = seconds between them; z = the body's significant wave height, metres
 	};
-	static_assert(sizeof(WaterBodyCB) == 96);
+	static_assert(sizeof(WaterBodyCB) == 112);
 
 	virtual void RestoreDefaultSettings() override;
 	virtual void LoadSettings(json& o_json) override;
@@ -329,14 +352,18 @@ private:
 		std::array<float, kCascades> height{};
 		/** Root mean square slope. */
 		std::array<float, kCascades> slope{};
+		/** Slope variance, summed over both axes, of the wind's ripples shorter than the finest cascade resolves. */
+		float ripples = 0.0f;
 	};
-	/** @brief A water body's waves in each cascade, relative to the simulated sea's. */
+	/** @brief A water body's waves in each cascade, relative to the simulated sea's, and its ripples. */
 	struct WaveScales
 	{
 		/** Scale on the slopes, which the shading reads. */
 		std::array<float, kCascades> slope{};
 		/** Scale on the displacement, height and foam; at most 1, so the displacement stays within its culling bound. */
 		std::array<float, kCascades> height{};
+		/** Slope variance of the body's ripples shorter than the finest cascade (CascadeWaves::ripples); not relative. */
+		float ripples = 0.0f;
 	};
 	/** @brief Measures each cascade's waves. Mirrors SpectrumCS. The bands carry independent waves, so their variances add. */
 	static CascadeWaves MeasureCascades(const SimulationCB& data);
@@ -349,8 +376,11 @@ private:
 	 * Computed on first use after the spectrum inputs change.
 	 */
 	const WaveScales& PresetWaves(PhysicalWaterOptics::Preset a_preset);
-	/** @brief The waves of a water type without a preset, from its calmness: its noise amplitude relative to the open sea's. */
-	static WaveScales CalmnessWaves(float a_calmness);
+	/**
+	 * @brief The waves of a water type without a preset, from its calmness: its noise amplitude relative to the open sea's.
+	 * @param a_seaRipples The simulated sea's CascadeWaves::ripples
+	 */
+	static WaveScales CalmnessWaves(float a_calmness, float a_seaRipples);
 	/** @brief Significant wave height of a water body with these waves, metres. */
 	float BodyWaveHeight(const WaveScales& a_waves) const;
 
@@ -396,9 +426,35 @@ private:
 	ID3D11Buffer* savedWaterBodyBuffer = nullptr;
 	ID3D11ShaderResourceView* savedShallowSurface = nullptr;
 	ID3D11ShaderResourceView* savedShallowCover = nullptr;
+	ID3D11ShaderResourceView* savedShoreField = nullptr;
 	bool waterResourcesBound = false;
 
 	ShallowWater shallowWater;
+	ShoreWaves shoreWaves;
+	/** @brief Seconds between the open sea's waves, which the shore waves' travel times are measured with; follows the sea slowly. */
+	float shorePeriod = 0.0f;
+
+	/** @brief A water body's waves coming ashore: how many have, and how often they come. */
+	struct ShoreClock
+	{
+		double phase = 0.0;
+		/** @brief simulationTime the phase was advanced to. */
+		double time = 0.0;
+		/** @brief The phase a frame earlier, unwrapped, for motion vectors. */
+		double previousPhase = 0.0;
+		float period = 0.0f;
+		uint32_t frame = UINT32_MAX;
+	};
+	/** @brief Each water body's shore clock, by ShoreClockKey. */
+	std::unordered_map<uint64_t, ShoreClock> shoreClocks;
+	/** @brief The current draw's WaterBodyCB::Shore, with w = its phase last frame, from SetDrawWaterBody for BeginWaterDraw. */
+	float4 drawShore{};
+	/**
+	 * @brief Advances a water body's shore clock to this frame and returns its WaterBodyCB::Shore, with w = its phase last frame.
+	 * @param a_key The body: its preset, or its water type's wave amplitude
+	 * @param a_waveHeight The body's significant wave height, metres
+	 */
+	float4 AdvanceShoreClock(uint64_t a_key, float a_waveHeight);
 	Waterfalls waterfalls;
 
 	/** @brief Each preset's optics at opticsTurbidity. */
@@ -411,6 +467,8 @@ private:
 	/** @brief Each preset's waves for the spectrum inputs in waveHeightData, valid where presetWavesValid is set. */
 	std::array<WaveScales, PhysicalWaterOptics::kPresetCount> presetWaves{};
 	std::array<bool, PhysicalWaterOptics::kPresetCount> presetWavesValid{};
+	/** @brief The simulated sea's own waves, for the presets whose fetch reaches as far as the sea's; ripples from cascadeWaves. */
+	WaveScales seaWaves = { { 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f }, 0.0f };
 	/** @brief The current draw's waves, from SetDrawWaterBody for BeginWaterDraw. */
 	WaveScales drawWaves{};
 	/** @brief Presets of each water type seen this frame. */
