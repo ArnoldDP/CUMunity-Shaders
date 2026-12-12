@@ -4,7 +4,10 @@
 // UNDERWATER) and STENCIL through these stages; PhysicalWater/WaterVertex.hlsli defines their vertex
 // output. The game's vertex shader still runs. The hull stage subdivides each triangle by its size on
 // screen, and the domain stage moves every point of the rest surface x0 to x0 + lambda D(x0) and lifts it
-// by h(x0) (Tessendorf, "Simulating Ocean Water", 2001), reading the cascades the simulation wrote.
+// by h(x0) (Tessendorf, "Simulating Ocean Water", 2001), reading the cascades the simulation wrote. In the
+// shallows the cascades give way to the waves coming ashore (PhysicalWater/ShoreWaves.hlsli), which turn, grow
+// and break over the terrain around the camera; beyond the terrain the shore waves are solved over, the cascades
+// shrink with the depth of the scene behind the water instead.
 //
 // Clip positions are affine in world positions, so the domain stage interpolates the vertex outputs and
 // adds the displacement through the transforms the vertex shader used: the draw's World and WorldViewProj,
@@ -18,6 +21,7 @@
 
 #include "Common/FrameBuffer.hlsli"
 #include "PhysicalWater/PhysicalWater.hlsli"
+#include "PhysicalWater/ShoreWaves.hlsli"
 #include "PhysicalWater/WaterVertex.hlsli"
 
 // Mirrors PhysicalWater::TessellationCB
@@ -28,7 +32,7 @@ cbuffer TessellationCB : register(b0)
 	float RenderHeight;    // render target height, pixels
 	float FadeStart;       // camera distance where displacement starts to fade, game units
 	float FadeEnd;         // camera distance where it is gone and tessellation stops
-	float ShoreDepth;      // water depth over which waves grow to full height, game units; 0 turns shore damping off
+	float ShoreDepth;      // beyond the shore waves' field, water depth over which waves grow to full height, game units; 0 turns it off
 	float MaxHorizontal;   // bound on the horizontal displacement, game units, for culling
 	float MaxVertical;     // bound on the vertical displacement, game units
 	uint PreviousValid;    // PreviousDisplacement holds last frame's waves
@@ -40,6 +44,7 @@ cbuffer TessellationCB : register(b0)
 cbuffer DrawCB : register(b1)
 {
 	float4 WaveHeight;  // xyz = the water body's share of each cascade's displacement, as PhysicalWater::GetSurface weights its heights
+	float4 Shore;       // the water body's shore waves, as PhysicalWater::Shore; w = their phase last frame
 };
 
 // Mirrors the vertex shader's PerGeometry in Water.hlsl: the draw's own transforms
@@ -54,7 +59,8 @@ cbuffer PerGeometry : register(b2)
 Texture2DArray<float4> Displacement : register(t0);          // xy = horizontal, z = height, metres (FFTCS.hlsl)
 Texture2DArray<float4> PreviousDisplacement : register(t1);  // last frame's, for STENCIL's motion vectors
 Texture2D<float> SceneDepth : register(t2);                  // opaque depth before water
-SamplerState DisplacementSampler : register(s0);
+Texture2D<float4> ShoreFieldTexture : register(t3);          // travel times to the shore (ShoreWavesCS.hlsl)
+SamplerState DisplacementSampler : register(s0);             // linear, wrapping
 
 static const float kTexels = 256.0;           // Mirrors PhysicalWater::kSize
 static const float kMaxTessellation = 64.0;   // D3D11 limit
@@ -184,35 +190,36 @@ float ViewDepth(float4 clip)
 	return view.z / view.w;
 }
 
-/**
- * Share of the waves kept at a rest point: they fade out with distance, and over shallow water they shrink
- * with the depth of the scene the point covers on screen, so they stay off the shore. The scene point lies on
- * the same ray from the camera as the rest point, at the ratio of their view depths, which needs the projection
- * but not the camera's orientation. Seen from below the rest plane, the scene behind the water is above it, so
- * damping applies only from above.
- */
-float Amplitude(float3 rest, float4 clipPosition)
+/** Share of the waves kept at a rest point as they fade out with distance. */
+float DistanceFade(float3 rest)
 {
-	const float distance = length(rest);
-	float amplitude = 0.0;
-	[branch] if (distance < FadeEnd)
+	return 1.0 - smoothstep(FadeStart, FadeEnd, length(rest));
+}
+
+/**
+ * Share of the cascades' waves kept over shallow water where the shore waves' field does not reach: they shrink with
+ * the depth of the scene the point covers on screen, so they stay off the shore. The scene point lies on the same ray
+ * from the camera as the rest point, at the ratio of their view depths, which needs the projection but not the
+ * camera's orientation. Seen from below the rest plane, the scene behind the water is above it, so damping applies
+ * only from above.
+ */
+float ScreenShoreDamping(float3 rest, float4 clipPosition)
+{
+	float amplitude = 1.0;
+	[branch] if (ShoreDepth > 0.0 && rest.z < 0.0 && clipPosition.w > 0.0)
 	{
-		amplitude = 1.0 - smoothstep(FadeStart, FadeEnd, distance);
-		[branch] if (ShoreDepth > 0.0 && rest.z < 0.0 && clipPosition.w > 0.0)
+		const float2 ndc = clipPosition.xy / clipPosition.w;
+		[branch] if (all(abs(ndc) < 1.0))
 		{
-			const float2 ndc = clipPosition.xy / clipPosition.w;
-			[branch] if (all(abs(ndc) < 1.0))
-			{
-				uint2 dimensions;
-				SceneDepth.GetDimensions(dimensions.x, dimensions.y);
-				const float2 uv = ndc * float2(0.5, -0.5) + 0.5;
-				const uint2 pixel = min(uint2(uv * FrameBuffer::DynamicResolutionParams1.xy * float2(dimensions)), dimensions - 1);
-				const float restDepth = ViewDepth(clipPosition);
-				const float sceneDepth = ViewDepth(float4(ndc, SceneDepth.Load(int3(pixel, 0)), 1.0));
-				// Something in front of the water hides what is under it; keep the waves
-				[branch] if (restDepth > 1e-3 && sceneDepth > restDepth)
-					amplitude *= smoothstep(0.0, ShoreDepth, rest.z * (1.0 - sceneDepth / restDepth));
-			}
+			uint2 dimensions;
+			SceneDepth.GetDimensions(dimensions.x, dimensions.y);
+			const float2 uv = ndc * float2(0.5, -0.5) + 0.5;
+			const uint2 pixel = min(uint2(uv * FrameBuffer::DynamicResolutionParams1.xy * float2(dimensions)), dimensions - 1);
+			const float restDepth = ViewDepth(clipPosition);
+			const float sceneDepth = ViewDepth(float4(ndc, SceneDepth.Load(int3(pixel, 0)), 1.0));
+			// Something in front of the water hides what is under it; keep the waves
+			[branch] if (restDepth > 1e-3 && sceneDepth > restDepth)
+				amplitude = smoothstep(0.0, ShoreDepth, rest.z * (1.0 - sceneDepth / restDepth));
 		}
 	}
 	return amplitude;
@@ -220,10 +227,11 @@ float Amplitude(float3 rest, float4 clipPosition)
 
 /**
  * The cascades' displacement at a rest point, game units, leaving out waves the vertices are too far apart to carry.
- * Each cascade is weighted by the water body's share of it as PhysicalWater::GetSurface weights its heights, so the
- * geometry carries the waves the shading shows.
+ * Each cascade is weighted by the water body's share of it as PhysicalWater::GetSurface weights its heights, and by
+ * the share the shallows leave it, so the geometry carries the waves the shading shows.
+ * @param keep Share of each cascade's waves kept over shallow water
  */
-float3 SimulatedOffset(Texture2DArray<float4> field, float3 rest)
+float3 SimulatedOffset(Texture2DArray<float4> field, float3 rest, float3 keep)
 {
 	const float2 position = rest.xy + FrameBuffer::CameraPosAdjust.xy;
 	// A wave needs about two vertices per wavelength: read the mip that has averaged the shorter ones away
@@ -233,7 +241,7 @@ float3 SimulatedOffset(Texture2DArray<float4> field, float3 rest)
 	{
 		const float4 scale = PhysicalWater::CascadeScale[cascade];
 		const float mip = log2(max(2.0 * spacing * scale.x * kTexels, 1.0));
-		offset += field.SampleLevel(DisplacementSampler, float3(position * scale.x, cascade), mip).xyz * saturate(WaveHeight[cascade]);
+		offset += field.SampleLevel(DisplacementSampler, float3(position * scale.x, cascade), mip).xyz * (saturate(WaveHeight[cascade]) * keep[cascade]);
 	}
 	return offset * PhysicalWater::kUnitsPerMetre;
 }
@@ -295,18 +303,31 @@ VS_OUTPUT main(PatchConstants constants, float3 bary : SV_DomainLocation, const 
 #	endif
 
 	precise float3 rest = output.SURFACE_POSITION.xyz;
-	const float amplitude = Amplitude(rest, clipPosition);
+	const float fade = DistanceFade(rest);
+	ShoreWaves::Body body = ShoreWaves::MakeBody(Shore);
+	float3 keep = 1.0;
 	precise float3 offset = 0.0;
-	[branch] if (amplitude > 0.0)
-		offset = DuckCamera(rest, SimulatedOffset(Displacement, rest) * amplitude);
+	[branch] if (fade > 0.0)
+	{
+		// The shore waves where their field covers the water, and below them what the shallows leave of the cascades;
+		// beyond the field, the cascades shrink with the depth of the scene on screen
+		const ShoreWaves::Wave shore = ShoreWaves::Evaluate(ShoreFieldTexture, DisplacementSampler, rest, FrameBuffer::CameraPosAdjust.xyz, body);
+		const float screenKeep = shore.weight < 1.0 ? ScreenShoreDamping(rest, clipPosition) : 1.0;
+		keep = lerp(screenKeep, ShoreWaves::CascadeKeep(shore, body), shore.weight);
+		offset = DuckCamera(rest, (SimulatedOffset(Displacement, rest, keep) + shore.offset * PhysicalWater::kUnitsPerMetre) * fade);
+	}
 	precise float4 displacedPosition = clipPosition + ProjectOffset(offset);
 	output.HPosition = displacedPosition;
 
 #	if defined(STENCIL)
 	// Motion vectors follow each point from where last frame's waves put it
 	precise float3 previousOffset = offset;
-	[branch] if (PreviousValid != 0 && amplitude > 0.0)
-		previousOffset = DuckCamera(rest, SimulatedOffset(PreviousDisplacement, rest) * amplitude);
+	[branch] if (PreviousValid != 0 && fade > 0.0)
+	{
+		body.phase = Shore.w;
+		const ShoreWaves::Wave previousShore = ShoreWaves::Evaluate(ShoreFieldTexture, DisplacementSampler, rest, FrameBuffer::CameraPosAdjust.xyz, body);
+		previousOffset = DuckCamera(rest, (SimulatedOffset(PreviousDisplacement, rest, keep) + previousShore.offset * PhysicalWater::kUnitsPerMetre) * fade);
+	}
 	output.WorldPosition.xyz = rest + offset;
 	output.PreviousWorldPosition.xyz += previousOffset;
 	output.SurfaceOffset = offset;

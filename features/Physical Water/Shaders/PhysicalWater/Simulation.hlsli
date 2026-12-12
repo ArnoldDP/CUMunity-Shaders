@@ -19,6 +19,7 @@
 
 static const float kPi = 3.14159265;
 static const float kGravity = 9.81;
+static const float kSurfaceTension = 7.4e-5;  // surface tension over density of clean water near 10 degrees C, m^3/s^2
 
 struct CascadeParams
 {
@@ -72,10 +73,19 @@ float2 WaveVector(uint2 texel, uint cascade)
 	return float2(WaveIndex(texel)) * (2.0 * kPi / Cascades[cascade].Length);
 }
 
-// Finite-depth dispersion relation: omega^2 = g k tanh(k h)
+// Finite-depth dispersion relation of gravity-capillary waves: omega^2 = (g k + T k^3) tanh(k h), with T the surface
+// tension over the density. Surface tension speeds up waves shorter than about 10 cm and rules those under 1.7 cm.
 float Dispersion(float k)
 {
-	return sqrt(kGravity * k * tanh(min(k * Depth, 20.0)));
+	return sqrt((kGravity + kSurfaceTension * k * k) * k * tanh(min(k * Depth, 20.0)));
+}
+
+// Group velocity d(omega)/dk of the waves of wavenumber k, whose angular frequency is omega = Dispersion(k)
+float GroupVelocity(float k, float omega)
+{
+	const float th = tanh(min(k * Depth, 20.0));
+	const float restoring = kGravity + kSurfaceTension * k * k;
+	return ((restoring + 2.0 * kSurfaceTension * k * k) * th + restoring * k * Depth * (1.0 - th * th)) / (2.0 * omega);
 }
 
 // Angular frequency rounded down to a multiple of 2 pi / LoopPeriod, so every wave

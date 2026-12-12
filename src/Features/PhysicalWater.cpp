@@ -27,11 +27,14 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	FoamCoverage,
 	FoamLifetime,
 	CrestScattering,
+	Caustics,
+	LightShafts,
 	Displacement,
 	TrianglePixels,
 	DisplacementDistance,
 	ShoreDepth,
 	ShoreFoam,
+	ShoreWaves,
 	Turbidity,
 	WaterTint,
 	RiverSpeed,
@@ -45,10 +48,33 @@ namespace
 {
 	constexpr float kPi = 3.14159265f;
 	constexpr float kGravity = 9.81f;
+	/** @brief Surface tension over density of clean water near 10 degrees C, m^3/s^2. Mirrors kSurfaceTension in Simulation.hlsli. */
+	constexpr float kSurfaceTension = 7.4e-5f;
+	/** @brief Von Karman constant of the logarithmic wind profile over the water. */
+	constexpr float kVonKarman = 0.41f;
 	/** @brief How far a water draw's centre may lie from the sea level and still count as the sea, game units. */
 	constexpr float kSeaLevelTolerance = 16.0f;
 	/** @brief How far a water draw's centre may lie from its cell's water level and still be that cell's water, game units. */
 	constexpr float kCellWaterTolerance = 16.0f;
+	/** @brief Peak period of a wind sea, seconds per root metre of significant wave height (Pierson and Moskowitz 1964). */
+	constexpr float kPeriodPerRootHeight = 5.0f;
+	/** @brief Seconds between the waves coming ashore, at least and at most. */
+	constexpr float kMinShorePeriod = 2.0f;
+	constexpr float kMaxShorePeriod = 12.0f;
+	/** @brief Seconds over which the waves coming ashore take on a changed period, so their crests never jump. */
+	constexpr double kShorePeriodSmoothing = 20.0;
+	/** @brief Shore waves grow to about this many times the significant wave height before they break. Mirrors ShoreWaves.hlsli. */
+	constexpr float kShoreGrowth = 2.1f;
+	/** @brief Depth, in significant wave heights, where the shore waves start to grow and lean. */
+	constexpr float kShoreReachDepth = 5.2f;
+	/** @brief Least the shore waves compress the surface. Mirrors ShoreWaves::kMinStretch. */
+	constexpr float kShoreMinStretch = 0.12f;
+
+	/** @brief Seconds between the waves of a sea this tall, metres of significant wave height. */
+	float ShorePeriod(float a_waveHeight)
+	{
+		return std::clamp(kPeriodPerRootHeight * std::sqrt(std::max(a_waveHeight, 0.0f)), kMinShorePeriod, kMaxShorePeriod);
+	}
 
 	using PhysicalWaterOptics::Preset;
 
@@ -67,10 +93,18 @@ namespace
 		};
 	}
 
-	/** @brief Mirrors Dispersion in Simulation.hlsli. */
+	/** @brief Mirrors Dispersion in Simulation.hlsli: angular frequency of gravity-capillary waves over a bed this deep. */
 	float Dispersion(float k, float depth)
 	{
-		return std::sqrt(kGravity * k * std::tanh(std::min(k * depth, 20.0f)));
+		return std::sqrt((kGravity + kSurfaceTension * k * k) * k * std::tanh(std::min(k * depth, 20.0f)));
+	}
+
+	/** @brief Mirrors GroupVelocity in Simulation.hlsli: d(omega)/dk of the waves of wavenumber k and angular frequency omega. */
+	float GroupVelocity(float k, float depth, float omega)
+	{
+		const float th = std::tanh(std::min(k * depth, 20.0f));
+		const float restoring = kGravity + kSurfaceTension * k * k;
+		return ((restoring + 2.0f * kSurfaceTension * k * k) * th + restoring * k * depth * (1.0f - th * th)) / (2.0f * omega);
 	}
 
 	/** @brief Mirrors GetSeaState in SpectrumCS.hlsl: JONSWAP alpha and peak frequency. */
@@ -81,6 +115,53 @@ namespace
 		const float alpha = 0.076f * std::pow(u * u / (fetch * kGravity), 0.22f);
 		const float peakOmega = std::max(22.0f * std::pow(kGravity * kGravity / (u * fetch), 1.0f / 3.0f), 0.855f * kGravity / u);
 		return { alpha, peakOmega };
+	}
+
+	/**
+	 * @brief Friction velocity of the wind over the waves, m/s, from the wind 10 m up and the waves' peak frequency.
+	 * Logarithmic wind profile over a sea whose roughness length grows as its waves are young against the wind
+	 * (Donelan et al. 1993, as used by Elfouhaily et al. 1997, eq. 66).
+	 */
+	float FrictionVelocity(float a_windSpeed, float a_peakOmega)
+	{
+		const float u = std::max(a_windSpeed, 0.1f);
+		const float peakSpeed = kGravity / a_peakOmega;
+		const float roughness = 3.7e-5f * u * u / kGravity * std::pow(u / peakSpeed, 0.9f);
+		return kVonKarman * u / std::log(10.0f / roughness);
+	}
+
+	/**
+	 * @brief Slope variance, summed over both axes, of the wind's waves shorter than wavenumber a_kMin: the short-wave
+	 * curvature spectrum of Elfouhaily et al., "A unified directional spectrum for long and short wind-driven waves"
+	 * (JGR 1997), B(k) = alpha_m / 2 (c_m / c) exp(-(k / k_m - 1)^2 / 4), integrated as the integral of B(k) dk / k.
+	 * These ripples ride on the local wind alone and reach equilibrium with it in seconds, so the fetch hardly matters;
+	 * they die out below a friction velocity of c_m / e, a wind of about 3 m/s, which leaves calm water glassy.
+	 * Together with the longer waves the simulation resolves, the open sea's total matches the sun glitter slopes Cox and
+	 * Munk (1954) measured to within about 20%.
+	 */
+	float RippleSlopeVariance(float a_windSpeed, float a_peakOmega, float a_kMin)
+	{
+		const float capillaryK = std::sqrt(kGravity / kSurfaceTension);                        // k_m, rad/m: the slowest wave, 1.7 cm
+		const float capillarySpeed = std::sqrt(std::sqrt(4.0f * kGravity * kSurfaceTension));  // c_m, its phase speed
+		const float ratio = FrictionVelocity(a_windSpeed, a_peakOmega) / capillarySpeed;
+		const float alpha = std::max(0.01f * (1.0f + (ratio > 1.0f ? 3.0f : 1.0f) * std::log(ratio)), 0.0f);
+		if (!(alpha > 0.0f) || !(a_kMin > 0.0f))
+			return 0.0f;
+
+		// The spectrum has fallen by e^-12 by 8 k_m, waves of 2 mm that viscosity damps out anyway
+		constexpr int kSteps = 32;
+		const float kMax = 8.0f * capillaryK;
+		if (!(kMax > a_kMin))
+			return 0.0f;
+		const float logStep = std::log(kMax / a_kMin) / kSteps;
+		float variance = 0.0f;
+		for (int i = 0; i < kSteps; ++i) {
+			const float k = a_kMin * std::exp((i + 0.5f) * logStep);
+			const float relative = k / capillaryK;
+			const float phaseSpeed = std::sqrt(kGravity / k * (1.0f + relative * relative));
+			variance += 0.5f * alpha * capillarySpeed / phaseSpeed * std::exp(-0.25f * (relative - 1.0f) * (relative - 1.0f));
+		}
+		return variance * logStep;
 	}
 
 	bool SpectrumInputsDiffer(const PhysicalWater::SimulationCB& a, const PhysicalWater::SimulationCB& b)
@@ -204,13 +285,25 @@ void PhysicalWater::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("foam_lifetime_tooltip"), "How long foam takes to fade after a wave breaks."));
 
+	ImGui::Checkbox(T(TKEY("shore_waves"), "Shore Waves"), &settings.ShoreWaves);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("shore_waves_tooltip"), "Waves turn to meet the shore, crowd together, grow taller and break as the water shallows, from the terrain within about 200 m of you.\nThey follow the ground only: rocks, docks and other objects in the water do not bend them."));
+
 	ImGui::SliderFloat(T(TKEY("shore_foam"), "Shore Foam"), &settings.ShoreFoam, 0.0f, 2.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("shore_foam_tooltip"), "Foam where waves break in shallow water. Higher values let them break in deeper water, widening the surf.\nWaves break once they are taller than about four fifths of the water depth, so calm water has little surf."));
+		ImGui::Text("%s", T(TKEY("shore_foam_tooltip"), "Foam where waves break in shallow water. Higher values let them break in deeper water, widening the surf.\nWaves break once they are taller than about four fifths of the water depth, so calm water has little surf.\nRivers have no surf: the foam their current carries gathers along the banks, and higher values spread it further out."));
 
 	ImGui::SliderFloat(T(TKEY("crest_scattering"), "Crest Scattering"), &settings.CrestScattering, 0.0f, 4.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("crest_scattering_tooltip"), "Sunlight shining through thin wave crests when you look toward the sun."));
+
+	ImGui::Checkbox(T(TKEY("caustics"), "Caustics"), &settings.Caustics);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("caustics_tooltip"), "The waves focus sunlight into bright lines on the bed under clear water.\nThey spread and fade with depth and in murky water. Costs a few texture reads per pixel of water."));
+
+	ImGui::Checkbox(T(TKEY("light_shafts"), "Light Shafts"), &settings.LightShafts);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("light_shafts_tooltip"), "Shadows of cliffs, trees and docks fall through the water itself, not only onto the bed, so clear water shows shafts of light between them.\nCosts eight shadow lookups per pixel of water."));
 
 	DrawWaterTypeSettings();
 
@@ -233,7 +326,7 @@ void PhysicalWater::DrawSettings()
 
 		ImGui::SliderFloat(T(TKEY("shore_depth"), "Shore Depth"), &settings.ShoreDepth, 0.0f, 10.0f, T(TKEY("metres_format"), "%.1f m"));
 		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::Text("%s", T(TKEY("shore_depth_tooltip"), "Water depth over which waves grow to full height, so they stay off the shore.\n0 lets them reach full height everywhere."));
+			ImGui::Text("%s", T(TKEY("shore_depth_tooltip"), "Water depth over which waves grow to full height, so they stay off the shore, beyond the reach of the shore waves.\n0 lets them reach full height everywhere."));
 	}
 
 	ImGui::SeparatorText(T(TKEY("shallow_water_section"), "Flowing Water"));
@@ -331,9 +424,11 @@ void PhysicalWater::DrawDebugSection()
 	ImGui::Text(T(TKEY("debug_wind"), "Wind: %.1f m/s toward %.0f degrees"), data.WindSpeed, windDegrees);
 	ImGui::Text(T(TKEY("debug_peak_wavelength"), "Peak wavelength: %.1f m"), 2.0f * kPi * kGravity / (peakOmega * peakOmega));
 	static_assert(kCascades == 3, "the per-cascade wave height line prints three cascades");
-	const auto cascadeHeights = MeasureCascades(data).height;
+	const CascadeWaves measured = MeasureCascades(data);
+	const auto& cascadeHeights = measured.height;
 	ImGui::Text(T(TKEY("debug_wave_height"), "Significant wave height: %.2f m"), SignificantWaveHeight(cascadeHeights));
 	ImGui::Text(T(TKEY("debug_cascade_wave_heights"), "Per cascade: %.2f, %.2f, %.2f m"), cascadeHeights[0], cascadeHeights[1], cascadeHeights[2]);
+	ImGui::Text(T(TKEY("debug_ripples"), "Ripples finer than the simulation: slope variance %.4f, friction velocity %.2f m/s"), measured.ripples, FrictionVelocity(data.WindSpeed, peakOmega));
 	ImGui::Text(T(TKEY("debug_status"), "Simulation: %s"), !ShadersReady() ? T(TKEY("debug_status_failed"), "shaders failed to compile") : simulated ? T(TKEY("debug_status_running"), "running") :
 																																					   T(TKEY("debug_status_idle"), "idle, no water drawn"));
 
@@ -402,6 +497,9 @@ void PhysicalWater::DrawDebugSection()
 
 	ImGui::SeparatorText(T(TKEY("shallow_water_section"), "Flowing Water"));
 	shallowWater.DrawDebug();
+
+	ImGui::SeparatorText(T(TKEY("shore_waves"), "Shore Waves"));
+	shoreWaves.DrawDebug();
 }
 
 #undef I18N_KEY_PREFIX
@@ -427,9 +525,8 @@ PhysicalWater::CascadeWaves PhysicalWater::MeasureCascades(const SimulationCB& d
 		double slopeVariance = 0.0;
 		for (int i = 0; i < kSteps; ++i) {
 			const float k = kMin * std::exp((i + 0.5f) * logStep);
-			const float th = std::tanh(std::min(k * data.Depth, 20.0f));
-			const float omega = std::sqrt(kGravity * k * th);
-			const float omegaSlope = kGravity * (th + k * data.Depth * (1.0f - th * th)) / (2.0f * omega);
+			const float omega = Dispersion(k, data.Depth);
+			const float omegaSlope = GroupVelocity(k, data.Depth, omega);
 			const float sigma = omega <= peakOmega ? 0.07f : 0.09f;
 			const float offset = omega - peakOmega;
 			const float r = std::exp(-offset * offset / (2.0f * sigma * sigma * peakOmega * peakOmega));
@@ -445,6 +542,7 @@ PhysicalWater::CascadeWaves PhysicalWater::MeasureCascades(const SimulationCB& d
 		waves.height[cascade] = 4.0f * std::sqrt(static_cast<float>(variance)) * data.Amplitude;
 		waves.slope[cascade] = std::sqrt(static_cast<float>(slopeVariance)) * data.Amplitude;
 	}
+	waves.ripples = RippleSlopeVariance(data.WindSpeed, peakOmega, data.Cascades[kCascades - 1].KMax) * data.Amplitude * data.Amplitude;
 	return waves;
 }
 
@@ -462,6 +560,7 @@ void PhysicalWater::UpdateWaveHeights()
 		return;
 	cascadeWaves = MeasureCascades(lastData);
 	significantWaveHeight = SignificantWaveHeight(cascadeWaves.height);
+	seaWaves.ripples = cascadeWaves.ripples;
 	waveHeightData = lastData;
 	waveHeightValid = true;
 	presetWavesValid.fill(false);
@@ -469,11 +568,10 @@ void PhysicalWater::UpdateWaveHeights()
 
 const PhysicalWater::WaveScales& PhysicalWater::PresetWaves(Preset a_preset)
 {
-	static constexpr WaveScales kSea = { { 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f } };
 	const auto index = static_cast<size_t>(a_preset);
 	const float fetch = PhysicalWaterTypes::GetFetch(a_preset);
 	if (!waveHeightValid || !(fetch < waveHeightData.Fetch))
-		return kSea;
+		return seaWaves;
 	if (presetWavesValid[index])
 		return presetWaves[index];
 
@@ -487,11 +585,12 @@ const PhysicalWater::WaveScales& PhysicalWater::PresetWaves(Preset a_preset)
 		waves.slope[cascade] = seaSlope > 0.0f ? std::min(body.slope[cascade] / seaSlope, kMaxSlopeScale) : 0.0f;
 		waves.height[cascade] = seaHeight > 0.0f ? std::min(body.height[cascade] / seaHeight, 1.0f) : 0.0f;
 	}
+	waves.ripples = body.ripples;
 	presetWavesValid[index] = true;
 	return waves;
 }
 
-PhysicalWater::WaveScales PhysicalWater::CalmnessWaves(float a_calmness)
+PhysicalWater::WaveScales PhysicalWater::CalmnessWaves(float a_calmness, float a_seaRipples)
 {
 	const float calmness = std::clamp(a_calmness, 0.0f, 1.0f);
 	WaveScales waves{};
@@ -499,6 +598,9 @@ PhysicalWater::WaveScales PhysicalWater::CalmnessWaves(float a_calmness)
 		waves.slope[cascade] = std::pow(calmness, kCalmnessExponents[cascade]);
 		waves.height[cascade] = waves.slope[cascade];
 	}
+	// Water sheltered from the wind is calm; its ripples weaken with its shortest waves
+	const float finestSlope = waves.slope[kCascades - 1];
+	waves.ripples = a_seaRipples * finestSlope * finestSlope;
 	return waves;
 }
 
@@ -586,6 +688,7 @@ void PhysicalWater::SetupResources()
 
 	CompileShaders();
 	shallowWater.SetupResources();
+	shoreWaves.SetupResources();
 }
 
 void PhysicalWater::ClearShaderCache()
@@ -601,6 +704,7 @@ void PhysicalWater::ClearShaderCache()
 	spectrumValid = false;
 	CompileShaders();
 	shallowWater.ClearShaderCache();
+	shoreWaves.ClearShaderCache();
 }
 
 void PhysicalWater::CompileShaders()
@@ -732,6 +836,13 @@ void PhysicalWater::Prepass()
 
 	lastData = BuildSimulationData(deltaTime);
 	UpdateWaveHeights();
+	// The shore waves' travel times are measured at the open sea's period, which follows the sea slowly
+	const float seaPeriod = ShorePeriod(significantWaveHeight);
+	shorePeriod = shorePeriod > 0.0f ? shorePeriod + (seaPeriod - shorePeriod) * static_cast<float>(1.0 - std::exp(-deltaTime / kShorePeriodSmoothing)) : seaPeriod;
+	if (settings.ShoreWaves && !showVanillaNormals)
+		shoreWaves.Update(shorePeriod);
+	else
+		shoreWaves.Deactivate();
 	displacementActive = settings.Displacement && !showVanillaNormals && !REL::Module::IsVR() && texDisplacementPrevious && tessellationCB && drawCB;
 	// The stencil pass's motion vectors read where last frame's waves put the surface
 	if (displacementActive && simulated)
@@ -765,6 +876,8 @@ void PhysicalWater::Prepass()
 	water.FlowClock = static_cast<float>(std::fmod(simulationTime, static_cast<double>(kLoopPeriod)));
 	water.ShallowLevelBase = shallowWater.GetLevelBase();
 	water.RiverSpeed = settings.RiverSpeed * kUnitsPerMetre;
+	water.LightFlags = (settings.Caustics ? kLightCaustics : 0u) | (settings.LightShafts ? kLightShafts : 0u);
+	water.ShoreWindow = shoreWaves.GetWindow();
 	waterCB->Update(water);
 }
 
@@ -772,6 +885,15 @@ void PhysicalWater::UpdateTessellationData(uint32_t a_previousValid)
 {
 	const float fadeEnd = settings.DisplacementDistance * kUnitsPerMetre;
 	const float waveBound = significantWaveHeight * kUnitsPerMetre * kDisplacementBound;
+	// The shore waves grow to about twice the significant wave height before they break, and lean forward by up to a
+	// share of their length where they start to grow
+	float shoreHorizontal = 0.0f;
+	float shoreVertical = 0.0f;
+	if (shoreWaves.IsActive()) {
+		const float length = std::max(shorePeriod, kMinShorePeriod) * std::sqrt(kGravity * kShoreReachDepth * significantWaveHeight);
+		shoreHorizontal = (1.0f - kShoreMinStretch) * length / (2.0f * kPi) * kUnitsPerMetre;
+		shoreVertical = kShoreGrowth * significantWaveHeight * kUnitsPerMetre;
+	}
 	const TessellationCB data{
 		.TrianglePixels = settings.TrianglePixels,
 		.MinSpacing = kMinVertexSpacing,
@@ -779,8 +901,8 @@ void PhysicalWater::UpdateTessellationData(uint32_t a_previousValid)
 		.FadeStart = fadeEnd * kFadeStartFraction,
 		.FadeEnd = fadeEnd,
 		.ShoreDepth = settings.ShoreDepth * kUnitsPerMetre,
-		.MaxHorizontal = waveBound * std::max(settings.Choppiness, 0.0f),
-		.MaxVertical = waveBound,
+		.MaxHorizontal = waveBound * std::max(settings.Choppiness, 0.0f) + shoreHorizontal,
+		.MaxVertical = waveBound + shoreVertical,
 		.PreviousValid = a_previousValid,
 	};
 	tessellationCB->Update(data);
@@ -893,6 +1015,7 @@ void PhysicalWater::BindWaterResources()
 	context->PSGetConstantBuffers(kWaterBodySlot, 1, &savedWaterBodyBuffer);
 	context->PSGetShaderResources(kShallowSurfaceSlot, 1, &savedShallowSurface);
 	context->PSGetShaderResources(kShallowCoverSlot, 1, &savedShallowCover);
+	context->PSGetShaderResources(kShoreFieldSlot, 1, &savedShoreField);
 
 	ID3D11ShaderResourceView* slope = texSlope->srv.get();
 	ID3D11ShaderResourceView* displacement = texDisplacement->srv.get();
@@ -905,6 +1028,8 @@ void PhysicalWater::BindWaterResources()
 	ID3D11ShaderResourceView* shallow[2] = { shallowWater.GetSurfaceSRV(), shallowWater.GetCoverSRV() };
 	static_assert(kShallowCoverSlot == kShallowSurfaceSlot + 1);
 	context->PSSetShaderResources(kShallowSurfaceSlot, 2, shallow);
+	ID3D11ShaderResourceView* shore = shoreWaves.GetFieldSRV();
+	context->PSSetShaderResources(kShoreFieldSlot, 1, &shore);
 	waterResourcesBound = true;
 }
 
@@ -920,6 +1045,7 @@ void PhysicalWater::RestoreWaterResources()
 	context->PSSetConstantBuffers(kWaterBodySlot, 1, &savedWaterBodyBuffer);
 	context->PSSetShaderResources(kShallowSurfaceSlot, 1, &savedShallowSurface);
 	context->PSSetShaderResources(kShallowCoverSlot, 1, &savedShallowCover);
+	context->PSSetShaderResources(kShoreFieldSlot, 1, &savedShoreField);
 	if (savedSlope)
 		savedSlope->Release();
 	if (savedDisplacement)
@@ -932,12 +1058,15 @@ void PhysicalWater::RestoreWaterResources()
 		savedShallowSurface->Release();
 	if (savedShallowCover)
 		savedShallowCover->Release();
+	if (savedShoreField)
+		savedShoreField->Release();
 	savedSlope = nullptr;
 	savedDisplacement = nullptr;
 	savedConstantBuffer = nullptr;
 	savedWaterBodyBuffer = nullptr;
 	savedShallowSurface = nullptr;
 	savedShallowCover = nullptr;
+	savedShoreField = nullptr;
 	waterResourcesBound = false;
 }
 
@@ -1090,6 +1219,7 @@ const PhysicalWater::PresetPair& PhysicalWater::GetDrawPresets(const RE::BSRende
 void PhysicalWater::SetDrawWaterBody(const RE::BSRenderPass* a_pass)
 {
 	drawWaves = {};
+	drawShore = {};
 	if (!waterResourcesBound || !waterBodyCB || !a_pass)
 		return;
 	const PresetPair& presets = GetDrawPresets(a_pass);
@@ -1099,10 +1229,14 @@ void PhysicalWater::SetDrawWaterBody(const RE::BSRenderPass* a_pass)
 	drawStats.presets[index]++;
 
 	WaterBodyCB data{};
+	// Each water body keeps its own shore clock: the presets by preset, the water types without one by their waves
+	uint64_t shoreKey = index;
 	if (preset == Preset::WaterType) {
 		// The water type's first noise amplitude, which the vanilla pixel shader reads as NormalsAmplitude.x
 		const auto* material = a_pass->shaderProperty ? static_cast<const RE::BSWaterShaderMaterial*>(a_pass->shaderProperty->material) : nullptr;
-		drawWaves = CalmnessWaves(material ? material->amplitudeA[0] / settings.ReferenceAmplitude : 1.0f);
+		const float calmness = material ? material->amplitudeA[0] / settings.ReferenceAmplitude : 1.0f;
+		drawWaves = CalmnessWaves(calmness, cascadeWaves.ripples);
+		shoreKey = (uint64_t{ 1 } << 32) | std::bit_cast<uint32_t>(calmness);
 	} else {
 		const auto optics = PhysicalWaterOptics::Dye(presetOptics[index], waterTint);
 		data.DeepAlbedo = float4(optics.deepAlbedo[0], optics.deepAlbedo[1], optics.deepAlbedo[2], 1.0f);
@@ -1111,14 +1245,41 @@ void PhysicalWater::SetDrawWaterBody(const RE::BSRenderPass* a_pass)
 		drawWaves = PresetWaves(preset);
 	}
 	static_assert(kCascades == 3, "the water body's waves fill three components");
-	data.WaveSlope = float4(drawWaves.slope[0], drawWaves.slope[1], drawWaves.slope[2], 0.0f);
+	data.WaveSlope = float4(drawWaves.slope[0], drawWaves.slope[1], drawWaves.slope[2], drawWaves.ripples);
 	data.WaveHeight = float4(drawWaves.height[0], drawWaves.height[1], drawWaves.height[2], 0.0f);
 	data.WaterTint = float4(waterTint[0], waterTint[1], waterTint[2], 0.0f);
+	drawShore = AdvanceShoreClock(shoreKey, BodyWaveHeight(drawWaves));
+	data.Shore = float4(drawShore.x, drawShore.y, drawShore.z, 0.0f);
 
 	if (uploadedWaterBody && std::memcmp(&*uploadedWaterBody, &data, sizeof(data)) == 0)
 		return;
 	uploadedWaterBody = data;
 	waterBodyCB->Update(data);
+}
+
+float4 PhysicalWater::AdvanceShoreClock(uint64_t a_key, float a_waveHeight)
+{
+	const float period = ShorePeriod(a_waveHeight);
+	const uint32_t frame = globals::state->frameCount;
+	auto [entry, added] = shoreClocks.try_emplace(a_key);
+	ShoreClock& clock = entry->second;
+	if (added) {
+		clock.time = simulationTime;
+		clock.period = period;
+		clock.frame = frame;
+	} else if (clock.frame != frame) {
+		// The waves come ashore once a period, a period that follows the body's waves slowly, so each crest moves on
+		// smoothly when the wind changes
+		const double elapsed = std::max(simulationTime - clock.time, 0.0);
+		clock.period += (period - clock.period) * static_cast<float>(1.0 - std::exp(-elapsed / kShorePeriodSmoothing));
+		const double advance = elapsed / clock.period;
+		clock.phase = std::fmod(clock.phase + advance, kShorePhaseLoop);
+		// Motion vectors follow the crests from last frame, if the body was drawn then
+		clock.previousPhase = clock.frame + 1 == frame ? clock.phase - advance : clock.phase;
+		clock.time = simulationTime;
+		clock.frame = frame;
+	}
+	return float4(static_cast<float>(clock.phase), clock.period, a_waveHeight, static_cast<float>(clock.previousPhase));
 }
 
 PhysicalWater::TessellationVariant PhysicalWater::GetTessellationVariant(uint32_t a_pixelDescriptor)
@@ -1177,7 +1338,7 @@ void PhysicalWater::BeginWaterDraw(const RE::BSRenderPass* a_pass)
 	const auto& heights = drawWaves.height;
 	if (std::ranges::all_of(heights, [](float a_height) { return a_height <= 0.0f; }))
 		return;
-	drawCB->Update(DrawCB{ .WaveHeight = float4(heights[0], heights[1], heights[2], 0.0f) });
+	drawCB->Update(DrawCB{ .WaveHeight = float4(heights[0], heights[1], heights[2], 0.0f), .Shore = drawShore });
 	drawActive = true;
 }
 
@@ -1206,7 +1367,8 @@ void PhysicalWater::ApplyDrawState()
 	ID3D11Buffer* frame12 = frameBuffer.get();
 	ID3D11Buffer* domainBuffers[3] = { tessellation, drawCB->CB(), geometryBuffer.get() };
 	ID3D11Buffer* water = waterCB->CB();
-	ID3D11ShaderResourceView* domainResources[3] = { texDisplacement->srv.get(), texDisplacementPrevious->srv.get(), Util::GetCurrentSceneDepthSRV() };
+	ID3D11ShaderResourceView* domainResources[4] = { texDisplacement->srv.get(), texDisplacementPrevious->srv.get(), Util::GetCurrentSceneDepthSRV(), shoreWaves.GetFieldSRV() };
+	static_assert(kDomainShoreFieldSlot == 3, "the shore field follows the domain stage's other resources");
 	ID3D11SamplerState* sampler = displacementSampler.get();
 
 	context->HSSetConstantBuffers(0, 1, &tessellation);
@@ -1214,7 +1376,7 @@ void PhysicalWater::ApplyDrawState()
 	context->DSSetConstantBuffers(0, 3, domainBuffers);
 	context->DSSetConstantBuffers(kConstantBufferSlot, 1, &water);
 	context->DSSetConstantBuffers(12, 1, &frame12);
-	context->DSSetShaderResources(0, 3, domainResources);
+	context->DSSetShaderResources(0, 4, domainResources);
 	context->DSSetSamplers(0, 1, &sampler);
 	context->HSSetShader(hullShaders[variant].get(), nullptr, 0);
 	context->DSSetShader(domainShaders[variant].get(), nullptr, 0);
@@ -1242,7 +1404,7 @@ void PhysicalWater::EndWaterDraw()
 
 	auto context = globals::d3d::context;
 	ID3D11Buffer* nullBuffers[3] = {};
-	ID3D11ShaderResourceView* nullViews[3] = {};
+	ID3D11ShaderResourceView* nullViews[4] = {};
 	ID3D11SamplerState* nullSampler = nullptr;
 	context->HSSetShader(nullptr, nullptr, 0);
 	context->DSSetShader(nullptr, nullptr, 0);
@@ -1251,7 +1413,7 @@ void PhysicalWater::EndWaterDraw()
 	context->DSSetConstantBuffers(0, 3, nullBuffers);
 	context->DSSetConstantBuffers(kConstantBufferSlot, 1, nullBuffers);
 	context->DSSetConstantBuffers(12, 1, nullBuffers);
-	context->DSSetShaderResources(0, 3, nullViews);
+	context->DSSetShaderResources(0, 4, nullViews);
 	context->DSSetSamplers(0, 1, &nullSampler);
 	context->IASetPrimitiveTopology(globals::game::shadowState->GetRuntimeData().topology);
 	if (wireframeRasterizer) {

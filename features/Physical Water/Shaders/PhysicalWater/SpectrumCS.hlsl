@@ -102,11 +102,9 @@ float WaveSpectrum(float2 waveVector, uint cascade, SeaState state)
 		return 0.0;
 
 	const float omega = Dispersion(k);
-	const float th = tanh(min(k * Depth, 20.0));
-	const float omegaSlope = kGravity * (th + k * Depth * (1.0 - th * th)) / (2.0 * omega);
 	const float theta = atan2(waveVector.x * WindDirection.y - waveVector.y * WindDirection.x, dot(waveVector, WindDirection));
 
-	return Jonswap(omega, state) * DepthAttenuation(omega) * DirectionalSpreading(omega, theta, state) * omegaSlope / k;
+	return Jonswap(omega, state) * DepthAttenuation(omega) * DirectionalSpreading(omega, theta, state) * GroupVelocity(k, omega) / k;
 }
 
 // Mode amplitude with mean |h0|^2 = E(k) dk^2 / 2: a mode and its mirror then carry

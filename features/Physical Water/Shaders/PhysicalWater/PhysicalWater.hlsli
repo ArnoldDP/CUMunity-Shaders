@@ -23,6 +23,10 @@ namespace PhysicalWater
 	static const float kFlowDecorrelation = 10.0;
 	static const float kStillSpeed = 0.01;             // current, game units per second, below which water is still
 	static const float kShallowLevelTolerance = 0.25;  // metres a water draw may lie from the flow simulation's water level and still show it
+	static const float kTextureSize = 256.0;           // texels on a side of a cascade's tile; mirrors PhysicalWater::kSize
+	// LightFlags, mirroring PhysicalWater::LightFlags
+	static const uint kLightCaustics = 1u;  // sunlight focused onto the bed by the waves
+	static const uint kLightShafts = 2u;    // shadows falling through the water along the view
 
 	// Bound only around water draws, by the BSWaterShader technique hooks
 	cbuffer PhysicalWaterCB : register(b7)
@@ -40,7 +44,10 @@ namespace PhysicalWater
 		float FlowClock;         // seconds; the clock every river's waves drift with
 		float ShallowLevelBase;  // metres; the simulation's water levels are relative to it
 		float RiverSpeed;        // game units per second of a river at full flow strength
-		float PadShallow;
+		uint LightFlags;         // kLightCaustics | kLightShafts: how the sunlight inside the water is drawn
+		// The shore waves' field around the camera (ShoreWaves.hlsli): xy = its window's south-west corner, world texels;
+		// w = 1 while it runs
+		float4 ShoreWindow;
 	};
 
 	// The current water draw's water body, from its water type's preset (PhysicalWater::SetDrawWaterBody)
@@ -54,10 +61,13 @@ namespace PhysicalWater
 		float4 OpticsDiffuse;  // rgb = diffuse attenuation K_d, 1/m: daylight with depth
 		// The body's share of each cascade's waves (xyz), relative to the simulated sea's: a smaller body's shorter
 		// fetch leaves it less of the long waves and somewhat more of the shortest
-		float4 WaveSlope;   // on the slopes
+		float4 WaveSlope;   // on the slopes; w = slope variance of the body's ripples finer than the finest cascade
 		float4 WaveHeight;  // on the displacement, height and foam; at most 1
 		// rgb = the user's tint, linear sRGB, on the water type's colours; a preset's optics carry it already
 		float4 WaterTint;
+		// The body's waves coming ashore (ShoreWaves::Body): x = waves that have come ashore, looping; y = seconds between
+		// them; z = the body's significant wave height, metres
+		float4 Shore;
 	};
 
 	// xy = slope, z = mean squared slope (its mips give the slope variance), w = foam
@@ -102,6 +112,7 @@ namespace PhysicalWater
 	{
 		float2 slope;      // mean slope, metres per metre
 		float variance;    // slope variance inside the footprint, summed over both axes
+		float ripples;     // slope variance of the wind's ripples finer than the finest cascade, summed over both axes
 		float foam;        // fraction covered by foam
 		float height;      // height of this point of the surface above the mean water level, metres
 		float waveHeight;  // significant wave height of this water's waves, metres
@@ -114,19 +125,20 @@ namespace PhysicalWater
 	 * squared slope, so their difference is the variance of the slopes the pixel covers. The cascades
 	 * are independent, so their variances add, for the slopes as for the wave heights. Each cascade's
 	 * foam is weighted by FoamVariation, so the foam does not repeat with the tiles. Each cascade is
-	 * weighted by the draw's water body's share of it (WaveSlope, WaveHeight).
+	 * weighted by the draw's water body's share of it (WaveSlope, WaveHeight), and by the share the shallows leave it.
 	 * @param position Absolute world position, game units
 	 * @param fineSlopeGain Scale on the finest cascade's slopes
+	 * @param cascadeKeep Share of each cascade's waves the shallows leave, where the shore waves take over (ShoreWaves::CascadeKeep)
 	 */
-	Surface SampleSurface(float2 position, SamplerState samplerState, float mipBias, float fineSlopeGain)
+	Surface SampleSurface(float2 position, SamplerState samplerState, float mipBias, float fineSlopeGain, float3 cascadeKeep)
 	{
 		Surface surface = (Surface)0;
 		float waveVariance = 0.0;
 		[unroll] for (uint cascade = 0; cascade < kCascades; cascade++)
 		{
 			const float4 scale = CascadeScale[cascade];
-			const float slopeWeight = WaveSlope[cascade] * NormalStrength * (cascade + 1 == kCascades ? fineSlopeGain : 1.0);
-			const float heightWeight = WaveHeight[cascade];
+			const float slopeWeight = WaveSlope[cascade] * NormalStrength * (cascade + 1 == kCascades ? fineSlopeGain : 1.0) * cascadeKeep[cascade];
+			const float heightWeight = WaveHeight[cascade] * cascadeKeep[cascade];
 			const float3 uv = float3(position * scale.x, cascade);
 			const float4 texel = Slope.SampleBias(samplerState, uv, mipBias);
 			const float height = WaveDisplacement.SampleBias(samplerState, uv, mipBias).z;
@@ -134,7 +146,7 @@ namespace PhysicalWater
 			surface.variance += max(texel.z - dot(texel.xy, texel.xy), 0.0) * slopeWeight * slopeWeight;
 			surface.foam += texel.w * heightWeight * FoamVariation(uv.xy, cascade);
 			surface.height += height * heightWeight;
-			waveVariance += scale.y * scale.y * heightWeight * heightWeight;
+			waveVariance += scale.y * scale.y * WaveHeight[cascade] * WaveHeight[cascade];
 		}
 		surface.waveHeight = sqrt(waveVariance);
 		return surface;
@@ -147,19 +159,24 @@ namespace PhysicalWater
 	 * starting over, half a cycle apart; each copy is weighted out as it starts over (Vlachos, "Water Flow in
 	 * Portal 2", SIGGRAPH 2010). The two copies are uncorrelated, so the blend is rescaled to keep the waves'
 	 * variance and does not flatten between them; slow currents, whose copies lie too close to differ, are not.
-	 * Faster currents roughen the finest waves, as turbulence does.
+	 * Faster currents roughen the finest waves and the ripples finer still, as turbulence does.
+	 *
+	 * The ripples finer than the finest cascade, which no tile resolves, come as a slope variance alone (WaveSlope.w):
+	 * capillary waves a centimetre or two long that the wind raises in seconds, which blur the water's reflections.
 	 * @param positionWS Camera-relative world position, game units
 	 * @param cameraPosition Absolute camera position, game units
 	 * @param flowVelocity The current, game units per second; zero on still water
 	 * @param flowClock FlowClock, seconds
+	 * @param cascadeKeep Share of each cascade's waves the shallows leave (ShoreWaves::CascadeKeep)
 	 */
-	Surface GetSurface(float3 positionWS, float3 cameraPosition, float2 flowVelocity, float flowClock, SamplerState samplerState, float mipBias)
+	Surface GetSurface(float3 positionWS, float3 cameraPosition, float2 flowVelocity, float flowClock, SamplerState samplerState, float mipBias, float3 cascadeKeep)
 	{
 		const float2 position = positionWS.xy + cameraPosition.xy;
 		Surface surface;
+		float gain = 1.0;
 		[branch] if (dot(flowVelocity, flowVelocity) < kStillSpeed * kStillSpeed)
 		{
-			surface = SampleSurface(position, samplerState, mipBias, 1.0);
+			surface = SampleSurface(position, samplerState, mipBias, gain, cascadeKeep);
 		}
 		else
 		{
@@ -167,9 +184,9 @@ namespace PhysicalWater
 			const float phaseB = frac(phaseA + 0.5);
 			const float weightA = 1.0 - abs(2.0 * phaseA - 1.0);
 			const float weightB = 1.0 - weightA;
-			const float gain = 1.0 + saturate(length(flowVelocity) / kRapidsSpeed);
-			const Surface copyA = SampleSurface(position - flowVelocity * ((phaseA - 0.5) * kFlowCycle), samplerState, mipBias, gain);
-			const Surface copyB = SampleSurface(position - flowVelocity * ((phaseB - 0.5) * kFlowCycle), samplerState, mipBias, gain);
+			gain = 1.0 + saturate(length(flowVelocity) / kRapidsSpeed);
+			const Surface copyA = SampleSurface(position - flowVelocity * ((phaseA - 0.5) * kFlowCycle), samplerState, mipBias, gain, cascadeKeep);
+			const Surface copyB = SampleSurface(position - flowVelocity * ((phaseB - 0.5) * kFlowCycle), samplerState, mipBias, gain, cascadeKeep);
 			const float decorrelation = saturate(length(flowVelocity) * 0.5 * kFlowCycle / kFlowDecorrelation);
 			const float rescale = lerp(1.0, rsqrt(weightA * weightA + weightB * weightB), decorrelation);
 			surface.slope = (copyA.slope * weightA + copyB.slope * weightB) * rescale;
@@ -178,8 +195,63 @@ namespace PhysicalWater
 			surface.height = (copyA.height * weightA + copyB.height * weightB) * rescale;
 			surface.waveHeight = copyA.waveHeight;
 		}
+		const float rippleSlope = NormalStrength * gain;
+		surface.ripples = WaveSlope.w * rippleSlope * rippleSlope;
 		surface.foam = saturate(surface.foam);
 		return surface;
+	}
+
+	/**
+	 * Mean slope of the simulated waves over a square of the given width, each cascade read at the mip whose texels are
+	 * that wide.
+	 * @param position Absolute world position, game units
+	 * @param width Side of the square, game units
+	 * @param fineSlopeGain Scale on the finest cascade's slopes
+	 * @param cascadeKeep Share of each cascade's waves the shallows leave (ShoreWaves::CascadeKeep)
+	 */
+	float2 SmoothedSlope(float2 position, float width, SamplerState samplerState, float fineSlopeGain, float3 cascadeKeep)
+	{
+		float2 slope = 0.0;
+		[unroll] for (uint cascade = 0; cascade < kCascades; cascade++)
+		{
+			const float scale = CascadeScale[cascade].x;
+			const float lod = log2(max(width * scale * kTextureSize, 1.0));
+			const float weight = WaveSlope[cascade] * NormalStrength * (cascade + 1 == kCascades ? fineSlopeGain : 1.0) * cascadeKeep[cascade];
+			slope += Slope.SampleLevel(samplerState, float3(position * scale, cascade), lod).xy * weight;
+		}
+		return slope;
+	}
+
+	/**
+	 * Mean slope of the waves over a square, carried along by the current as GetSurface carries them.
+	 * @param position Absolute world position, game units
+	 * @param width Side of the square, game units
+	 * @param flowVelocity Current, game units per second
+	 * @param cascadeKeep Share of each cascade's waves the shallows leave (ShoreWaves::CascadeKeep)
+	 */
+	float2 GetSmoothedSlope(float2 position, float width, float2 flowVelocity, float flowClock, SamplerState samplerState, float3 cascadeKeep)
+	{
+		// One exit: fxc reports an early return from the branch as a possibly uninitialized result
+		float2 slope;
+		[branch] if (dot(flowVelocity, flowVelocity) < kStillSpeed * kStillSpeed)
+		{
+			slope = SmoothedSlope(position, width, samplerState, 1.0, cascadeKeep);
+		}
+		else
+		{
+			// Mirrors GetSurface
+			const float phaseA = frac(flowClock / kFlowCycle);
+			const float phaseB = frac(phaseA + 0.5);
+			const float weightA = 1.0 - abs(2.0 * phaseA - 1.0);
+			const float weightB = 1.0 - weightA;
+			const float gain = 1.0 + saturate(length(flowVelocity) / kRapidsSpeed);
+			const float2 slopeA = SmoothedSlope(position - flowVelocity * ((phaseA - 0.5) * kFlowCycle), width, samplerState, gain, cascadeKeep);
+			const float2 slopeB = SmoothedSlope(position - flowVelocity * ((phaseB - 0.5) * kFlowCycle), width, samplerState, gain, cascadeKeep);
+			const float decorrelation = saturate(length(flowVelocity) * 0.5 * kFlowCycle / kFlowDecorrelation);
+			const float rescale = lerp(1.0, rsqrt(weightA * weightA + weightB * weightB), decorrelation);
+			slope = (slopeA * weightA + slopeB * weightB) * rescale;
+		}
+		return slope;
 	}
 
 	/** The flow simulation's water at a point: its current, the slope of its rise above its level, and its whitewater. */

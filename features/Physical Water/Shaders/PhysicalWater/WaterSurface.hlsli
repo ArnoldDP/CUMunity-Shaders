@@ -9,56 +9,76 @@
 // Shading:
 // - Surface: the simulated slope, weighted per cascade by the draw's water body (a lake carries
 //   less of the sea's swell), and, from the slope texture's mips, the variance of the slopes
-//   inside the pixel. For GGX, alpha^2 is that total slope variance (Beckmann slopes have a
-//   variance of alpha^2 / 2 per axis), so distant water spreads the sun into a glitter path
-//   instead of aliasing. Flowmapped rivers carry the simulated waves downstream at the speed
-//   their flow normals scrolled. Water without the simulation keeps its vanilla noise and flow
-//   normals, with roughness from the water type's sun specular power.
+//   inside the pixel, plus that of the wind's capillary ripples finer than the finest cascade
+//   (PhysicalWater::WaveSlope.w). For GGX, alpha^2 is that total slope variance (Beckmann slopes
+//   have a variance of alpha^2 / 2 per axis), so distant water spreads the sun into a glitter
+//   path instead of aliasing, and a breeze blurs the reflections. Flowmapped rivers carry the
+//   simulated waves downstream at the speed their flow normals scrolled. Water without the
+//   simulation keeps its vanilla noise and flow normals, with roughness from the water type's
+//   sun specular power.
 // - Reflection: water's F0 of 0.02 with the split-sum environment term for the sky and scene,
 //   and GGX for the sun and lights.
-// - Body: the scene behind, dimmed per channel by the daylight's way down to it and the view's
-//   way back, plus the light the water column scatters back, from the optics preset of the draw's
-//   water type (PhysicalWater::SetDrawWaterBody). Water types without a preset keep their colours:
-//   the deep colour sets which channels the water absorbs first, and the fog distance how fast.
+// - Body: the scene behind, seen along the view as the surface bends it (Snell's law), dimmed per
+//   channel by the daylight's way down to it and the view's way back, plus the light the water
+//   column scatters back, from the optics preset of the draw's water type
+//   (PhysicalWater::SetDrawWaterBody). Water types without a preset keep their colours: the deep
+//   colour sets which channels the water absorbs first, and the fog distance how fast.
+// - From below: the world above through Snell's window, and outside it the water below, mirrored
+//   whole by total internal reflection, both dimmed toward the water's own colour by the water
+//   between the camera and the surface.
+// - Shore waves: in the shallows the simulated waves give way to waves that turn toward the
+//   shore, grow and break over the terrain around the camera (PhysicalWater/ShoreWaves.hlsli),
+//   which tilt the normal as the displacement moves the surface.
 // - Foam where the simulated surface folds over, broken into a cellular lace fixed to the water;
-//   surf, where bores roll in parallel to the shore, break and leave foam that drains into a
-//   churning lace, with swash at the waterline; and sunlight through the thin tops of wave crests.
+//   surf, where the shore waves break, white on the breaking face and leaving foam that drains
+//   into a churning lace, with swash at the waterline; on rivers, which have no surf, foam the
+//   current carries gathers in drifting streaks along the banks; and sunlight through the thin
+//   tops of wave crests.
 
 #ifndef PHYSICAL_WATER_SURFACE_HLSLI
 #define PHYSICAL_WATER_SURFACE_HLSLI
 
+#include "PhysicalWater/ShoreWaves.hlsli"
+
 #if defined(SIMPLE) || defined(UNDERWATER) || defined(LOD) || defined(SPECULAR)
 namespace WaterSurface
 {
-	static const float kMinAlpha = 0.01;                 // GGX alpha of the ripples finer than the smallest cascade
+	Texture2D<float4> ShoreFieldTexture : register(t119);  // travel times to the shore (ShoreWavesCS.hlsl)
+
+	static const float kMinAlpha = 0.01;                 // least GGX alpha, which keeps a glassy surface's highlights finite
 	static const float kCubemapLodPerRoughness = 8.0;    // Mirrors DynamicCubemaps' roughness to mip mapping
 	static const float kOpticalDepthAtVisibility = 3.0;  // the water form's fog distance leaves ~5% in the clearest channel
 	static const float kMaxAbsorptionRatio = 8.0;        // fastest absorption relative to the clearest channel
 	static const float kOpaquePath = 1e6;                // water path, game units, with nothing visible behind it
+	static const uint kRefractionPasses = 2;             // times the bent view is followed to the scene's depth where it lands
+	static const float kMinRefractedDescent = 0.1;       // least downward share of the bent view the bed's depth is divided by
+	static const float kMinTargetDepth = 1.0;            // view depth, game units, in front of the camera a bent view's point must lie
 	static const float kFoamAlbedo = 0.8;
 	static const float kCrestScattering = 8.0;
-	static const float kCrestPath = 2.0;            // metres of water sunlight crosses in the top of a crest, which tints it
-	static const float kSkyTransmission = 0.93;     // share of the sky's diffuse light a level water surface lets in
-	static const float kMinWaveHeight = 0.05;       // significant wave height, metres, below which water forms no crests and no surf
-	static const float kBreakingRatio = 0.78;       // wave height over water depth at which a wave breaks (McCowan 1894)
-	static const float kLoopPeriod = 1024.0;        // Mirrors PhysicalWater::kLoopPeriod: seconds after which FlowClock starts over
-	static const float kPeriodPerRootHeight = 5.0;  // peak period of a wind sea, seconds per root metre of significant wave height (Pierson & Moskowitz 1964)
-	static const float kMinSurfPeriod = 2.0;        // seconds between the waves coming ashore, at least ...
-	static const float kMaxSurfPeriod = 12.0;       // ... and at most
-	static const float kSurfBands = 2.5;            // waves between the depth the tallest break at and the shore
-	static const float kSurfSetMin = 0.45;          // height of the smallest wave, relative to the sea's significant wave height ...
-	static const float kSurfSetMax = 1.35;          // ... and of the tallest
-	static const float kSurfSetSize = 20.0;         // metres along the shore over which a wave keeps its height
-	static const float kSurfBend = 0.5;             // waves by which the bed's unevenness lets the bores lead or lag along the shore
-	static const float kSurfBendSize = 30.0;        // metres over which the bores' lead or lag changes
-	static const float kSurfOnset = 0.3;            // share of its breaking depth a wave runs in before its foam is full
-	static const float kRollerShare = 0.12;         // share of the period a bore's front stays white
-	static const float kFrontSoftness = 0.02;       // share of the period over which a bore's front whitens
-	static const float kSurfFoamLife = 3.0;         // seconds for the foam a bore leaves behind to thin to 1/e
-	static const float kSurfMaxCurrent = 0.4;       // current, metres per second, at which surf has given way to an even band of foam
-	static const float kSwashDepth = 0.2;           // depth the swash covers as a bore runs ashore, relative to the deepest breaking depth
-	static const float kSwashLife = 1.5;            // seconds for the swash's foam to thin to 1/e
-	static const uint kSurfSeed = 0x6A09E667u;
+	static const float kCrestPath = 2.0;         // metres of water sunlight crosses in the top of a crest, which tints it
+	static const float kSkyTransmission = 0.93;  // share of the sky's diffuse light a level water surface lets in
+	static const float kMinSunHeight = 0.05;     // sine of the sun's elevation the light inside the water is figured for, at least
+	// Width, per unit of depth, over which the waves focusing sunlight onto the bed are averaged. A wave of steepness s
+	// and length L brings the light it refracts to a focus about 0.64 L / s below it; at the steepness of 0.1 typical of
+	// short wind waves, the waves shorter than this have focused their light above the bed and spread it over the bed
+	// evenly.
+	static const float kCausticSmoothing = 0.15;
+	// Least area of the bed a patch of the surface lights, per its own area. Past a focus the light from several patches
+	// overlaps, which the map from one patch to the bed cannot follow, so the brightest caustic is held to ten times the
+	// light under a level surface.
+	static const float kMinCausticSpread = 0.1;
+	static const uint kShaftSamples = 8;          // shadow samples along the view through the water
+	static const float kShaftCutoff = 0.01;       // transmittance, in the clearest channel, beyond which the view's light is not sampled
+	static const float kMinWaveHeight = 0.05;     // significant wave height, metres, below which water forms no crests and no surf
+	static const float kLoopPeriod = 1024.0;      // Mirrors PhysicalWater::kLoopPeriod: seconds after which FlowClock starts over
+	static const float kSurfBands = 2.5;          // without the shore field, waves between the depth the tallest break at and the shore
+	static const float kRollerShare = 0.12;       // share of the period a broken wave's crest stays white behind its face
+	static const float kFaceShare = 0.08;         // share of the period ahead of a breaking crest, its steep face, that whitens
+	static const float kFrontSoftness = 0.02;     // without the shore field, share of the period over which a bore's front whitens
+	static const float kSurfFoamLife = 3.0;       // seconds for the foam a broken wave leaves behind to thin to 1/e
+	static const float kSurfMaxCurrent = 0.4;     // current, metres per second, from which water is a river and its banks have no surf
+	static const float kSwashDepth = 0.2;         // depth the swash covers as a wave runs ashore, relative to the deepest breaking depth
+	static const float kSwashLife = 1.5;          // seconds for the swash's foam to thin to 1/e
 	static const float kLaceCell = 1.2;           // foam lace cell size, metres: the holes foam leaves as it drains
 	static const float kLaceFineCell = 0.35;      // finer cells that break up the strands
 	static const float kLaceFineWeight = 0.35;    // share of the finer cells in the pattern
@@ -81,6 +101,18 @@ namespace WaterSurface
 	static const float kSurfLaceChurn = 0.2;         // cells the surf lace's feature points wander by as its foam drains
 	static const float kLaceChurnMinCycles = 40.0;   // wanders a feature point makes per FlowClock loop, at least ...
 	static const float kLaceChurnCycleRange = 80.0;  // ... and up to this many more
+	static const float kBankFoamCoverage = 0.45;     // share of the water at a river's edge its foam covers
+	static const float kBankFoamDepth = 0.15;        // depth, metres, over which a river's foam thins to 1/e away from the bank
+	static const float kBankFoamCurrent = 1.5;       // current, metres per second, at which a river carries its full load of foam
+	static const float kBankDrift = 0.6;             // share of the river's current the water by a bank, and its foam, flows at
+	static const float kBankDriftCycle = 8.0;        // seconds each of two copies of the streaks drifts before it is replaced; divides kLoopPeriod
+	static const float kBankCopySpread = 200.0;      // metres over which each new copy of the streaks is moved, so none repeats the last
+	static const float kStreakLength = 3.0;          // metres; length of the streaks a river's foam is drawn into along the current ...
+	static const float kStreakWidth = 0.35;          // ... and their width
+	static const float kStreakFineScale = 0.3;       // size of the finer streaks that break them up, relative to the coarse ...
+	static const float kStreakFineWeight = 0.35;     // ... and their share of the pattern
+	static const uint kStreakDirections = 16;        // directions the streaks are drawn along; a current between two blends them
+	static const uint kBankSeed = 0xA54FF53Au;
 
 	bool HasFlag(uint flag)
 	{
@@ -100,11 +132,13 @@ namespace WaterSurface
 	struct SurfaceData
 	{
 		float3 normal;
-		float roughness;   // perceptual GGX roughness: alpha = roughness^2
-		float foam;        // fraction of the pixel covered by foam
-		float height;      // height of the surface above the mean water level, metres
-		float waveHeight;  // significant wave height of the water's waves, metres
-		float current;     // speed of the water's current, metres per second
+		float roughness;         // perceptual GGX roughness: alpha = roughness^2
+		float foam;              // fraction of the pixel covered by foam
+		float height;            // height of the surface above the mean water level, metres
+		float waveHeight;        // significant wave height of the water's waves, metres
+		float current;           // speed of the water's current, metres per second
+		float2 flow;             // velocity of the current the waves drift with, game units per second
+		ShoreWaves::Wave shore;  // the waves coming ashore here
 	};
 
 	/** Mirrors the noise normals of Water.hlsl's GetWaterNormal: three scrolling normal maps weighted by the water type's amplitudes. */
@@ -224,6 +258,8 @@ namespace WaterSurface
 		surface.height = 0.0;
 		surface.waveHeight = 0.0;
 		surface.current = 0.0;
+		surface.flow = 0.0;
+		surface.shore = (ShoreWaves::Wave)0;
 		const float4 amplitude = NormalsAmplitude;
 
 		float3 normal = float3(0, 0, 1);
@@ -243,17 +279,31 @@ namespace WaterSurface
 			// bodies, or draws down behind them, tilts the surface
 			const PhysicalWater::ShallowFlow shallow = PhysicalWater::GetShallowFlow(RestPosition(input), FrameBuffer::CameraPosAdjust.xyz, Normals01Sampler);
 			flowVelocity = lerp(flowVelocity, shallow.velocity, shallow.weight);
-			const PhysicalWater::Surface simulated = PhysicalWater::GetSurface(RestPosition(input), FrameBuffer::CameraPosAdjust.xyz, flowVelocity, PhysicalWater::FlowClock, Normals01Sampler, SharedData::MipBias);
+
+			// The waves coming ashore, and what they leave of the simulated waves; rivers carry no surf and stay flat
+			const ShoreWaves::Body body = ShoreWaves::MakeBody(PhysicalWater::Shore);
+#	if defined(SPECULAR) || defined(UNDERWATER)
+			[branch] if (!flowmap)
+#	endif
+				surface.shore = ShoreWaves::Evaluate(ShoreFieldTexture, Normals01Sampler, RestPosition(input), FrameBuffer::CameraPosAdjust.xyz, body);
+			const float3 cascadeKeep = lerp(1.0, ShoreWaves::CascadeKeep(surface.shore, body), surface.shore.weight);
+
+			const PhysicalWater::Surface simulated = PhysicalWater::GetSurface(RestPosition(input), FrameBuffer::CameraPosAdjust.xyz, flowVelocity, PhysicalWater::FlowClock, Normals01Sampler, SharedData::MipBias, cascadeKeep);
 			normal = normalize(float3(-(simulated.slope + shallow.slope * shallow.weight), 1.0));
 			variance = simulated.variance;
 			surface.foam = 1.0 - (1.0 - simulated.foam) * (1.0 - shallow.foam * shallow.weight);
-			surface.height = simulated.height;
+			surface.height = simulated.height + surface.shore.elevation;
 			surface.waveHeight = simulated.waveHeight;
 			surface.current = length(flowVelocity) / PhysicalWater::kUnitsPerMetre;
+			surface.flow = flowVelocity;
 #	if !defined(UNDERWATER)
 			normal = normalize(lerp(float3(0, 0, 1), normal, normalsDepthFactor));
 			variance *= normalsDepthFactor * normalsDepthFactor;
 #	endif
+			// Ripples a centimetre or two long feel no bed deeper than a few millimetres, so the damping leaves them too
+			variance += simulated.ripples;
+			// The shore waves already shrink with the depth, so the water type's damping leaves their slope alone
+			normal = normalize(float3(normal.xy / max(normal.z, 1e-3) - surface.shore.slope, 1.0));
 		}
 		else
 		{
@@ -368,76 +418,124 @@ namespace WaterSurface
 		return saturate(surface.height / max(0.5 * surface.waveHeight, kMinWaveHeight));
 	}
 
-	/** How far a wave of this height has broken at this depth: 0 until it is taller than 0.78 of the depth (McCowan 1894), 1 once its foam is full. */
-	float Broken(float waveHeight, float depth)
+	/**
+	 * Share of the water covered by the foam of the shore waves breaking, before the lace breaks it up.
+	 *
+	 * A wave breaks once it has grown taller than 0.78 of the depth (ShoreWaves::Broken), each to its own height as the
+	 * displacement draws it. From there its steep face whitens, a white roller rides its crest, and the foam it leaves
+	 * behind drains away over a few seconds. Where the crests crowd closer than a pixel, the foam is the waves' average.
+	 * @param phaseWidth Change of the shore waves' phase across the pixel
+	 * @param positionMetres Absolute rest position, metres
+	 */
+	float BreakingFoam(ShoreWaves::Wave shore, ShoreWaves::Body body, float phaseWidth, float2 positionMetres)
 	{
-		return saturate((1.0 - kBreakingRatio * depth / max(waveHeight, 1e-3)) / kSurfOnset);
+		// A wave of the sea's significant height, grown to this depth
+		const float grown = body.breakingHeight * ShoreWaves::Shoaling(shore.depth, body.period);
+		const float wave = floor(shore.phase);
+		const float age = shore.phase - wave;
+		const float latestBroken = ShoreWaves::Broken(grown * ShoreWaves::SetHeight(positionMetres, wave), shore.depth);
+		const float previousBroken = ShoreWaves::Broken(grown * ShoreWaves::SetHeight(positionMetres, max(wave - 1.0, 0.0)), shore.depth);
+		const float nextBroken = ShoreWaves::Broken(grown * ShoreWaves::SetHeight(positionMetres, wave + 1.0), shore.depth);
+		const float life = kSurfFoamLife / body.period;
+		const float latest = latestBroken * exp(-max(age - kRollerShare, 0.0) / life);
+		const float left = previousBroken * exp(-(age + 1.0 - kRollerShare) / life);
+		const float face = nextBroken * smoothstep(1.0 - kFaceShare, 1.0, age);
+		const float waves = 1.0 - (1.0 - latest) * (1.0 - left) * (1.0 - face);
+
+		// The same over a whole period, for a wave of middling height
+		const float tail = exp(-(1.0 - kRollerShare) / life);
+		const float meanLatest = kRollerShare + life * (1.0 - tail);
+		const float meanLeft = life * tail * (1.0 - exp(-1.0 / life));
+		const float meanBroken = ShoreWaves::Broken(grown * 0.5 * (ShoreWaves::kSetMin + ShoreWaves::kSetMax), shore.depth);
+		const float mean = meanBroken * (1.0 - (1.0 - meanLatest) * (1.0 - meanLeft) * (1.0 - 0.5 * kFaceShare));
+		return lerp(waves, mean, smoothstep(0.15, 0.5, phaseWidth));
 	}
 
 	/**
-	 * Share of the water covered by the foam of waves breaking on a shore, before the lace breaks it up.
-	 *
-	 * Waves come ashore once per peak period of the sea, about 5 sqrt(Hs) seconds for a wind sea (Pierson and
-	 * Moskowitz 1964), rounded so that FlowClock's loop holds a whole number of them. In shallow water a wave
-	 * travels at sqrt(g h), so on an even slope the time it takes to reach the shore grows with the root of the
-	 * depth: the bores roll in along the depth contours, parallel to the shore, slowing and crowding together as the
-	 * water shallows. The shader cannot see the slope, so the breaking zone always holds kSurfBands of them and the
-	 * slope sets only their spacing; the bed's unevenness along the shore lets them lead or lag. Each wave has its
-	 * own height, which varies along the shore, and breaks once it is taller than 0.78 of the depth; from there a
-	 * white roller rides its front, and the foam it leaves behind drains away. Where the bores crowd closer than a
-	 * pixel, and on flowing water, which carries no surf, the foam is the bores' average. Each bore that runs ashore
-	 * spreads a sheet of swash over the shallowest water.
+	 * Where the shore field does not reach, the surf's foam from the depth under the pixel alone. In shallow water a wave
+	 * travels at sqrt(g h), so on an even slope the time it takes to reach the shore grows with the root of the depth:
+	 * the bores roll in along the depth contours, slowing and crowding together. The shader cannot see the slope, so the
+	 * breaking zone always holds kSurfBands of them and the slope sets only their spacing. Each breaks once it is taller
+	 * than 0.78 of the depth; from there a white roller rides its front, and the foam it leaves behind drains away.
+	 * @param ashore The body's waves that have come ashore here
 	 * @param depth Depth of the bottom below the surface, metres
 	 * @param depthWidth Change of the depth across the pixel, metres
-	 * @param restPosition Absolute rest position of the water, game units
+	 * @param positionMetres Absolute rest position, metres
 	 */
-	float ShoreFoam(SurfaceData surface, float depth, float depthWidth, float2 restPosition)
+	float DepthSurf(ShoreWaves::Body body, float ashore, float depth, float depthWidth, float2 positionMetres)
 	{
-		const float breakingHeight = surface.waveHeight * PhysicalWater::ShoreFoam;
-		const float breakingDepth = kSurfSetMax * breakingHeight / kBreakingRatio;  // where the tallest waves break
-		depth = max(depth, 0.0);
+		const float breakingDepth = ShoreWaves::kSetMax * body.breakingHeight / ShoreWaves::kBreakingRatio;  // where the tallest waves break
 		float foam = 0.0;
-		[branch] if (breakingHeight >= kMinWaveHeight && depth < breakingDepth)
+		[branch] if (depth < breakingDepth)
 		{
-			const float waves = max(round(kLoopPeriod / clamp(kPeriodPerRootHeight * sqrt(surface.waveHeight), kMinSurfPeriod, kMaxSurfPeriod)), 1.0);
-			const float period = kLoopPeriod / waves;
-			const float2 position = restPosition / PhysicalWater::kUnitsPerMetre;
-
-			// Waves that have come ashore here, and from that the bores between here and the shore
-			const float ashore = PhysicalWater::FlowClock * (waves / kLoopPeriod) + kSurfBend * PhysicalWater::ValueNoise(position / kSurfBendSize, kSurfSeed);
 			const float phase = ashore + kSurfBands * sqrt(depth / breakingDepth);
 			const float phaseWidth = kSurfBands * depthWidth / (2.0 * sqrt(max(depth, 1e-4) * breakingDepth));
-			const float flowing = saturate(surface.current / kSurfMaxCurrent);
-			const float spread = max(smoothstep(0.15, 0.5, phaseWidth), flowing);
+			const float spread = smoothstep(0.15, 0.5, phaseWidth);
 
 			// The last bore to pass, a share of a period ago, and the one before it
 			const float wave = floor(phase);
 			const float age = phase - wave;
-			const uint index = (uint)wave % (uint)waves;
-			const uint previous = (index + (uint)waves - 1) % (uint)waves;
-			const float2 setPosition = position / kSurfSetSize;
-			const float height = lerp(kSurfSetMin, kSurfSetMax, PhysicalWater::ValueNoise(setPosition, kSurfSeed + 1 + index)) * breakingHeight;
-			const float previousHeight = lerp(kSurfSetMin, kSurfSetMax, PhysicalWater::ValueNoise(setPosition, kSurfSeed + 1 + previous)) * breakingHeight;
-			const float life = kSurfFoamLife / period;
+			const float height = ShoreWaves::SetHeight(positionMetres, wave) * body.breakingHeight;
+			const float previousHeight = ShoreWaves::SetHeight(positionMetres, max(wave - 1.0, 0.0)) * body.breakingHeight;
+			const float life = kSurfFoamLife / body.period;
 			const float front = saturate(age / max(phaseWidth, kFrontSoftness));
-			const float latest = Broken(height, depth) * front * exp(-max(age - kRollerShare, 0.0) / life);
-			const float left = Broken(previousHeight, depth) * exp(-(age + 1.0 - kRollerShare) / life);
+			const float latest = ShoreWaves::Broken(height, depth) * front * exp(-max(age - kRollerShare, 0.0) / life);
+			const float left = ShoreWaves::Broken(previousHeight, depth) * exp(-(age + 1.0 - kRollerShare) / life);
 			const float bores = 1.0 - (1.0 - latest) * (1.0 - left);
 
 			// The same over a whole period, for a wave of middling height
 			const float tail = exp(-(1.0 - kRollerShare) / life);
 			const float meanLatest = kRollerShare + life * (1.0 - tail);
 			const float meanLeft = life * tail * (1.0 - exp(-1.0 / life));
-			const float mean = Broken(0.5 * (kSurfSetMin + kSurfSetMax) * breakingHeight, depth) * (1.0 - (1.0 - meanLatest) * (1.0 - meanLeft));
+			const float mean = ShoreWaves::Broken(0.5 * (ShoreWaves::kSetMin + ShoreWaves::kSetMax) * body.breakingHeight, depth) * (1.0 - (1.0 - meanLatest) * (1.0 - meanLeft));
 			foam = lerp(bores, mean, spread);
-
-			// Swash: each bore that runs ashore covers the shallowest water, which drains as the next comes in
-			const float sinceAshore = frac(ashore);
-			const float swashDepth = kSwashDepth * breakingDepth * (1.0 - sinceAshore);
-			const float swash = saturate(1.0 - depth / max(swashDepth, 1e-3)) * exp(-sinceAshore * period / kSwashLife) * (1.0 - flowing);
-			foam = 1.0 - (1.0 - foam) * (1.0 - swash);
 		}
 		return foam;
+	}
+
+	/**
+	 * Share of the water covered by surf, before the lace breaks it up: the shore waves breaking where their field covers
+	 * the water, else bores timed by the depth under the pixel alone. Over both, each wave that runs ashore spreads a
+	 * sheet of swash over the shallowest water, which drains as the next comes in. Shore Foam scales the height the
+	 * foam takes the waves to have, so a higher setting whitens them in deeper water. Rivers have no surf: the surf
+	 * gives way as the current rises to kSurfMaxCurrent, and BankFoam takes its place.
+	 * @param depth Depth of the bottom below the surface under this pixel, metres
+	 * @param depthWidth Change of the depth across the pixel, metres
+	 * @param bottomKnown The depth under this pixel is measured
+	 * @param phaseWidth Change of the shore waves' phase across the pixel
+	 * @param restPosition Absolute rest position of the water, game units
+	 */
+	float ShoreFoam(SurfaceData surface, float depth, float depthWidth, bool bottomKnown, float phaseWidth, float2 restPosition)
+	{
+		ShoreWaves::Body body = ShoreWaves::MakeBody(PhysicalWater::Shore);
+		body.breakingHeight *= PhysicalWater::ShoreFoam;
+		const float still = 1.0 - saturate(surface.current / kSurfMaxCurrent);
+		float foam = 0.0;
+		[branch] if (body.breakingHeight >= kMinWaveHeight && still > 0.0)
+		{
+			const float2 position = restPosition / PhysicalWater::kUnitsPerMetre;
+			const float ashore = body.phase + ShoreWaves::kBend * PhysicalWater::ValueNoise(position / ShoreWaves::kBendSize, ShoreWaves::kSeed);
+			depth = max(depth, 0.0);
+
+			const float weight = surface.shore.weight;
+			float fieldFoam = 0.0;
+			[branch] if (weight > 0.0)
+				fieldFoam = BreakingFoam(surface.shore, body, phaseWidth, position);
+			float depthFoam = 0.0;
+			[branch] if (weight < 1.0 && bottomKnown)
+				depthFoam = DepthSurf(body, ashore, depth, depthWidth, position);
+			foam = lerp(depthFoam, fieldFoam, weight);
+
+			[branch] if (bottomKnown)
+			{
+				const float breakingDepth = ShoreWaves::kSetMax * body.breakingHeight / ShoreWaves::kBreakingRatio;
+				const float sinceAshore = frac(ashore);
+				const float swashDepth = kSwashDepth * breakingDepth * (1.0 - sinceAshore);
+				const float swash = saturate(1.0 - depth / max(swashDepth, 1e-3)) * exp(-sinceAshore * body.period / kSwashLife);
+				foam = 1.0 - (1.0 - foam) * (1.0 - swash);
+			}
+		}
+		return foam * still;
 	}
 
 	/**
@@ -529,6 +627,98 @@ namespace WaterSurface
 		return foam;
 	}
 
+	/**
+	 * Value noise drawn out into streaks along one of kStreakDirections fixed directions, with a mean of 0.5. Each
+	 * direction's pattern covers the whole world unbent, so a current that turns blends neighbouring directions instead
+	 * of twisting the pattern about.
+	 * @param position Position, metres
+	 * @param direction Index of the direction, counterclockwise from +x
+	 * @param fineDetail How far the finer streaks show, 0 to 1
+	 */
+	float DirectedStreaks(float2 position, uint direction, float fineDetail)
+	{
+		float2 along;
+		sincos(direction * (6.2831853 / kStreakDirections), along.y, along.x);
+		const float2 cells = float2(dot(position, along), dot(position, float2(-along.y, along.x))) / float2(kStreakLength, kStreakWidth);
+		float streaks = PhysicalWater::ValueNoise(cells, kBankSeed);
+		[branch] if (fineDetail > 0.0)
+			streaks = lerp(streaks, PhysicalWater::ValueNoise(cells / kStreakFineScale, kBankSeed + 1), kStreakFineWeight * fineDetail);
+		return streaks;
+	}
+
+	/**
+	 * Streaks along a current, from the two fixed directions either side of it. Two independent patterns blended by w and
+	 * 1 - w spread less about their mean than either, so the blend is scaled back up to keep the streaks' contrast.
+	 * @param position Position, metres
+	 * @param current Direction of the current; any length
+	 * @param fineDetail How far the finer streaks show, 0 to 1
+	 */
+	float Streaks(float2 position, float2 current, float fineDetail)
+	{
+		const float turn = atan2(current.y, current.x) * (kStreakDirections / 6.2831853);
+		const float direction = turn < 0.0 ? turn + kStreakDirections : turn;
+		const float lower = floor(direction);
+		const float blend = direction - lower;
+		const uint first = (uint)lower % kStreakDirections;
+		const float a = DirectedStreaks(position, first, fineDetail) - 0.5;
+		const float b = DirectedStreaks(position, (first + 1) % kStreakDirections, fineDetail) - 0.5;
+		return 0.5 + lerp(a, b, blend) * rsqrt((1.0 - blend) * (1.0 - blend) + blend * blend);
+	}
+
+	/**
+	 * Foam a river carries, gathered along its banks. Rapids and falls upstream stir foam into the current, and it drifts
+	 * into the slower water by the banks, where it collects in streaks drawn out along the flow. The faster the river,
+	 * the more foam it carries; away from the bank the foam thins with the depth, over a reach Shore Foam scales. The
+	 * streaks drift with the water by the bank as two copies kBankDriftCycle seconds apart, each fading in, carried,
+	 * and fading out before a new copy takes its place (Vlachos 2010), so a current that varies over the river never
+	 * stretches them for long. The copies are blended before the foam's edge is drawn, so the streaks never show double.
+	 * @param depth Depth of the bottom below the surface under this pixel, metres
+	 * @param footprint Size of the pixel on the water, metres
+	 * @param restPosition Absolute rest position of the water, game units
+	 * @return Opacity of the foam over the pixel
+	 */
+	float BankFoam(SurfaceData surface, float depth, float footprint, float2 restPosition)
+	{
+		const float reach = kBankFoamDepth * PhysicalWater::ShoreFoam;
+		float foam = 0.0;
+		[branch] if (reach > 0.0 && surface.current > 0.0)
+		{
+			const float coverage = kBankFoamCoverage * saturate(surface.current / kBankFoamCurrent) * exp(-max(depth, 0.0) / reach);
+			const float density = lerp(kThinFoamDensity, 1.0, saturate(coverage / kSolidFoamCoverage));
+			const float film = kFoamFilm * coverage;
+			foam = 1.0 - (1.0 - coverage * density) * (1.0 - film);
+			const float detail = saturate((kStreakWidth / footprint - kLaceMinPixels) / kLaceFadePixels);
+			[branch] if (coverage > 1e-3 && detail > 0.0)
+			{
+				const float fineDetail = saturate((kStreakFineScale * kStreakWidth / footprint - kLaceMinPixels) / kLaceFadePixels);
+				const float2 position = restPosition / PhysicalWater::kUnitsPerMetre;
+				const float2 drift = surface.flow * (kBankDrift / PhysicalWater::kUnitsPerMetre);
+				const float cycle = PhysicalWater::FlowClock / kBankDriftCycle;
+				const float copies = kLoopPeriod / kBankDriftCycle;
+				float field = 0.0;
+				float weights = 0.0;
+				[unroll] for (uint i = 0; i < 2; i++)
+				{
+					const float shifted = cycle + 0.5 * i;
+					const float age = frac(shifted);
+					const float weight = 1.0 - abs(2.0 * age - 1.0);
+					const int copy = (int)fmod(floor(shifted), copies);
+					const float2 moved = (PhysicalWater::LatticeRandom(int2(copy, i), kBankSeed + 2).xy - 0.5) * kBankCopySpread;
+					field += weight * (Streaks(position - drift * (age * kBankDriftCycle) + moved, drift, fineDetail) - 0.5);
+					weights += weight * weight;
+				}
+				field = 0.5 + field * rsqrt(max(weights, 1e-4));
+
+				// As FoamLace: the foam shows where the streaks rise above one minus the coverage
+				const float edge = max(kLaceSoftness, footprint / kStreakWidth);
+				const float threshold = 1.0 + edge - coverage * (1.0 + 2.0 * edge);
+				const float streaks = smoothstep(threshold - edge, threshold + edge, field);
+				foam = lerp(foam, 1.0 - (1.0 - streaks * density) * (1.0 - film), detail);
+			}
+		}
+		return foam;
+	}
+
 	/** What lies behind the water at this pixel. */
 	struct Column
 	{
@@ -542,9 +732,16 @@ namespace WaterSurface
 
 	/**
 	 * The water under this pixel and the scene seen through it.
+	 *
+	 * The view bends where it crosses the surface, by Snell's law, and the scene is read where the bent view reaches
+	 * it. From above, the bent view is followed down to the bed, taken level at the depth found so far; the depth where
+	 * it lands sets the next pass. From below, it is followed out of the water by the distance to the scene behind the
+	 * surface, and outside Snell's window, where none of the view leaves the water, the scene is read straight through.
+	 * Without the scene's depth there is nothing to follow the bent view to, and the lookup is offset along the normal
+	 * by the water type's refraction magnitude, as vanilla offsets it.
 	 * @param column Path and depth under the pixel before refraction (MeasureColumn, or the fallbacks without scene depth)
 	 * @param sceneDepth Scene depth under the pixel before refraction, 0 without scene depth
-	 * @param refractionsDepthFactor The water type's damping of refraction in shallow water
+	 * @param refractionsDepthFactor The water type's damping of its refraction offset in shallow water
 	 */
 	Column GetColumn(PS_INPUT input, float3 normal, float3 viewDirection, float2 column, float sceneDepth, float refractionsDepthFactor)
 	{
@@ -561,39 +758,82 @@ namespace WaterSurface
 		{
 			result.hasScene = true;
 
-			// Mirrors GetWaterDiffuseColor: the lookup is offset along the surface normal by the water type's refraction
-			// magnitude. The offset is applied from this pixel, which the waves may have moved from the rest point the
-			// projection maps.
-			const float4 projectedRest = mul(transpose(TextureProj), float4(input.MPosition.xyz, 1));
-			const float4 projectedOffset = mul(transpose(TextureProj), float4((VarAmounts.w * SharedData::waterCustomizationSettings.RefractionAmount * refractionsDepthFactor * normal.xy) + input.MPosition.xy, input.MPosition.z, 1));
+			const float3 surface = input.WPosition.xyz;
 			const float2 pixelUv = FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw;
-			float2 refractionUv = pixelUv + float2(projectedOffset.x, projectedOffset.w - projectedOffset.y) / projectedOffset.ww - float2(projectedRest.x, projectedRest.w - projectedRest.y) / projectedRest.ww;
 			uint2 refractionDimensions;
 			RefractionTex.GetDimensions(refractionDimensions.x, refractionDimensions.y);
 			const float2 refractionRenderSize = float2(refractionDimensions) * FrameBuffer::DynamicResolutionParams1.xy;
 			const float2 depthRenderSize = FrameBuffer::DynamicResolutionParams1.xy / VPOSOffset.xy;
 			const float2 minUv = max(0.5 / refractionRenderSize, 0.5 / depthRenderSize);
 			const float2 maxUv = min((floor(refractionRenderSize) - 0.5) / refractionRenderSize, (floor(depthRenderSize) - 0.5) / depthRenderSize);
-			refractionUv = clamp(refractionUv, minUv, maxUv);
+			float2 refractionUv = pixelUv;
 
 			[branch] if (WaterHasSceneDepth())
 			{
-				const float2 refractionPixel = FrameBuffer::DynamicResolutionParams1.xy * (refractionUv / VPOSOffset.xy);
-				float refractedDepth;
-				const float2 refractedColumn = MeasureColumn(refractionPixel, VPOSOffset.zw + refractionUv, input.WPosition.xyz, refractedDepth);
-				[branch] if (refractedColumn.x < 0.0)
+#		if defined(UNDERWATER)
+				const float3 refracted = refract(viewDirection, -normal, WaterRefractiveIndex);
+				float distance = column.x;
+				const bool follow = any(refracted != 0.0);
+#		else
+				const float3 refracted = refract(viewDirection, normal, 1.0 / WaterRefractiveIndex);
+				float distance = column.y / max(-refracted.z, kMinRefractedDescent);
+				const bool follow = any(refracted != 0.0) && column.x < kOpaquePath;
+#		endif
+				// Points are mapped to the screen from where this pixel's own point maps, so the lookup is the pixel itself
+				// where the view does not bend
+				const float2 surfaceUv = FrameBuffer::ViewToUV(FrameBuffer::WorldToView(surface));
+				[branch] if (follow)
 				{
-					// The offset lookup landed on something in front of the water: look straight through instead
-					refractionUv = pixelUv;
+					[loop] for (uint i = 0; i < kRefractionPasses; i++)
+					{
+						const float3 target = FrameBuffer::WorldToView(surface + refracted * distance);
+						[branch] if (target.z < kMinTargetDepth) break;
+						const float2 uv = clamp(pixelUv + FrameBuffer::ViewToUV(target) - surfaceUv, minUv, maxUv);
+						const float2 pixel = FrameBuffer::DynamicResolutionParams1.xy * (uv / VPOSOffset.xy);
+						float depth;
+						const float2 measured = MeasureColumn(pixel, VPOSOffset.zw + uv, surface, depth);
+						// Something in front of the water there: keep the last lookup
+						[branch] if (measured.x < 0.0) break;
+						[branch] if (measured.x >= kOpaquePath)
+						{
+							refractionUv = uv;
+							result.sceneDepth = depth;
+							result.pathLength = kOpaquePath;
+							result.verticalDepth = kOpaquePath;
+							result.refractedDirection = refracted;
+							break;
+						}
+						const float4 scene = mul(FrameBuffer::CameraViewProjInverse, float4((uv * 2 - 1) * float2(1, -1), DepthTex.Load(float3(pixel, 0)).x, 1));
+						const float3 toScene = scene.xyz / scene.w - surface;
+						// The scene there lies on this side of the surface, as the shore past the water's edge does: keep the
+						// last lookup
+#		if defined(UNDERWATER)
+						[branch] if (toScene.z < 0.0) break;
+#		else
+						[branch] if (toScene.z > 0.0) break;
+#		endif
+
+						refractionUv = uv;
+						result.sceneDepth = depth;
+						result.pathLength = length(toScene);
+						result.verticalDepth = abs(toScene.z);
+						result.refractedDirection = toScene / max(result.pathLength, 1e-4);
+#		if defined(UNDERWATER)
+						distance = result.pathLength;
+#		else
+						distance = result.verticalDepth / max(-refracted.z, kMinRefractedDescent);
+#		endif
+					}
 				}
-				else
-				{
-					result.pathLength = refractedColumn.x;
-					result.verticalDepth = refractedColumn.y;
-					result.sceneDepth = refractedDepth;
-					float4 scenePosition = mul(FrameBuffer::CameraViewProjInverse, float4((refractionUv * 2 - 1) * float2(1, -1), DepthTex.Load(float3(refractionPixel, 0)).x, 1));
-					result.refractedDirection = normalize(scenePosition.xyz / scenePosition.w - input.WPosition.xyz);
-				}
+			}
+			else
+			{
+				// Mirrors GetWaterDiffuseColor, without the user's scale: the lookup is offset along the surface normal by
+				// the water type's refraction magnitude, from this pixel, which the waves may have moved from the rest
+				// point the projection maps
+				const float4 projectedRest = mul(transpose(TextureProj), float4(input.MPosition.xyz, 1));
+				const float4 projectedOffset = mul(transpose(TextureProj), float4((VarAmounts.w * refractionsDepthFactor * normal.xy) + input.MPosition.xy, input.MPosition.z, 1));
+				refractionUv = pixelUv + float2(projectedOffset.x, projectedOffset.w - projectedOffset.y) / projectedOffset.ww - float2(projectedRest.x, projectedRest.w - projectedRest.y) / projectedRest.ww;
 			}
 
 			const float2 sampleUv = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(clamp(refractionUv, minUv, maxUv));
@@ -601,6 +841,129 @@ namespace WaterSurface
 		}
 #	endif
 		return result;
+	}
+
+	/** Direction of the sun, held at least kMinSunHeight above the horizon. */
+	float3 SunAbove()
+	{
+		return normalize(float3(SunDir.xy, max(SunDir.z, kMinSunHeight)));
+	}
+
+	/** Direction sunlight travels in once it has crossed a level surface into the water. */
+	float3 SunInWater()
+	{
+		return refract(-SunAbove(), float3(0.0, 0.0, 1.0), 1.0 / WaterRefractiveIndex);
+	}
+
+	/**
+	 * Unshadowed share of the sunlight at a point in the water.
+	 *
+	 * Sunlight crosses the surface further toward the sun than the straight ray from the sun through the point, then
+	 * refracts down more steeply. Whatever stands over the water shades the point along the straight ray through that
+	 * crossing, so the shadow maps, which hold straight rays, are read where that ray reaches the point's depth.
+	 * @param position Camera-relative position in the water, game units
+	 * @param depth Depth of the position below the surface, game units
+	 * @param sunInWater SunInWater()
+	 */
+	float SunVisibility(float3 position, float depth, float3 sunInWater)
+	{
+		const float3 sun = SunAbove();
+		const float2 shift = sunInWater.xy / sunInWater.z - sun.xy / sun.z;
+		const float3 lookup = float3(position.xy + shift * depth, position.z);
+		float detailedShadow;
+		return ShadowSampling::GetLightingShadow(lookup, detailedShadow) * ShadowSampling::GetWorldShadow(lookup, FrameBuffer::CameraPosAdjust.xyz);
+	}
+
+	/**
+	 * Unshadowed share, per channel, of the sunlight the water along the view scatters toward the camera, so the
+	 * shadows of what stands over the water fall through it as shafts.
+	 *
+	 * Each stretch of the view scatters in proportion to its extinction and to the light left to it, so the samples are
+	 * spaced evenly in the clearest channel's transmittance, and each channel weighs a sample by its own share of the
+	 * scattering there.
+	 * @param surface Camera-relative position on the surface, game units
+	 * @param direction Direction of the view in the water
+	 * @param extinction Extinction along the view, per game unit: of the view, and of the daylight as the view descends
+	 * @param pathLength Length of the view in the water, game units
+	 * @param noise Offset of the samples, in [0, 1)
+	 * @param sunInWater SunInWater()
+	 */
+	float3 ColumnSunVisibility(float3 surface, float3 direction, float3 extinction, float pathLength, float noise, float3 sunInWater)
+	{
+		const float sampleExtinction = max(min(extinction.x, min(extinction.y, extinction.z)), 1e-7);
+		const float reach = 1.0 - max(exp(-sampleExtinction * pathLength), kShaftCutoff);
+		const float descent = max(-direction.z, 0.0);
+		float3 visible = 0.0;
+		float3 total = 0.0;
+		[loop] for (uint i = 0; i < kShaftSamples; i++)
+		{
+			const float distance = -log(1.0 - reach * (float(i) + noise) / kShaftSamples) / sampleExtinction;
+			const float3 weight = extinction * exp((sampleExtinction - extinction) * distance);
+			visible += weight * SunVisibility(surface + direction * distance, distance * descent, sunInWater);
+			total += weight;
+		}
+		return visible / max(total, 1e-20);
+	}
+
+	/** Where sunlight crossing the surface at a slope reaches a depth, from where it crossed, game units. */
+	float2 CausticLanding(float2 slope, float depth, float3 sun)
+	{
+		const float3 refracted = refract(-sun, normalize(float3(-slope, 1.0)), 1.0 / WaterRefractiveIndex);
+		return refracted.xy * (depth / max(-refracted.z, kMinSunHeight));
+	}
+
+	/**
+	 * Mean slope of the waves over a square of the surface, as the caustics read it: the simulated waves smoothed by their
+	 * mips, less what the shallows take of them, and the shore waves.
+	 * @param position Absolute rest position, game units
+	 * @param width Side of the square, game units
+	 * @param flowVelocity Current the waves drift with, game units per second
+	 * @param slopeScale Scale on the simulated waves' slopes, as on the surface's normal
+	 * @param shoreScale Scale on the shore waves' slopes; 0 where there are none
+	 * @param levelMetres The water's level, metres
+	 */
+	float2 CausticSlope(float2 position, float width, float2 flowVelocity, float slopeScale, float shoreScale, float levelMetres, ShoreWaves::Body body)
+	{
+		float3 keep = 1.0;
+		float2 shoreSlope = 0.0;
+		[branch] if (shoreScale > 0.0)
+		{
+			const ShoreWaves::Wave shore = ShoreWaves::Evaluate(ShoreFieldTexture, Normals01Sampler, position, levelMetres, body);
+			keep = lerp(1.0, ShoreWaves::CascadeKeep(shore, body), shore.weight);
+			shoreSlope = shore.slope * shoreScale;
+		}
+		return PhysicalWater::GetSmoothedSlope(position, width, flowVelocity, PhysicalWater::FlowClock, Normals01Sampler, keep) * slopeScale + shoreSlope;
+	}
+
+	/**
+	 * Sunlight on the bed under the waves, relative to the light under a level surface.
+	 *
+	 * Each patch of the surface refracts the sunlight it catches its own way, and the light lands spread over the patch's
+	 * image on the bed, so the bed is lit in inverse proportion to the image's area: the determinant of the map from the
+	 * surface to the bed.
+	 * @param bed Camera-relative position of the bed, game units
+	 * @param depth Depth of the bed below the surface, game units
+	 * @param footprint Width of the pixel on the bed, game units
+	 * @param flowVelocity Current the waves drift with, game units per second
+	 * @param slopeScale Scale on the simulated waves' slopes, as on the surface's normal
+	 * @param shoreScale Scale on the shore waves' slopes; 0 where there are none
+	 * @param levelMetres The water's level, metres
+	 * @param sunInWater SunInWater()
+	 */
+	float Caustics(float3 bed, float depth, float footprint, float2 flowVelocity, float slopeScale, float shoreScale, float levelMetres, float3 sunInWater)
+	{
+		const float3 sun = SunAbove();
+		const ShoreWaves::Body body = ShoreWaves::MakeBody(PhysicalWater::Shore);
+		// Where the light reaching the bed crossed the surface
+		const float2 entry = bed.xy + FrameBuffer::CameraPosAdjust.xy + sunInWater.xy * (depth / sunInWater.z);
+		const float width = max(footprint, depth * kCausticSmoothing);
+		const float2 slope = CausticSlope(entry, width, flowVelocity, slopeScale, shoreScale, levelMetres, body);
+		const float2 slopeX = CausticSlope(entry + float2(width, 0.0), width, flowVelocity, slopeScale, shoreScale, levelMetres, body);
+		const float2 slopeY = CausticSlope(entry + float2(0.0, width), width, flowVelocity, slopeScale, shoreScale, levelMetres, body);
+		const float2 landing = CausticLanding(slope, depth, sun);
+		const float2 alongX = float2(1.0, 0.0) + (CausticLanding(slopeX, depth, sun) - landing) / width;
+		const float2 alongY = float2(0.0, 1.0) + (CausticLanding(slopeY, depth, sun) - landing) / width;
+		return 1.0 / max(abs(alongX.x * alongY.y - alongX.y * alongY.x), kMinCausticSpread);
 	}
 }
 #endif
@@ -711,6 +1074,12 @@ PS_OUTPUT main(PS_INPUT input)
 
 	const float3 reflection = GetWaterSpecularColor(input, normal, viewDirection, distanceBlendFactor, skylightingSpecular, roughness * WaterSurface::kCubemapLodPerRoughness);
 	WaterSurface::Column body = WaterSurface::GetColumn(input, normal, viewDirection, column, sceneDepth, refractionsDepthFactor);
+	const float3 sunInWater = WaterSurface::SunInWater();
+#		if !defined(UNDERWATER) && !defined(LOD)
+	// The bed under this pixel, and the width the pixel covers there
+	const float3 bedPosition = positionWS + body.refractedDirection * body.pathLength;
+	const float bedFootprint = max(length(ddx(bedPosition.xy)), length(ddy(bedPosition.xy)));
+#		endif
 
 	float3 lightSpecular = 0.0;
 	float3 interiorLightIrradiance = 0.0;
@@ -766,6 +1135,8 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 transmittance;
 	float3 waterColor;
 	float3 crestColor;
+	float3 viewExtinction;  // extinction along the view in the water, per game unit
+	float3 bedCoherence;    // share of the sunlight on the bed that crossed the water unscattered
 	[branch] if (presetOptics)
 	{
 		// Light reaching the scene fades with its depth below the surface (diffuse attenuation) and the view of it along
@@ -777,6 +1148,10 @@ PS_OUTPUT main(PS_INPUT input)
 		transmittance = Color::LinearToPBRMaterial(transmittance);
 		waterColor = Color::LinearToPBRMaterial(PhysicalWater::OpticsDeepAlbedo.xyz);
 		crestColor = Color::LinearToPBRMaterial(exp(-PhysicalWater::OpticsDiffuse.xyz * WaterSurface::kCrestPath)) * Color::BRDFScale;
+		viewExtinction = (PhysicalWater::OpticsBeam.xyz + PhysicalWater::OpticsDiffuse.xyz * max(-body.refractedDirection.z, 0.0)) / PhysicalWater::kUnitsPerMetre;
+		// Light scattered on its way down still reaches the bed, as the diffuse attenuation counts it, but evenly: only
+		// the light that crossed unscattered, which the beam attenuation counts, keeps the pattern the waves gave it
+		bedCoherence = exp(-max(PhysicalWater::OpticsBeam.xyz / -sunInWater.z - PhysicalWater::OpticsDiffuse.xyz, 0.0) * (body.verticalDepth / PhysicalWater::kUnitsPerMetre));
 	}
 	else
 	{
@@ -790,6 +1165,8 @@ PS_OUTPUT main(PS_INPUT input)
 		transmittance = body.hasScene ? exp(-extinction * body.pathLength) : 0.0;
 		waterColor = lerp(shallowColor, deepColor, 1.0 - exp(-extinctionScale * body.pathLength));
 		crestColor = shallowColor;
+		viewExtinction = extinction;
+		bedCoherence = exp(-extinction * (body.verticalDepth / -sunInWater.z));
 	}
 #		if defined(PARTICLE_SIM)
 	waterColor = ApplyBloodDye(waterColor, positionWS.xy + FrameBuffer::CameraPosAdjust.xy);
@@ -798,6 +1175,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 columnRadiance = waterColor;
 	float3 foamRadiance = WaterSurface::kFoamAlbedo * interiorWaterIrradiance;
+	float3 bedLight = 1.0;  // the bed's light relative to the light the game lit it with
 	[branch] if (SharedData::InInterior)
 	{
 		columnRadiance *= interiorWaterIrradiance;
@@ -805,14 +1183,39 @@ PS_OUTPUT main(PS_INPUT input)
 	else
 	{
 		const float3 ambientLight = ColorManagement::SceneColor::ScaleByLinear(ShadowSampling::GetAmbientLighting(positionWS), skylightingDiffuse);
+		// The sunlight entering the water: the sun on a level surface less what the surface reflects
+		const float sunCosine = saturate(SunDir.z);
+		const float sunReflected = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - sunCosine, 5.0);
+		const float3 sunLight = ShadowSampling::GetDirectionalLighting() * (sunCosine * (1.0 - sunReflected) * Color::BRDFScale);
+
+		// Shadow on the sunlight the water along the view scatters: along the whole view with Light Shafts, else over
+		// its first couple of metres
+		float3 columnShadow = dirShadow;
+#		if !defined(UNDERWATER) && !defined(LOD)
+		[branch] if (PhysicalWater::LightFlags & PhysicalWater::kLightShafts)
+		{
+			const float noise = Random::InterleavedGradientNoise(input.HPosition.xy, SharedData::FrameCount);
+			columnShadow = WaterSurface::ColumnSunVisibility(positionWS, body.refractedDirection, viewExtinction, body.hasScene ? body.pathLength : WaterSurface::kOpaquePath, noise, sunInWater);
+		}
+
+		// The bed's sunlight as the waves focus it, in the share of the bed's light the sun gives
+		[branch] if ((PhysicalWater::LightFlags & PhysicalWater::kLightCaustics) && PhysicalWater::Active && body.hasScene && WaterHasSceneDepth() && !WaterSurface::HasFlag(Permutation::WaterFlags::Interior))
+		{
+			const float bedDepth = max(body.verticalDepth, 0.0);
+			const float waveAmplitude = SharedData::waterCustomizationSettings.WaveAmplitude;
+			const float shoreScale = WaterSurface::HasFlag(Permutation::WaterFlags::Flowmap) ? 0.0 : waveAmplitude;
+			const float levelMetres = (WaterSurface::RestPosition(input).z + FrameBuffer::CameraPosAdjust.z) / PhysicalWater::kUnitsPerMetre;
+			const float caustics = WaterSurface::Caustics(bedPosition, bedDepth, bedFootprint, surface.flow, normalsDepthFactor * waveAmplitude, shoreScale, levelMetres, sunInWater);
+			const float bedSun = Color::RGBToLuminance(sunLight) * WaterSurface::SunVisibility(bedPosition, bedDepth, sunInWater);
+			const float sunShare = bedSun / max(bedSun + Color::RGBToLuminance(WaterSurface::kSkyTransmission * ambientLight), 1e-6);
+			bedLight = 1.0 + (sunShare * (caustics - 1.0)) * bedCoherence;
+		}
+#		endif
+
 		[branch] if (presetOptics)
 		{
-			// The daylight entering the water: the sun on a level surface less what the surface reflects, shadowed inside
-			// the water, and the sky's light less its average reflection
-			const float sunCosine = saturate(SunDir.z);
-			const float sunReflected = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - sunCosine, 5.0);
-			const float3 sunIrradiance = ShadowSampling::GetDirectionalLighting() * (sunCosine * (1.0 - sunReflected) * dirShadow * Color::BRDFScale);
-			columnRadiance = waterColor * (sunIrradiance + WaterSurface::kSkyTransmission * ambientLight);
+			// The daylight in the water: the sun's, shadowed, and the sky's less its average reflection
+			columnRadiance = waterColor * (sunLight * columnShadow + WaterSurface::kSkyTransmission * ambientLight);
 		}
 		else
 		{
@@ -820,17 +1223,28 @@ PS_OUTPUT main(PS_INPUT input)
 			float3 dirColor;
 			float3 ambientColor;
 			ShadowSampling::ExtractLighting(columnRadiance, positionWS, dirColor, ambientColor);
-			columnRadiance = dirColor * dirShadow + ColorManagement::SceneColor::ScaleByLinear(ambientColor, skylightingDiffuse);
+			columnRadiance = dirColor * columnShadow + ColorManagement::SceneColor::ScaleByLinear(ambientColor, skylightingDiffuse);
 		}
 		foamRadiance = WaterSurface::kFoamAlbedo * (ShadowSampling::GetDirectionalLighting() * (saturate(dot(normal, SunDir.xyz)) * surfaceShadow * Color::BRDFScale) + ambientLight);
 	}
+	body.scene *= bedLight;
 
 #		if defined(UNDERWATER)
-	// Seen from below: the world above through Snell's window, and outside it the water reflecting itself
-	const float3 internalReflection = lerp(presetOptics ? columnRadiance : shallowColor * interiorWaterIrradiance, reflection + lightSpecular, 0.5);
+	// Seen from below: the world above through Snell's window, and outside it the water below, which total internal
+	// reflection mirrors whole. The water between the camera and the surface dims both toward the water's own colour,
+	// unless Water Effects' underwater look absorbs along the whole view.
+	const float3 waterBelow = presetOptics ? columnRadiance : shallowColor * interiorWaterIrradiance;
 	const float3 above = body.hasScene ? body.scene : columnRadiance;
 	const float toAir = GetWaterTransmissionToAir(normal, viewDirection, WATER_F0);
-	float3 finalColor = saturate(1 - length(positionWS) * 0.002) * (toAir * (above - internalReflection)) + internalReflection;
+	float3 viewTransmittance = 1.0;
+	[branch] if (!SharedData::waterEffectsSettings.Underwater)
+	{
+		viewTransmittance = exp(-viewExtinction * length(positionWS));
+		// Without Linear Lighting the preset's colours are gamma encoded
+		if (presetOptics)
+			viewTransmittance = Color::LinearToPBRMaterial(viewTransmittance);
+	}
+	float3 finalColor = waterBelow + viewTransmittance * (toAir * (above - waterBelow));
 #			if defined(SNOW_COVER)
 	if (iceSurface)
 		finalColor = IceCover::ApplyUnderwater(ice, finalColor);
@@ -838,7 +1252,8 @@ PS_OUTPUT main(PS_INPUT input)
 #		else
 	const float NdotV = saturate(dot(normal, V));
 	const float2 environmentBRDF = BRDF::EnvBRDF(roughness, NdotV);
-	const float fresnel = lerp(SharedData::waterCustomizationSettings.FresnelMin, SharedData::waterCustomizationSettings.FresnelMax, WATER_F0 * environmentBRDF.x + environmentBRDF.y);
+	// Water's reflectance from its refractive index (Schlick), averaged over the roughness lobe (Karis's split sum)
+	const float fresnel = WATER_F0 * environmentBRDF.x + environmentBRDF.y;
 
 	float3 sunSpecular = 0.0;
 	float3 crestLight = 0.0;
@@ -865,19 +1280,23 @@ PS_OUTPUT main(PS_INPUT input)
 	const float sceneTransmittance = max(transmittance.x, max(transmittance.y, transmittance.z));
 	float opacity = 1.0 - transmission * sceneTransmittance;
 
-	// The simulation's foam, broken into lace, and the surf of waves breaking on the shore in a churning lace of its own
+	// The simulation's foam, broken into lace; the surf of waves breaking on the shore in a churning lace of its own; and
+	// on rivers, the foam the current carries along the banks
 	const bool bottomKnown = body.hasScene && WaterHasSceneDepth();
 	const float2 restPosition = WaterSurface::RestPosition(input).xy + FrameBuffer::CameraPosAdjust.xy;
 	const float2 restMetres = restPosition / PhysicalWater::kUnitsPerMetre;
 	const float footprint = max(length(ddx(restMetres)), length(ddy(restMetres)));
 	const float depthMetres = clamp(body.verticalDepth / PhysicalWater::kUnitsPerMetre, 0.0, 1e3);
 	const float depthWidth = fwidth(depthMetres);
+	const float shorePhaseWidth = fwidth(surface.shore.phase);
 	float foam = WaterSurface::FoamLace(restPosition, footprint, surface.foam, WaterSurface::kLaceSeed, 0.0);
-	[branch] if (bottomKnown)
+	[branch] if (bottomKnown || surface.shore.weight > 0.0)
 	{
-		const float surf = WaterSurface::ShoreFoam(surface, depthMetres, depthWidth, restPosition);
+		const float surf = WaterSurface::ShoreFoam(surface, depthMetres, depthWidth, bottomKnown, shorePhaseWidth, restPosition);
 		foam = 1.0 - (1.0 - foam) * (1.0 - WaterSurface::FoamLace(restPosition, footprint, surf, WaterSurface::kSurfLaceSeed, WaterSurface::kSurfLaceChurn));
 	}
+	[branch] if (bottomKnown)
+		foam = 1.0 - (1.0 - foam) * (1.0 - WaterSurface::BankFoam(surface, depthMetres, footprint, restPosition));
 	surfaceRadiance = lerp(surfaceRadiance, foamRadiance, foam);
 	opacity = lerp(opacity, 1.0, foam);
 

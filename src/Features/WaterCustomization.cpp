@@ -1,5 +1,6 @@
 #include "WaterCustomization.h"
 
+#include "Features/PhysicalWater.h"
 #include "Features/RadianceCascades.h"
 #include "I18n/I18n.h"
 #include "Utils/DebugSection.h"
@@ -24,6 +25,16 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ParallaxQuality,
 	TracedReflections,
 	ProbeLitFallback)
+
+namespace
+{
+	/** Whether Physical Water draws the caustics, in place of Water Effects' texture. */
+	bool PhysicalCaustics()
+	{
+		const auto& physicalWater = globals::features::physicalWater;
+		return physicalWater.loaded && physicalWater.settings.Caustics;
+	}
+}
 
 void WaterCustomization::Sanitize(Settings& a_settings)
 {
@@ -62,46 +73,90 @@ void WaterCustomization::DrawSettings()
 	ImGui::Checkbox(T(TKEY("probe_lit_fallback"), "Probe-Lit Cubemap Fallback"), &settings.ProbeLitFallback);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("probe_lit_fallback_tooltip"), "Where screen-space reflections run out (screen edges, behind objects in the water), corrects the cubemap's brightness and tint with Radiance Cascades' world probes. Needs Radiance Cascades and Dynamic Cubemaps."));
-	ImGui::SliderFloat(T(TKEY("refraction_amount"), "Refraction Amount"), &settings.RefractionAmount, 0.0f, kAmountMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("refraction_amount_tooltip"), "Scales the distortion applied to the scene viewed through water."));
+	{
+		// Physical Water bends the view by Snell's law
+		const bool physicalRefraction = globals::features::physicalWater.loaded;
+		Util::DisableGuard disable(physicalRefraction);
+		ImGui::SliderFloat(T(TKEY("refraction_amount"), "Refraction Amount"), &settings.RefractionAmount, 0.0f, kAmountMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("refraction_amount_tooltip"), "Scales the distortion applied to the scene viewed through water."));
+			if (physicalRefraction)
+				ImGui::Text("%s", T(TKEY("refraction_physical_water_tooltip"), "Physical Water bends the view as real water does, so it ignores this."));
+		}
+	}
 	ImGui::SliderFloat(T(TKEY("sun_specular_multiplier"), "Sun Specular Multiplier"), &settings.SunSpecularMultiplier, 0.0f, kSunSpecularMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("sun_specular_multiplier_tooltip"), "Scales the direct sun highlight reflected by the water surface."));
 	ImGui::SliderFloat(T(TKEY("wave_amplitude"), "Wave Amplitude"), &settings.WaveAmplitude, 0.0f, kAmountMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("wave_amplitude_tooltip"), "Scales water surface normals, including flowmap and rain ripple detail."));
-	ImGui::SliderFloat(T(TKEY("fresnel_min"), "Fresnel Min"), &settings.FresnelMin, 0.0f, settings.FresnelMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("fresnel_min_tooltip"), "Minimum reflection response when viewing the water surface head-on."));
-	ImGui::SliderFloat(T(TKEY("fresnel_max"), "Fresnel Max"), &settings.FresnelMax, settings.FresnelMin, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("fresnel_max_tooltip"), "Maximum reflection response at grazing view angles."));
+	{
+		// Physical Water reflects as water does, from its refractive index
+		const bool physicalFresnel = globals::features::physicalWater.loaded;
+		Util::DisableGuard disable(physicalFresnel);
+		ImGui::SliderFloat(T(TKEY("fresnel_min"), "Fresnel Min"), &settings.FresnelMin, 0.0f, settings.FresnelMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("fresnel_min_tooltip"), "Minimum reflection response when viewing the water surface head-on."));
+			if (physicalFresnel)
+				ImGui::Text("%s", T(TKEY("fresnel_physical_water_tooltip"), "Physical Water reflects as real water does, so it ignores this."));
+		}
+		ImGui::SliderFloat(T(TKEY("fresnel_max"), "Fresnel Max"), &settings.FresnelMax, settings.FresnelMin, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("fresnel_max_tooltip"), "Maximum reflection response at grazing view angles."));
+			if (physicalFresnel)
+				ImGui::Text("%s", T(TKEY("fresnel_physical_water_tooltip"), "Physical Water reflects as real water does, so it ignores this."));
+		}
+	}
 	ImGui::SliderFloat(T(TKEY("muddiness"), "Muddiness"), &settings.Muddiness, 0.0f, kAmountMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("muddiness_tooltip"), "Scales the water tint mixed over the refracted scene. Lower values make water clearer."));
 
 	ImGui::SeparatorText(T(TKEY("caustics"), "Caustics"));
-	ImGui::SliderFloat(T(TKEY("caustics_strength"), "Caustics Strength"), &settings.CausticsStrength, 0.0f, kAmountMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("caustics_strength_tooltip"), "Scales the underwater light pattern contrast. Zero disables caustics."));
-	ImGui::SliderFloat(T(TKEY("caustics_tiling"), "Caustics Tiling"), &settings.CausticsTiling, kCausticsTilingMin, kCausticsTilingMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("caustics_tiling_tooltip"), "Scales how often the caustics pattern repeats. Higher values create smaller patterns."));
-	ImGui::SliderFloat(T(TKEY("caustics_speed"), "Caustics Speed"), &settings.CausticsSpeed, 0.0f, kCausticsSpeedMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("caustics_speed_tooltip"), "Scales caustics animation speed. Zero freezes the pattern."));
-	ImGui::SliderFloat(T(TKEY("caustics_dispersion"), "Caustics Color Dispersion"), &settings.CausticsDispersion, 0.0f, kAmountMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("caustics_dispersion_tooltip"), "Scales the separation of colors in caustics. Zero removes color separation."));
+	{
+		// Physical Water's caustics replace the texture's; the tiling and speed also pace Water Effects' underwater shafts
+		const bool physicalCaustics = PhysicalCaustics();
+		{
+			Util::DisableGuard disable(physicalCaustics);
+			ImGui::SliderFloat(T(TKEY("caustics_strength"), "Caustics Strength"), &settings.CausticsStrength, 0.0f, kAmountMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("caustics_strength_tooltip"), "Scales the underwater light pattern contrast. Zero disables caustics."));
+				if (physicalCaustics)
+					ImGui::Text("%s", T(TKEY("caustics_physical_water_tooltip"), "Physical Water draws caustics from its own waves, so this pattern is off while its Caustics are on."));
+			}
+		}
+		ImGui::SliderFloat(T(TKEY("caustics_tiling"), "Caustics Tiling"), &settings.CausticsTiling, kCausticsTilingMin, kCausticsTilingMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", T(TKEY("caustics_tiling_tooltip"), "Scales how often the caustics pattern repeats. Higher values create smaller patterns."));
+		ImGui::SliderFloat(T(TKEY("caustics_speed"), "Caustics Speed"), &settings.CausticsSpeed, 0.0f, kCausticsSpeedMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", T(TKEY("caustics_speed_tooltip"), "Scales caustics animation speed. Zero freezes the pattern."));
+		Util::DisableGuard disable(physicalCaustics);
+		ImGui::SliderFloat(T(TKEY("caustics_dispersion"), "Caustics Color Dispersion"), &settings.CausticsDispersion, 0.0f, kAmountMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("caustics_dispersion_tooltip"), "Scales the separation of colors in caustics. Zero removes color separation."));
+			if (physicalCaustics)
+				ImGui::Text("%s", T(TKEY("caustics_physical_water_tooltip"), "Physical Water draws caustics from its own waves, so this pattern is off while its Caustics are on."));
+		}
+	}
 
 	ImGui::SeparatorText(T(TKEY("parallax"), "Parallax"));
-	ImGui::SliderFloat(T(TKEY("parallax_strength"), "Parallax Strength"), &settings.ParallaxStrength, 0.0f, kAmountMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("parallax_strength_tooltip"), "Scales the apparent depth of water waves, including flowmaps. Zero disables water parallax."));
-	ImGui::SliderInt(T(TKEY("parallax_quality"), "Parallax Quality"), &settings.ParallaxQuality, kParallaxQualityMin, kParallaxQualityMax, "%d", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("parallax_quality_tooltip"), "Water parallax sampling quality, including flowmaps. 16 matches the default. Higher values reduce stepping and cost more GPU time."));
+	{
+		// Water.hlsl leaves the noise parallax out of every water shader Physical Water draws
+		const bool physicalParallax = globals::features::physicalWater.loaded;
+		Util::DisableGuard disable(physicalParallax);
+		ImGui::SliderFloat(T(TKEY("parallax_strength"), "Parallax Strength"), &settings.ParallaxStrength, 0.0f, kAmountMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("parallax_strength_tooltip"), "Scales the apparent depth of water waves, including flowmaps. Zero disables water parallax."));
+			if (physicalParallax)
+				ImGui::Text("%s", T(TKEY("parallax_physical_water_tooltip"), "Physical Water raises its waves by displacement instead of parallax, so it ignores this."));
+		}
+		ImGui::SliderInt(T(TKEY("parallax_quality"), "Parallax Quality"), &settings.ParallaxQuality, kParallaxQualityMin, kParallaxQualityMax, "%d", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("parallax_quality_tooltip"), "Water parallax sampling quality, including flowmaps. 16 matches the default. Higher values reduce stepping and cost more GPU time."));
+			if (physicalParallax)
+				ImGui::Text("%s", T(TKEY("parallax_physical_water_tooltip"), "Physical Water raises its waves by displacement instead of parallax, so it ignores this."));
+		}
+	}
 
 	Sanitize(settings);
 }
@@ -136,7 +191,7 @@ WaterCustomization::PerFrame WaterCustomization::GetCommonBufferData() const
 		.FresnelMin = s.FresnelMin,
 		.FresnelMax = s.FresnelMax,
 		.Muddiness = s.Muddiness,
-		.CausticsStrength = s.CausticsStrength,
+		.CausticsStrength = PhysicalCaustics() ? 0.0f : s.CausticsStrength,
 		.CausticsTiling = s.CausticsTiling,
 		.CausticsSpeed = s.CausticsSpeed,
 		.CausticsDispersion = s.CausticsDispersion,
