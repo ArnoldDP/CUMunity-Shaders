@@ -73,7 +73,7 @@ std::vector<Feature::SettingSearchEntry> DeveloperTools::GetSettingsSearchEntrie
 	if (renderDoc.enableRenderDocCapture && renderDoc.IsAvailable())
 		entries.push_back({ "capture_frames", T("feature.renderdoc.capture_frames", "Capture Frames"), "RenderDoc Capture Frames", select(Tool::RenderDoc) });
 	entries.push_back({ "nsight", T(TKEY("nsight"), "Nsight Perf"), "NvPerf GPU counters", select(Tool::NsightPerf) });
-	entries.push_back({ "devbench", T(TKEY("devbench"), "devbench"), T(TKEY("devbench_blurb"), "Drive Community Shaders from AI assistants over MCP and REST."), select(Tool::DevBench) });
+	entries.push_back({ "devbench", T(TKEY("devbench"), "devbench"), T(TKEY("devbench_blurb"), "Drive Bottled Shaders from AI assistants over MCP and REST."), select(Tool::DevBench) });
 	return entries;
 }
 
