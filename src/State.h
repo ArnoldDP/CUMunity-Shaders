@@ -474,6 +474,7 @@ public:
 	};
 
 	bool inWorld = false;
+	bool worldRenderedThisFrame = false;
 	bool activeReflections = false;
 
 	// Cached menu open states, updated once per frame in Reset().
