@@ -1664,7 +1664,7 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		ID3D11UnorderedAccessView* nullUavs[3] = {};
 		ID3D11ShaderResourceView* nullTemporalSrvs[6] = {};
 		ID3D11ShaderResourceView* nullOutputs[2] = {};
-		context->PSSetShaderResources(32, 2, nullOutputs);
+		context->PSSetShaderResources(100, 2, nullOutputs);
 		context->PSSetShaderResources(27, 2, nullOutputs);
 		context->PSSetShaderResources(56, 1, nullOutputs);
 		context->PSSetShaderResources(54, 1, nullOutputs);
@@ -2023,7 +2023,8 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		context->CSSetShader(nullptr, nullptr, 0);
 
 		// Make results available to any later pixel-shader passes that sample PhysicalSky/Common.hlsli.
-		context->PSSetShaderResources(32, (uint)outputSrvs.size(), outputSrvs.data());
+		context->PSSetShaderResources(100, 2, outputSrvs.data());
+		context->PSSetShaderResources(34, 1, &outputSrvs[2]);
 		auto* channels = texLightningChannels->srv.get();
 		auto* reflection = texLightningCubeLum->srv.get();
 		context->PSSetShaderResources(54, 1, &channels);

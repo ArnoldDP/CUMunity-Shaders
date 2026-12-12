@@ -2461,8 +2461,10 @@ void PhysicalSky::Prepass()
 		// RenderVolumetricClouds already bound the reconstructed/composited result.
 		// Do not replace it with the NDF-only trace before the sky is drawn.
 		if (texVolTr && texVolLum && (!renderVolumetricClouds || globals::features::viewAtmosphere.CompositeEnabled())) {
-			std::array<ID3D11ShaderResourceView*, 3> volSrvs = { texVolTr->srv.get(), texVolLum->srv.get(), texShadowVolume ? texShadowVolume->srv.get() : nullptr };
-			globals::d3d::context->PSSetShaderResources(32, (uint)volSrvs.size(), volSrvs.data());
+			std::array<ID3D11ShaderResourceView*, 2> volSrvs = { texVolTr->srv.get(), texVolLum->srv.get() };
+			globals::d3d::context->PSSetShaderResources(100, (uint)volSrvs.size(), volSrvs.data());
+			ID3D11ShaderResourceView* shadowVolumeSrv = texShadowVolume ? texShadowVolume->srv.get() : nullptr;
+			globals::d3d::context->PSSetShaderResources(34, 1, &shadowVolumeSrv);
 		}
 		if (texVolCubeTr && texVolCubeLum) {
 			std::array<ID3D11ShaderResourceView*, 2> volCubeSrvs = { texVolCubeTr->srv.get(), texVolCubeLum->srv.get() };

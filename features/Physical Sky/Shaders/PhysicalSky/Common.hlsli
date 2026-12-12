@@ -601,8 +601,9 @@ Texture2D<float4> TexSkyTail : register(t66);
 	Texture3D<float> TexShadowVolume : register(t24);
 #		else
 #			if defined(PSHADER)
-	Texture2D<float> TexVolTr : register(t32);
-	Texture2D<float4> TexVolLum : register(t33);
+	// t32 and t33 are bound by LightBleedFix.dll.
+	Texture2D<float> TexVolTr : register(t100);
+	Texture2D<float4> TexVolLum : register(t101);
 	Texture3D<float> TexShadowVolume : register(t34);
 	TextureCube<float> TexVolCubeTr : register(t27);
 	TextureCube<float4> TexVolCubeLum : register(t28);
