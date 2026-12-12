@@ -706,9 +706,13 @@ void Deferred::CaptureDirectionalShadowMap()
 ID3D11ShaderResourceView* Deferred::GetDirectionalShadowMap() const
 {
 	const auto frame = globals::state->frameCount;
-	return globals::state->HasDirectionalShadows() && directionalShadowMapFrame == frame && directionalShadowDataFrame == frame ?
-	           directionalShadowMap.get() :
-	           nullptr;
+	if (directionalShadowDataFrame != frame || !globals::state->HasDirectionalShadows())
+		return nullptr;
+	if (directionalShadowMapFrame == frame)
+		return directionalShadowMap.get();
+	if (!Util::IsInterior())
+		return nullptr;
+	return REX::W32::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM].depthSRV);
 }
 
 void Deferred::ClearShaderCache()

@@ -1020,6 +1020,7 @@ bool UseSkylightingShadowVisibility()
 #	define LinearSampler SampColorSampler
 
 #	include "Common/ShadowSampling.hlsli"
+#	include "Common/WindowShadow.hlsli"
 
 #	if defined(IBL)
 #		include "IBL/IBL.hlsli"
@@ -2908,11 +2909,47 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+	float windowVisibility = 1.0;
+	if (SharedData::InInterior && SharedData::HasDirectionalShadows) {
+		uint width, height;
+		WindowShadow::NearEntry.GetDimensions(width, height);
+		if (width != 0) {
+#	if defined(LIGHT_LIMIT_FIX)
+			float3 worldPositionWS = input.WorldPosition.xyz + (LightLimitFix::FirstPerson ? LightLimitFix::WorldEyePosition.xyz : FrameBuffer::CameraPosAdjust.xyz);
+#	else
+			float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
+#	endif
+			DirectionalShadowLightData sun = DirectionalShadowLights[0];
+			float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(input.WorldPosition.xyz));
+			windowVisibility = 0.0;
+			[branch] if (depth < sun.EndSplitDistances.y)
+			{
+				uint cascade = uint(depth >= sun.EndSplitDistances.x);
+				windowVisibility = WindowShadow::Visibility(cascade, mul(sun.ShadowProj[cascade], float4(worldPositionWS, 1)).xyz);
+				[branch] if (cascade == 0 && depth > sun.StartSplitDistances.y)
+				{
+					float farVisibility = WindowShadow::Visibility(1, mul(sun.ShadowProj[1], float4(worldPositionWS, 1)).xyz);
+					float blend = smoothstep(sun.StartSplitDistances.y, sun.EndSplitDistances.x, depth);
+					windowVisibility = lerp(windowVisibility, farVisibility, blend);
+				}
+			}
+			else if (depth <= sun.DistantEndSplit)
+			{
+				WindowShadow::DistantEntry.GetDimensions(width, height);
+				if (width != 0)
+					windowVisibility = WindowShadow::Visibility(2, mul(sun.DistantShadowProj, float4(worldPositionWS, 1)).xyz);
+			}
+		}
+	}
+
+	float detailedWindowWeight = windowVisibility;
+	float softWindowWeight = windowVisibility;
+
 	float dirSoftShadow = 1.0;
 	float dirVSMDetailedShadow = 1.0;
 
 #	if defined(VOLUMETRIC_SHADOWS)
-	if (inWorld && !inReflection && ShadowSampling::HasDirectionalShadows())
+	if (inWorld && !inReflection && ShadowSampling::HasDirectionalShadows() && windowVisibility > 0)
 		dirSoftShadow = ShadowSampling::GetLightingShadow(input.WorldPosition.xyz, dirVSMDetailedShadow);
 #	endif
 
@@ -2921,9 +2958,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir)) {
 		dirDetailedShadow *= shadowColor.x;
+		detailedWindowWeight = 1.0;
 
 #	if !defined(VOLUMETRIC_SHADOWS)
 		dirSoftShadow = dirDetailedShadow;
+		softWindowWeight = 1.0;
 #	endif
 	}
 #	if !defined(DEFERRED)
@@ -2976,7 +3015,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
-	[branch] if (inWorld && parallaxShadowsEnabled)
+	[branch] if (inWorld && parallaxShadowsEnabled && windowVisibility > 0)
 	{
 		float3 dirLightDirectionTS = mul(refractedDirLightDirection, tbn).xyz;
 #		if defined(LANDSCAPE)
@@ -3040,8 +3079,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(SKYLIGHTING_SHADOW_VIS)
 	// Probes are coarse and lagged, so the soft shadow caps them to keep shaded foliage from reading as lit.
 	// Volumetric Shadows gives a stable cap; the shadow mask, which flickers on soft-lit surfaces, is only the fallback.
-	if (UseSkylightingShadowVisibility())
-		dirSoftShadow = min(skylightingShadowVisibility, dirSoftShadow);
+	if (UseSkylightingShadowVisibility()) {
+		dirSoftShadow = min(skylightingShadowVisibility * windowVisibility, dirSoftShadow * softWindowWeight);
+		softWindowWeight = 1.0;
+	}
 #	endif
 
 #	if defined(TRUE_PBR)
@@ -3055,6 +3096,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		dirSoftShadow = min(PBR::GetFoliageShadowVisibility(dirSoftShadow, material.Thickness), max(dirSoftShadow, foliageLeakCap));
 	}
 #	endif
+
+	dirDetailedShadow = min(dirDetailedShadow * detailedWindowWeight, windowVisibility);
+	dirSoftShadow = min(dirSoftShadow * softWindowWeight, windowVisibility);
 
 	float3 diffuseColor = 0.0.xxx;
 	float3 specularColor = 0.0.xxx;
@@ -3368,7 +3412,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif  // EYE
 
 	// sRGB by default, linear if LL on
-	float3 emitColor = EmitColor;
+	float3 emitColor = EmitColor * Permutation::MaterialEmissiveMultiplier;
 #	if !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 	bool hasEmissive = (0x3F & (Permutation::PixelShaderDescriptor >> 24)) == Permutation::LightingTechnique::Glowmap;
 #		if defined(TRUE_PBR)

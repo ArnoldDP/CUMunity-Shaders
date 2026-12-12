@@ -399,6 +399,7 @@ void VolumetricLighting::ApplyGodRaySettings()
 		if (uniformStrength > 1e-4f)
 			godRayBufferData.GodRayGain = strength / uniformStrength - 1.0f;
 	}
+	renderData.intensity *= globals::features::interiorSun.GetVolumetricIntensity();
 
 	if (shaftDefinition != 0.0f) {
 		const float target = shaftDefinition > 0.0f ? MaxForwardScattering : 0.0f;
