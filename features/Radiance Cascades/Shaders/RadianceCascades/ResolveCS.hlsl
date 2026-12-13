@@ -33,6 +33,9 @@ static const float kCosineNormalisation = 2.0;
 static const float kClampSigma = 2.0;
 static const float kHistorySearch = 2.0;   // work pixels around the reprojected position searched for an uncovered pixel's history
 static const float kWideConfidence = 0.5;  // trust in history found that way; also the bilinear confidence below which it is searched
+static const float kFullTrust = 0.6;
+static const float kProbeRingThreshold = 0.25;
+static const float kProbeRingWeight = 0.5;
 
 // How well last frame's work pixel tap matches this pixel: inside the grid, at its depth (or where
 // its world position was last frame) and facing the same way. 0..1. The tolerance includes the depth
@@ -53,6 +56,15 @@ float HistoryMatch(int2 tap, float viewZ, float stillZ, float3 N, float toleranc
 float Luminance(float3 colour)
 {
 	return dot(colour, float3(0.2126, 0.7152, 0.0722));
+}
+
+float ProbeAffinity(int2 p, float3 P, float3 N, float viewZ)
+{
+	const uint2 probePixel = (uint2)clamp(ProbeCentre((uint2)p, ProbeSpacing), 0.5, (float2)WorkSize - 0.5);
+	const float4 probeDN = DepthNormal[probePixel];
+	const float3 probeP = WorkToViewPosition(probePixel + 0.5, probeDN.x);
+	const float facing = saturate(dot(probeDN.yzw, N));
+	return exp(-abs(dot(probeP - P, N)) / max(viewZ * 0.05, 1.0)) * (facing * facing + 0.02);
 }
 
 [numthreads(8, 8, 1)] void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {
@@ -100,15 +112,32 @@ float Luminance(float3 colour)
 			plainMoment += w * sumMoment;
 			plainEnv += w * sumEnv;
 
-			const uint2 probePixel = (uint2)clamp(ProbeCentre((uint2)p, ProbeSpacing), 0.5, (float2)WorkSize - 0.5);
-			const float4 probeDN = DepthNormal[probePixel];
-			const float3 probeP = WorkToViewPosition(probePixel + 0.5, probeDN.x);
-			const float facing = saturate(dot(probeDN.yzw, N));
-			w *= exp(-abs(dot(probeP - P, N)) / max(viewZ * 0.05, 1.0)) * (facing * facing + 0.02);
+			w *= ProbeAffinity(p, P, N, viewZ);
 			acc += w * sum;
 			accMoment += w * sumMoment;
 			accEnv += w * sumEnv;
 			wsum += w;
+		}
+		[branch] if (wsum < kProbeRingThreshold)
+		{
+			[loop] for (uint k = 0; k < 16; ++k)
+			{
+				const int2 offset = (int2)uint2(k & 3u, k >> 2) - 1;
+				const int2 p = base + offset;
+				if (all(offset >= 0 && offset <= 1) || any(p < 0) || any(p >= probes))
+					continue;
+				const float2 d = (float2)p - grid;
+				const float w = kProbeRingWeight * rcp(1.0 + dot(d, d)) * ProbeAffinity(p, P, N, viewZ);
+				[branch] if (w > 1e-4)
+				{
+					const float2 probeUV = ((uint2)p * kTile0 + 1) / cascadeSize;
+					acc += w * Cascade0.SampleLevel(samplerLinearClamp, probeUV, 0);
+					accMoment += w * Cascade0Moment.SampleLevel(samplerLinearClamp, probeUV, 0);
+					[branch] if (traceAmbient)
+						accEnv += w * Cascade0Env.SampleLevel(samplerLinearClamp, probeUV, 0);
+					wsum += w;
+				}
+			}
 		}
 		accMoment = wsum > 1e-3 ? accMoment / wsum : plainMoment;
 		accEnv = wsum > 1e-3 ? accEnv / wsum : plainEnv;
@@ -143,30 +172,27 @@ float Luminance(float3 colour)
 	float3 ambientSum = 0;
 	float3 ambientSumSq = 0;
 	float count = 0;
-	float3 filtered = 0;
-	float filteredWeight = 0;
 	const float planeTolerance = max(viewZ * 0.05, 1.0);
 	[unroll] for (int dy = -1; dy <= 1; ++dy)
 		[unroll] for (int dx = -1; dx <= 1; ++dx)
 	{
 		int2 g = (int2)gtid.xy + int2(dx, dy);
 		if (gValid[g.y][g.x] != 0u) {
-			float4 n = gCurrent[g.y][g.x];
-			sum += n;
-			sumSq += n * n;
-			const float3 a = gAmbient[g.y][g.x];
-			ambientSum += a;
-			ambientSumSq += a * a;
-			count += 1.0;
 			const float4 plane = gPlane[g.y][g.x];
 			const float w = exp(-abs(plane.w - dot(plane.xyz, P)) / planeTolerance) * saturate(dot(plane.xyz, N));
-			filtered += w * n.rgb;
-			filteredWeight += w;
+			float4 n = gCurrent[g.y][g.x];
+			sum += w * n;
+			sumSq += w * n * n;
+			const float3 a = gAmbient[g.y][g.x];
+			ambientSum += w * a;
+			ambientSumSq += w * a * a;
+			count += w;
 		}
 	}
+	count = max(count, 1e-6);
 	const float4 mean = sum / count;
 	const float4 spatialVariance = max(sumSq / count - mean * mean, 0.0);
-	current.rgb = filtered / max(filteredWeight, 1e-6);
+	current.rgb = mean.rgb;
 
 	// Reproject with the engine's motion vectors; each bilinear tap must match in depth and normal.
 	float2 uv = (pixel + 0.5) * RcpWorkSize;
@@ -177,6 +203,7 @@ float Luminance(float3 colour)
 	float3 historyAmbient = 0;
 	float3 stats = 0;
 	float confidence = 0;
+	float trust = 0;
 	[branch] if (HistoryWeight > 0 && all(prevPos > -kHistorySearch) && all(prevPos < WorkSize + kHistorySearch - 1.0))
 	{
 		float3 prevWS = FrameBuffer::ViewToWorld(P) + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
@@ -197,6 +224,7 @@ float Luminance(float3 colour)
 			stats += w * HistoryStats[tap];
 			confidence += w;
 		}
+		trust = saturate(confidence / kFullTrust);
 
 		// Uncovered this frame (it was behind a railing post or a pillar): last frame usually saw the
 		// same surface a pixel or two beside it. Take that history, trusted half as much, rather than
@@ -231,6 +259,7 @@ float Luminance(float3 colour)
 				historyAmbient = wideAmbient * scale;
 				stats = wideStats * scale;
 				confidence = kWideConfidence;
+				trust = kWideConfidence;
 			}
 		}
 	}
@@ -247,7 +276,7 @@ float Luminance(float3 colour)
 		const float4 sigma = sqrt(spatialVariance + float4(temporalSigma * temporalSigma, stats.z * stats.z));
 		history = clamp(history, mean - kClampSigma * sigma, mean + kClampSigma * sigma);
 
-		const float frames = min(stats.x * confidence + 1.0, 1.0 / (1.0 - HistoryWeight));
+		const float frames = min(stats.x * trust + 1.0, 1.0 / (1.0 - HistoryWeight));
 		const float alpha = 1.0 / frames;
 		const float2 delta = float2(Luminance(current.rgb) - Luminance(history.rgb), current.a - history.a);
 		const float2 variance = (1.0 - alpha) * (stats.yz * stats.yz + alpha * delta * delta);
