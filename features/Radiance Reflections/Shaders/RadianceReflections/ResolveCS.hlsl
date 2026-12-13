@@ -10,7 +10,7 @@ Texture2D<float> Depth : register(t0);
 Texture2D<float4> NormalRough : register(t1);
 Texture2D<float4> Radiance : register(t2);
 Texture2D<float4> Ray : register(t3);
-Texture2D<float2> RayInfo : register(t13);
+Texture2D<float2> RayInfo : register(t6);
 
 RWTexture2D<float4> OutReflection : register(u0);
 RWTexture2D<float> OutHitDist : register(u1);
@@ -138,7 +138,7 @@ float3 RcCascadeGain(uint2 pixel, float3 P, float3 N, float3 R, float lambda, fl
 
 	// Surfaces too rough to trace take the world probes, or RC's resolved GI, and the cubemap what they leave.
 	if (roughness >= RoughnessCutoff) {
-		const float4 probe = ProbeReflection(P, N, probeDir, false);
+		const float4 probe = ProbeReflection(P, N, probeDir);
 		float4 result = float4(probe.rgb, 1 - probe.a);
 		const float rcShare = saturate((roughness - RoughnessCutoff) * 4.0);
 		[branch] if ((ProbeFlags & kProbeRcLight) && rcShare > 0)
@@ -218,7 +218,7 @@ float3 RcCascadeGain(uint2 pixel, float3 P, float3 N, float3 R, float lambda, fl
 	}
 	float4 probe = 0;
 	[branch] if (share > 1e-3)
-		probe = ProbeReflection(P, N, probeDir, true);
+		probe = ProbeReflection(P, N, probeDir);
 	OutReflection[dtid.xy] = float4((traced + probe.rgb * share) * Strength, share * (1 - probe.a));
 	OutHitDist[dtid.xy] = hitWeightSum > 1e-6 ? hitDistSum / hitWeightSum : 0;
 }

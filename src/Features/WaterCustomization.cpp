@@ -214,14 +214,11 @@ void WaterCustomization::BindForwardProbes()
 	if (!loaded || !settings.ProbeLitFallback || !rc.loaded)
 		return;
 	const auto& sources = rc.GetProbeSources();
-	if (!sources.interiorInfo && !sources.farLayer)
+	if (!sources.farLayer)
 		return;
 	auto context = globals::d3d::context;
 	context->PSGetShaderResources(kForwardProbeSlot, kForwardProbeCount, savedProbeSlots);
-	ID3D11ShaderResourceView* views[kForwardProbeCount] = {
-		sources.interiorFaces[0], sources.interiorFaces[1], sources.interiorFaces[2],
-		sources.interiorFaces[3], sources.interiorFaces[4], sources.interiorFaces[5], sources.interiorInfo, sources.farLayer
-	};
+	ID3D11ShaderResourceView* views[kForwardProbeCount] = { sources.farLayer };
 	context->PSSetShaderResources(kForwardProbeSlot, kForwardProbeCount, views);
 	probesBound = true;
 }

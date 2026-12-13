@@ -410,6 +410,11 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 		else
 			finalIrradiance *= capsuleVisibility.x;
 #		endif
+#		if defined(INTERIOR)
+		// Metals have no diffuse albedo, so indoors the gathered light reaches them through their
+		// reflectance, in place of the same share of the ambient.
+		finalIrradiance = max(finalIrradiance, finalIrradiance * SharedData::radianceCascadesSettings.AmbientKept + rc.rgb);
+#		endif
 #	elif defined(CAPSULE_SHADOWS)
 		finalIrradiance *= capsuleVisibility.x;
 #	endif

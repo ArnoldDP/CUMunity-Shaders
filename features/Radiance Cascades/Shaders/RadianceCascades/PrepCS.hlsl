@@ -72,7 +72,7 @@ float BounceMatch(int2 tap, float viewZ, float stillZ, float3 N, float tolerance
 float InverseViewZ(int2 workPixel)
 {
 	const float depth = SrcDepth[WorkToFullPixel((uint2)clamp(workPixel, 0, (int2)WorkSize - 1))];
-	return abs(depth - FrameBuffer::FarPlaneDepth()) > 1e-6 ? 1.0 / SharedData::GetScreenDepth(depth) : 0.0;
+	return abs(depth - 1.0) > 1e-6 ? 1.0 / SharedData::GetScreenDepth(depth) : 0.0;
 }
 
 float RelativeSlope(float centre, float before, float after)
@@ -96,7 +96,7 @@ float RelativeSlope(float centre, float before, float after)
 	float depth = SrcDepth[fullPixel];
 	float3 normal = normalize(GBuffer::DecodeNormal(SrcNormalRoughness[fullPixel].xy));
 
-	if (abs(depth - FrameBuffer::FarPlaneDepth()) <= 1e-6) {
+	if (abs(depth - 1.0) <= 1e-6) {
 		OutDepthNormal[dtid.xy] = float4(kSkyViewZ, normal);
 		OutRadiance[dtid.xy] = 0;
 		OutDepthSlope[dtid.xy] = 0;
@@ -119,7 +119,7 @@ float RelativeSlope(float centre, float before, float after)
 		return;
 	}
 
-	const float4 surface = abs(SrcDepth.GatherRed(samplerPointClamp, fullUV) - FrameBuffer::FarPlaneDepth()) > 1e-6;
+	const float4 surface = abs(SrcDepth.GatherRed(samplerPointClamp, fullUV) - 1.0) > 1e-6;
 	const float4 red = SrcRadiance.GatherRed(samplerPointClamp, fullUV);
 	const float4 green = SrcRadiance.GatherGreen(samplerPointClamp, fullUV);
 	const float4 blue = SrcRadiance.GatherBlue(samplerPointClamp, fullUV);

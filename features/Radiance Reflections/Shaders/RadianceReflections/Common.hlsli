@@ -32,13 +32,12 @@ cbuffer RRPerPass : register(b1)
 	float HistoryWeight;  // caps accumulated frames at 1 / (1 - HistoryWeight); 0 = temporal step off
 	uint FrameIndex;      // drives the lobe strata and reuse rotation, period 4
 	uint SpatialStep;     // pixel step of this a-trous pass
-	uint ProbeFlags;      // Radiance Cascades world probes bound: 1 interior layer, 2 far layer (Probes.hlsli)
+	uint ProbeFlags;      // Radiance Cascades sources bound: 2 far layer, 4 RcLight, 8 RcCascade1 (Probes.hlsli)
 
-	uint3 FarDims;           // far layer cells per axis
-	float FarSky;            // sky weight in the far layer
-	float InteriorStrength;  // multiplier on interior-layer light, as Radiance Cascades applies it
-	float RcStrength;        // Radiance Cascades' Indirect Lighting multiplier, already in RcLight
-	float2 _pad1;
+	uint3 FarDims;     // far layer cells per axis
+	float FarSky;      // sky weight in the far layer
+	float RcStrength;  // Radiance Cascades' Indirect Lighting multiplier, already in RcLight
+	float3 _pad1;
 };
 
 SamplerState samplerPointClamp : register(s0);

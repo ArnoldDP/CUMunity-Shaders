@@ -82,9 +82,8 @@ private:
 		uint ProbeFlags;
 		uint FarDims[3];
 		float FarSky;
-		float InteriorStrength;
 		float RcStrength;
-		float _pad1[2];
+		float _pad1[3];
 	};
 	static_assert(sizeof(PassCB) % 16 == 0, "PassCB must be 16-byte aligned");
 

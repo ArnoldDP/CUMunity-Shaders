@@ -90,14 +90,14 @@ struct WaterCustomization : Feature
 	/** @brief Clamps every setting to its slider range, replacing non-finite values with defaults. */
 	static void Sanitize(Settings& a_settings);
 
-	/** @brief Binds Radiance Cascades' interior probes at PS t104-t111 for the water shader (RadianceCascades/ForwardProbes.hlsli), saving what was there. */
+	/** @brief Binds Radiance Cascades' outdoor far layer at PS t104 for the water shader (RadianceCascades/ForwardProbes.hlsli), saving what was there. */
 	void BindForwardProbes();
 
 	/** @brief Puts back the SRVs BindForwardProbes replaced. */
 	void RestoreForwardProbes();
 
 	static constexpr uint kForwardProbeSlot = 104;
-	static constexpr uint kForwardProbeCount = 8;
+	static constexpr uint kForwardProbeCount = 1;
 	ID3D11ShaderResourceView* savedProbeSlots[kForwardProbeCount] = {};
 	bool probesBound = false;
 

@@ -799,9 +799,8 @@ FlowmapData GetFlowmapDataWorldSpace(FlowmapData textureSpaceData)
 #				include "DynamicCubemaps/DynamicCubemaps.hlsli"
 #				include "RadianceCascades/ForwardProbes.hlsli"
 
-static const float kProbeLitMaxDistance = 1024.0;  // longest probe march, about the interior clipmap's reach
-static const float kProbeLitMaxRatio = 2.0;        // most the probes may brighten the cubemap
-static const uint kProbeLitDebugView = 2;          // Mirrors WaterCustomization::kProbeLitDebugView.
+static const float kProbeLitMaxRatio = 2.0;  // most the probes may brighten the cubemap
+static const uint kProbeLitDebugView = 2;    // Mirrors WaterCustomization::kProbeLitDebugView.
 
 // Ambient-cube view of a cubemap along d: its last mip holds per-face averages, the same quantity
 // Radiance Cascades' probes store per face, so the two compare like for like.
@@ -819,19 +818,15 @@ float3 CubemapAmbientCube(TextureCube<float3> cube, float3 d)
 
 // The cubemap is captured once at the camera, so where the traced and screen-space reflections run
 // out (screen edges, behind objects standing in the water) it shows the right detail at the wrong
-// brightness: open sky under a bridge, daylight in a cave. Radiance Cascades' probes know the light
+// brightness: open sky under a bridge or an overhang. Radiance Cascades' probes know the light
 // at the water along R, but only as a wide lobe, too blurry to show on a mirror. So the cubemap keeps
 // its detail and takes the probes' brightness and tint: it is scaled by the probes over its own
 // ambient cube along R.
-// The interior layer, the clipmap that follows the camera indoors and out, is read where the
-// reflected ray stays open, for parallax. The far layer fills the share the interior layer's fade
-// toward the clipmap's edge leaves, as in Radiance Reflections' ProbeReflection, so the interior
-// layer's edge hands over to the far layer rather than to the plain cubemap; past the far layer's
-// edge the plain cubemap is left.
-// Both layers hold bounce light only: a probe ray that escapes to the sky carries nothing. Outdoors
-// the sky they leave out (all of it for the interior layer, all but FarSky for the far layer) comes
-// from the game's ambient, as much of it as Skylighting says reaches the water. Without it the
-// interior layer would scale open-water reflections toward black inside the clipmap.
+// The far layer, Radiance Cascades' outdoor radiance cache on Skylighting's grid, is read at the water
+// along R. It holds bounce light plus FarSky of the sky: a probe ray that escapes to the sky carries
+// the rest of it nowhere, so that share comes from the game's ambient, as much of it as Skylighting
+// says reaches the water. Without it the probes would scale open-water reflections toward black.
+// Indoors and past the far layer's edge the plain cubemap is left.
 float3 ProbeLitCubemap(float3 cubemapColor, float3 cubemapAmbient, float3 positionWS, float3 R, float skyVisibility)
 {
 	const uint mode = SharedData::waterCustomizationSettings.ProbeLitFallback;
@@ -840,41 +835,28 @@ float3 ProbeLitCubemap(float3 cubemapColor, float3 cubemapAmbient, float3 positi
 	float3 result = cubemapColor;
 	[branch] if (mode != 0)
 	{
-		const float3 up = float3(0, 0, 1);
-		const bool interiorLayer = ForwardProbes::InteriorAvailable();
 		const bool farLayer = ForwardProbes::FarAvailable();
-		const bool probesAvailable = interiorLayer || farLayer;
-		float4 probe = 0.0;    // rgb: light along R, premultiplied by a, the share of it the layers cover
-		float skyShare = 0.0;  // share of the light along R whose sky the layers leave out
-		[branch] if (interiorLayer)
+		float4 probe = 0.0;    // rgb: light along R, premultiplied by a, the share of it the far layer covers
+		float skyShare = 0.0;  // share of the light along R whose sky the far layer leaves out
+		[branch] if (farLayer)
 		{
-			const float3 lookup = positionWS + R * ForwardProbes::OpenDistance(positionWS, up, R, kProbeLitMaxDistance);
-			probe = ForwardProbes::Light(lookup, up, R);
-			// An interior cell has no sky to add
-			skyShare = SharedData::InInterior ? 0.0 : probe.a;
-		}
-		[branch] if (farLayer && probe.a < 1.0)
-		{
-			const float4 farLight = ForwardProbes::FarLight(positionWS, up, R, CubeMapSampler);
-			const float rest = 1.0 - probe.a;
-			probe.rgb += rest * farLight.rgb;
-			skyShare += rest * farLight.a * saturate(1.0 - SharedData::radianceCascadesSettings.FarSky);
-			probe.a += rest * farLight.a;
+			probe = ForwardProbes::FarLight(positionWS, float3(0, 0, 1), R, CubeMapSampler);
+			skyShare = probe.a * saturate(1.0 - SharedData::radianceCascadesSettings.FarSky);
 		}
 		[branch] if (skyShare > 0.0)
 		{
 			const float3 sky = ColorManagement::SceneToLinear(Color::Ambient(max(0, SharedData::GetAmbient(R))));
 			probe.rgb += skyShare * skyVisibility * sky;
 		}
-		if (!probesAvailable && debugView)
+		if (!farLayer && debugView)
 			result = float3(1, 0, 0);
 
-		[branch] if (probesAvailable && probe.a <= 0)
+		[branch] if (farLayer && probe.a <= 0)
 		{
 			if (debugView)
 				result = float3(1, 0, 1);
 		}
-		else if (probesAvailable)
+		else if (farLayer)
 		{
 			const float3 ambient = max(ColorManagement::SceneToLinear(cubemapAmbient), 1e-4);
 			const float3 scale = lerp(1.0, min(probe.rgb / probe.a / ambient, kProbeLitMaxRatio), probe.a);

@@ -848,8 +848,8 @@ namespace SharedData
 	{
 		uint ReplaceAmbient;
 		float AmbientKept;
-		uint ProbeFlags;  // kForwardProbeInterior, kForwardProbeFar (RadianceCascades/ForwardProbes.hlsli)
-		float InteriorStrength;
+		uint ProbeFlags;  // kForwardProbeFar (RadianceCascades/ForwardProbes.hlsli)
+		float pad;
 		uint3 FarDims;
 		float FarSky;
 	};
