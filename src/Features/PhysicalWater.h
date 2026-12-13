@@ -3,6 +3,7 @@
 #include "Buffer.h"
 #include "PhysicalWater/ShallowWater.h"
 #include "PhysicalWater/ShoreWaves.h"
+#include "PhysicalWater/WaterMirror.h"
 #include "PhysicalWater/WaterOptics.h"
 #include "PhysicalWater/Waterfalls.h"
 
@@ -164,7 +165,25 @@ struct PhysicalWater : Feature
 		bool DrawWaterfalls = true;
 		/** @brief Presets the user picked, by PhysicalWaterTypes::GetKey; water types not listed use their automatic preset. */
 		std::map<std::string, int> WaterTypePresets;
+		/** @brief Face size of the game's reflection cubemap, and so of the mirror, texels; read once, when the game creates it at startup. */
+		uint32_t ReflectionCubeSize = 256;
+		/** @brief Reflects what lies off screen from a render at the camera mirrored through the water (WaterMirror). */
+		bool MirrorReflections = true;
+		/** @brief WaterMirror::Mode: the planar view, or a cubemap. */
+		int MirrorType = 0;
+		/** @brief The planar mirror's resolution: 0 the screen's, 1 half, 2 a quarter, on each side. */
+		int MirrorResolution = 1;
+		/** @brief Most mirror faces rendered a frame. */
+		int MirrorFacesPerFrame = 2;
 	} settings;
+
+	/** @brief The water's mirror reflection while this feature is loaded and its mirror enabled, else nullptr. */
+	WaterMirror* GetMirror() { return loaded && settings.MirrorReflections ? &mirror : nullptr; }
+
+	/** @brief Face sizes ReflectionCubeSize may take. */
+	static constexpr std::array<uint32_t, 3> kReflectionCubeSizes{ 256, 512, 1024 };
+	/** @brief Face size the game's reflection cubemap is created with (Hooks.cpp): the setting's while this feature is loaded, else 256. */
+	uint32_t GetReflectionCubeSize() const { return loaded ? settings.ReflectionCubeSize : kReflectionCubeSizes[0]; }
 
 	struct alignas(16) CascadeParams
 	{
@@ -209,11 +228,13 @@ struct PhysicalWater : Feature
 		float4 ShallowWindow;  // ShallowWater::GetWindow
 		float FlowClock;
 		float ShallowLevelBase;
-		float RiverSpeed;     // game units per second
-		uint32_t LightFlags;  // LightFlags
-		float4 ShoreWindow;   // ShoreWaves::GetWindow
+		float RiverSpeed;         // game units per second
+		uint32_t LightFlags;      // LightFlags
+		float4 ShoreWindow;       // ShoreWaves::GetWindow
+		uint32_t ReflectionView;  // ReflectionView
+		float Pad[3];
 	};
-	static_assert(sizeof(WaterCB) == 112);
+	static_assert(sizeof(WaterCB) == 128);
 
 	/** @brief How the sunlight inside the water is drawn; mirrors kLightCaustics and kLightShafts in PhysicalWater/PhysicalWater.hlsli. */
 	enum LightFlags : uint32_t
@@ -262,12 +283,15 @@ struct PhysicalWater : Feature
 		float4 DeepAlbedo;  // w = 1 when the draw uses an optics preset, 0 to keep the water type's colours
 		float4 Beam;
 		float4 Diffuse;
-		float4 WaveSlope;   // xyz = WaveScales::slope, w = WaveScales::ripples
-		float4 WaveHeight;  // xyz = WaveScales::height
-		float4 WaterTint;   // xyz = PhysicalWater::waterTint, for the water type's colours; a preset's optics carry it already
-		float4 Shore;       // x = waves come ashore, looping after kShorePhaseLoop; y = seconds between them; z = the body's significant wave height, metres
+		float4 WaveSlope;         // xyz = WaveScales::slope, w = WaveScales::ripples
+		float4 WaveHeight;        // xyz = WaveScales::height
+		float4 WaterTint;         // xyz = PhysicalWater::waterTint, for the water type's colours; a preset's optics carry it already
+		float4 Shore;             // x = waves come ashore, looping after kShorePhaseLoop; y = seconds between them; z = the body's significant wave height, metres
+		float4 Mirror;            // x = 1 when the draw reads the mirror (WaterMirror); y = the cube's current faces, a bit mask; z = its mip offset; w = 1 when planar
+		float4 MirrorOrigin;      // xyz = the draw's camera origin less the planar view's, game units; w = share of the target's rows the view filled
+		float4x4 MirrorViewProj;  // the planar view's view-projection, from its camera origin, row-major
 	};
-	static_assert(sizeof(WaterBodyCB) == 112);
+	static_assert(sizeof(WaterBodyCB) == 208);
 
 	virtual void RestoreDefaultSettings() override;
 	virtual void LoadSettings(json& o_json) override;
@@ -342,6 +366,8 @@ private:
 	/** @brief Uploads the optics and waves of the water body a draw shows, from its water type's preset. */
 	void SetDrawWaterBody(const RE::BSRenderPass* a_pass);
 	void DrawWaterTypeSettings();
+	/** @brief Settings of the water's reflections: the mirror and the size of the cubemaps it is rendered into. */
+	void DrawReflectionSettings();
 	void UpdateTessellationData(uint32_t a_previousValid);
 	void CompileShaders();
 	/** @brief True when every compute pass compiled, so the simulation can run. */
@@ -350,6 +376,8 @@ private:
 	void UpdateSpectrum(const SimulationCB& data);
 	void RunSimulation();
 	void RenderDebugView();
+	/** @brief Debug controls for the game's reflection cubemap: what it holds, how often and how large it renders, and its cost. */
+	void DrawReflectionDebug();
 	/** @brief Size of the waves in each cascade's band of the spectrum. */
 	struct CascadeWaves
 	{
@@ -411,6 +439,8 @@ private:
 	std::array<winrt::com_ptr<ID3D11HullShader>, static_cast<size_t>(TessellationVariant::Count)> hullShaders;
 	std::array<winrt::com_ptr<ID3D11DomainShader>, static_cast<size_t>(TessellationVariant::Count)> domainShaders;
 	winrt::com_ptr<ID3D11SamplerState> displacementSampler;
+	/** @brief Trilinear, clamped: the mirror is read with it, whatever filter the game gives the cubemap's sampler. */
+	winrt::com_ptr<ID3D11SamplerState> mirrorSampler;
 
 	/** @brief Simulation clock, seconds of unpaused game time. */
 	double simulationTime = 0.0;
@@ -436,6 +466,7 @@ private:
 
 	ShallowWater shallowWater;
 	ShoreWaves shoreWaves;
+	WaterMirror mirror;
 	/** @brief Seconds between the open sea's waves, which the shore waves' travel times are measured with; follows the sea slowly. */
 	float shorePeriod = 0.0f;
 
@@ -522,6 +553,22 @@ private:
 	bool drawActive = false;
 	/** @brief The current draw has the tessellation stages bound. */
 	bool stagesBound = false;
+	/** @brief The current draw lies on the mirror's plane, so it reads the mirror (WaterMirror::Covers). */
+	bool mirrorDraw = false;
+	/** @brief The mirror is bound in the draw's mirrorSlot, in place of savedMirrorSlot, and its sampler in place of
+	 * savedMirrorSampler. */
+	bool mirrorBound = false;
+	uint32_t mirrorSlot = 0;
+	winrt::com_ptr<ID3D11ShaderResourceView> savedMirrorSlot;
+	winrt::com_ptr<ID3D11SamplerState> savedMirrorSampler;
+	/** @brief Pixel shader slots the mirror takes. Mirror Water.hlsl: the planar mirror is read as ReflectionTex, which the
+	 * game's water no longer uses, and the cube mirror as CubeMapTex, in place of the game's reflection cubemap; either is
+	 * read with ReflectionSampler, which the game's water no longer uses either. */
+	static constexpr uint32_t kReflectionTexSlot = 0;
+	static constexpr uint32_t kCubeMapSlot = 3;
+	static constexpr uint32_t kMirrorSamplerSlot = 0;
+	/** @brief Puts the mirror settings into the mirror. */
+	void ApplyMirrorSettings();
 	winrt::com_ptr<ID3D11RasterizerState> savedRasterizer;
 	winrt::com_ptr<ID3D11RasterizerState> wireframeRasterizer;
 
@@ -554,6 +601,14 @@ private:
 	};
 	int displacedPasses = static_cast<int>(DisplacedPasses::Both);
 	bool showVanillaNormals = false;
+	/** @brief Debug: where the water's reflections come from. Mirrors kReflectionView* in PhysicalWater/PhysicalWater.hlsli. */
+	enum class ReflectionView : uint32_t
+	{
+		Normal,
+		GameCube,             // the game's reflection cubemap alone
+		GameCubeUnderScreen,  // the game's reflection cubemap, with screen-space and traced reflections over it
+	};
+	int reflectionView = static_cast<int>(ReflectionView::Normal);
 	int debugMode = 0;
 	int debugCascade = 0;
 	float debugHeightScale = 1.0f;

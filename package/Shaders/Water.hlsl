@@ -799,9 +799,8 @@ FlowmapData GetFlowmapDataWorldSpace(FlowmapData textureSpaceData)
 #				include "DynamicCubemaps/DynamicCubemaps.hlsli"
 #				include "RadianceCascades/ForwardProbes.hlsli"
 
-static const float kProbeLitMaxDistance = 1024.0;  // longest probe march, about the interior clipmap's reach
-static const float kProbeLitMaxRatio = 2.0;        // most the probes may brighten the cubemap
-static const uint kProbeLitDebugView = 2;          // Mirrors WaterCustomization::kProbeLitDebugView.
+static const float kProbeLitMaxRatio = 2.0;  // most the probes may brighten the cubemap
+static const uint kProbeLitDebugView = 2;    // Mirrors WaterCustomization::kProbeLitDebugView.
 
 // Ambient-cube view of a cubemap along d: its last mip holds per-face averages, the same quantity
 // Radiance Cascades' probes store per face, so the two compare like for like.
@@ -819,19 +818,15 @@ float3 CubemapAmbientCube(TextureCube<float3> cube, float3 d)
 
 // The cubemap is captured once at the camera, so where the traced and screen-space reflections run
 // out (screen edges, behind objects standing in the water) it shows the right detail at the wrong
-// brightness: open sky under a bridge, daylight in a cave. Radiance Cascades' probes know the light
+// brightness: open sky under a bridge or an overhang. Radiance Cascades' probes know the light
 // at the water along R, but only as a wide lobe, too blurry to show on a mirror. So the cubemap keeps
 // its detail and takes the probes' brightness and tint: it is scaled by the probes over its own
 // ambient cube along R.
-// The interior layer, the clipmap that follows the camera indoors and out, is read where the
-// reflected ray stays open, for parallax. The far layer fills the share the interior layer's fade
-// toward the clipmap's edge leaves, as in Radiance Reflections' ProbeReflection, so the interior
-// layer's edge hands over to the far layer rather than to the plain cubemap; past the far layer's
-// edge the plain cubemap is left.
-// Both layers hold bounce light only: a probe ray that escapes to the sky carries nothing. Outdoors
-// the sky they leave out (all of it for the interior layer, all but FarSky for the far layer) comes
-// from the game's ambient, as much of it as Skylighting says reaches the water. Without it the
-// interior layer would scale open-water reflections toward black inside the clipmap.
+// The far layer, Radiance Cascades' outdoor radiance cache on Skylighting's grid, is read at the water
+// along R. It holds bounce light plus FarSky of the sky: a probe ray that escapes to the sky carries
+// the rest of it nowhere, so that share comes from the game's ambient, as much of it as Skylighting
+// says reaches the water. Without it the probes would scale open-water reflections toward black.
+// Indoors and past the far layer's edge the plain cubemap is left.
 float3 ProbeLitCubemap(float3 cubemapColor, float3 cubemapAmbient, float3 positionWS, float3 R, float skyVisibility)
 {
 	const uint mode = SharedData::waterCustomizationSettings.ProbeLitFallback;
@@ -840,41 +835,28 @@ float3 ProbeLitCubemap(float3 cubemapColor, float3 cubemapAmbient, float3 positi
 	float3 result = cubemapColor;
 	[branch] if (mode != 0)
 	{
-		const float3 up = float3(0, 0, 1);
-		const bool interiorLayer = ForwardProbes::InteriorAvailable();
 		const bool farLayer = ForwardProbes::FarAvailable();
-		const bool probesAvailable = interiorLayer || farLayer;
-		float4 probe = 0.0;    // rgb: light along R, premultiplied by a, the share of it the layers cover
-		float skyShare = 0.0;  // share of the light along R whose sky the layers leave out
-		[branch] if (interiorLayer)
+		float4 probe = 0.0;    // rgb: light along R, premultiplied by a, the share of it the far layer covers
+		float skyShare = 0.0;  // share of the light along R whose sky the far layer leaves out
+		[branch] if (farLayer)
 		{
-			const float3 lookup = positionWS + R * ForwardProbes::OpenDistance(positionWS, up, R, kProbeLitMaxDistance);
-			probe = ForwardProbes::Light(lookup, up, R);
-			// An interior cell has no sky to add
-			skyShare = SharedData::InInterior ? 0.0 : probe.a;
-		}
-		[branch] if (farLayer && probe.a < 1.0)
-		{
-			const float4 farLight = ForwardProbes::FarLight(positionWS, up, R, CubeMapSampler);
-			const float rest = 1.0 - probe.a;
-			probe.rgb += rest * farLight.rgb;
-			skyShare += rest * farLight.a * saturate(1.0 - SharedData::radianceCascadesSettings.FarSky);
-			probe.a += rest * farLight.a;
+			probe = ForwardProbes::FarLight(positionWS, float3(0, 0, 1), R, CubeMapSampler);
+			skyShare = probe.a * saturate(1.0 - SharedData::radianceCascadesSettings.FarSky);
 		}
 		[branch] if (skyShare > 0.0)
 		{
 			const float3 sky = ColorManagement::SceneToLinear(Color::Ambient(max(0, SharedData::GetAmbient(R))));
 			probe.rgb += skyShare * skyVisibility * sky;
 		}
-		if (!probesAvailable && debugView)
+		if (!farLayer && debugView)
 			result = float3(1, 0, 0);
 
-		[branch] if (probesAvailable && probe.a <= 0)
+		[branch] if (farLayer && probe.a <= 0)
 		{
 			if (debugView)
 				result = float3(1, 0, 1);
 		}
-		else if (probesAvailable)
+		else if (farLayer)
 		{
 			const float3 ambient = max(ColorManagement::SceneToLinear(cubemapAmbient), 1e-4);
 			const float3 scale = lerp(1.0, min(probe.rgb / probe.a / ambient, kProbeLitMaxRatio), probe.a);
@@ -1199,15 +1181,31 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 	float3 R = reflect(viewDirection, WaterParams.y * normal + float3(0, 0, 1 - WaterParams.y));
 #			endif
 
-	// Interiors reflect the probe-lit cubemap alone. One exit: fxc reports an early return ahead of
-	// the probe and trace loops as a possibly uninitialized result.
+	// Interiors reflect the cubemap, outdoors the probe-lit sky-visibility mix of the cubemaps, or Physical Water's mirror
+	// where it holds the reflection; screen-space and traced reflections blend over any of them where they hit.
 	float3 reflectionColor;
-	bool screenSpaceReflections = true;
-#			if defined(DYNAMIC_CUBEMAPS)
-	[branch] if (SharedData::InInterior)
+#			if defined(PHYSICAL_WATER)
+	// CubeMapTex holds a cube mirror in place of the game's reflection cubemap on draws on the mirror's plane; the planar
+	// mirror is in ReflectionTex and leaves CubeMapTex the game's. Either mirror is read with ReflectionSampler, trilinear,
+	// where the game's cubemap keeps its own sampler
+	const bool planarMirror = PhysicalWater::MirrorBound() && PhysicalWater::MirrorPlanar();
+	const bool gameCubeBound = !PhysicalWater::MirrorBound() || planarMirror;
+	const float gameCubeLod = gameCubeBound ? cubemapLod : PhysicalWater::MirrorLod(cubemapLod);
+#			else
+	const bool gameCubeBound = true;
+	const float gameCubeLod = cubemapLod;
+#			endif
+#			if defined(PHYSICAL_WATER) && !defined(UNDERWATER)
+	[branch] if (!gameCubeBound && PhysicalWater::MirrorHolds(R))
 	{
-		reflectionColor = ProbeLitCubemap(DynamicCubemaps::EnvTexture.SampleLevel(CubeMapSampler, R, cubemapLod).xyz, CubemapAmbientCube(DynamicCubemaps::EnvTexture, R), input.WPosition.xyz, R, 1.0);
-		screenSpaceReflections = false;
+		reflectionColor = CubeMapTex.SampleLevel(ReflectionSampler, R, gameCubeLod).xyz;
+	}
+	else
+#			endif
+#			if defined(DYNAMIC_CUBEMAPS)
+		[branch] if (SharedData::InInterior)
+	{
+		reflectionColor = DynamicCubemaps::EnvTexture.SampleLevel(CubeMapSampler, R, cubemapLod).xyz;
 	}
 	else
 	{
@@ -1218,7 +1216,7 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 		float3 workingSpecularIrradianceReflections = 0.0;
 		if (skylightingSpecular > 0.0) {
 			workingSpecularIrradianceReflections = DynamicCubemaps::EnvReflectionsTexture.SampleLevel(CubeMapSampler, R, cubemapLod).xyz;
-			if ((Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Reflections) && !SharedData::HideSky) {
+			if ((Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Reflections) && !SharedData::HideSky && gameCubeBound) {
 				// Only the sky-visible lobe, without the specular floor, fades to the engine cube
 				float minVisibility = SharedData::skylightingSettings.MinSpecularVisibility;
 				float skyVisibility = minVisibility < 1.0 ? saturate((skylightingSpecular - minVisibility) / (1.0 - minVisibility)) : 1.0;
@@ -1236,41 +1234,70 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 		}
 	}
 #			else
-	reflectionColor = CubeMapTex.SampleLevel(CubeMapSampler, R, cubemapLod).xyz;
+	{
+		// The mirror's faces that do not hold the current view are left unread
+		reflectionColor = gameCubeBound ? CubeMapTex.SampleLevel(CubeMapSampler, R, cubemapLod).xyz : ReflectionColor.xyz * VarAmounts.y;
+	}
+#			endif
+
+#			if defined(PHYSICAL_WATER)
+	// The planar mirror, over the cubemaps where it holds the reflection and its render drew; its colour is premultiplied
+	// by the share it drew, in alpha, and the cubemaps fill the rest, the sky among it
+	float4 planarColor = 0.0;
+	float planarWeight = 0.0;
+#				if !defined(UNDERWATER)
+	[branch] if (planarMirror)
+	{
+		float2 planarUv;
+		planarWeight = PhysicalWater::MirrorPlanarUv(input.WPosition.xyz, viewDirection, R, planarUv);
+		[branch] if (planarWeight > 0.0)
+			planarColor = ReflectionTex.SampleLevel(ReflectionSampler, planarUv, PhysicalWater::MirrorLod(cubemapLod));
+	}
+#				endif
+
+	// Debug: the cubemap in CubeMapTex, a cube mirror or the game's, in place of the cubemaps above, with the planar mirror
+	// over it, alone or under the screen-space reflections
+	[branch] if (PhysicalWater::ReflectionView != PhysicalWater::kReflectionViewNormal)
+		reflectionColor = gameCubeBound ? CubeMapTex.SampleLevel(CubeMapSampler, R, gameCubeLod).xyz : CubeMapTex.SampleLevel(ReflectionSampler, R, gameCubeLod).xyz;
+	reflectionColor = reflectionColor * (1.0 - planarWeight * planarColor.a) + planarWeight * planarColor.rgb;
+	const float3 gameCubeColor = reflectionColor;
 #			endif
 
 #			if !defined(LOD) && NUM_SPECULAR_LIGHTS == 0
-	[branch] if (screenSpaceReflections)
-	{
-		float pointingDirection = dot(viewDirection, R) * 0.5 + 0.5;
-		float pointingAlignment = dot(reflect(viewDirection, float3(0, 0, 1)), R) * 0.5 + 0.5;
-		float ssrAmount = sqrt(min(pointingAlignment, pointingDirection));
-		float2 ssrUndistortedUv = (FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy) * SSRParams.zw;
-		float2 ssrReflectionUv = ssrUndistortedUv + 0.05 * normal.xy;
+	float pointingDirection = dot(viewDirection, R) * 0.5 + 0.5;
+	float pointingAlignment = dot(reflect(viewDirection, float3(0, 0, 1)), R) * 0.5 + 0.5;
+	float ssrAmount = sqrt(min(pointingAlignment, pointingDirection));
+	float2 ssrUndistortedUv = (FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy) * SSRParams.zw;
+	float2 ssrReflectionUv = ssrUndistortedUv + 0.05 * normal.xy;
 #				if (defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)) || defined(PHYSICAL_WATER)
-		float ssrForeground = 1.0;
-		[branch] if (WaterHasSceneDepth() && all(ssrReflectionUv == saturate(ssrReflectionUv))) {
-			float waterSurfaceDepth = max(mul(FrameBuffer::CameraView, float4(input.WPosition.xyz, 1)).z, 1e-3);
-			float ssrLookupDepth = GetScreenDepthWater(FrameBuffer::DynamicResolutionParams1.xy * (ssrReflectionUv / SSRParams.zw));
-			ssrForeground = saturate((waterSurfaceDepth - ssrLookupDepth) / (0.01 * waterSurfaceDepth));
-		}
-		ssrReflectionUv = lerp(ssrReflectionUv, ssrUndistortedUv, ssrForeground);
-#				endif
-		float2 ssrReflectionUvDR = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(ssrReflectionUv);
-		float4 ssrReflectionColorBlurred = SSRReflectionTex.Sample(SSRReflectionSampler, ssrReflectionUvDR);
-		float4 ssrReflectionColorRaw = RawSSRReflectionTex.Sample(RawSSRReflectionSampler, ssrReflectionUvDR);
-		float4 ssrReflectionColor = lerp(ssrReflectionColorBlurred, ssrReflectionColorRaw, ssrAmount * 0.7);
-		float3 finalSsrReflectionColor = max(0, PreExposure::Decode(ssrReflectionColor.xyz));
-		float ssrFraction = saturate(ssrReflectionColor.w * distanceFactor * ssrAmount);
-		reflectionColor = lerp(reflectionColor, finalSsrReflectionColor, ssrFraction);
-#				if ((defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)) || defined(PHYSICAL_WATER)) && !defined(UNDERWATER)
-		[branch] if (SharedData::waterCustomizationSettings.TracedReflections && WaterHasSceneDepth())
-		{
-			const float4 traced = TraceWaterReflection(input.WPosition.xyz, R, input.HPosition.xy);
-			reflectionColor = lerp(reflectionColor, traced.rgb, traced.a);
-		}
-#				endif
+	float ssrForeground = 1.0;
+	[branch] if (WaterHasSceneDepth() && all(ssrReflectionUv == saturate(ssrReflectionUv)))
+	{
+		float waterSurfaceDepth = max(mul(FrameBuffer::CameraView, float4(input.WPosition.xyz, 1)).z, 1e-3);
+		float ssrLookupDepth = GetScreenDepthWater(FrameBuffer::DynamicResolutionParams1.xy * (ssrReflectionUv / SSRParams.zw));
+		ssrForeground = saturate((waterSurfaceDepth - ssrLookupDepth) / (0.01 * waterSurfaceDepth));
 	}
+	ssrReflectionUv = lerp(ssrReflectionUv, ssrUndistortedUv, ssrForeground);
+#				endif
+	float2 ssrReflectionUvDR = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(ssrReflectionUv);
+	float4 ssrReflectionColorBlurred = SSRReflectionTex.Sample(SSRReflectionSampler, ssrReflectionUvDR);
+	float4 ssrReflectionColorRaw = RawSSRReflectionTex.Sample(RawSSRReflectionSampler, ssrReflectionUvDR);
+	float4 ssrReflectionColor = lerp(ssrReflectionColorBlurred, ssrReflectionColorRaw, ssrAmount * 0.7);
+	float3 finalSsrReflectionColor = max(0, PreExposure::Decode(ssrReflectionColor.xyz));
+	float ssrFraction = saturate(ssrReflectionColor.w * distanceFactor * ssrAmount);
+	reflectionColor = lerp(reflectionColor, finalSsrReflectionColor, ssrFraction);
+#				if ((defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)) || defined(PHYSICAL_WATER)) && !defined(UNDERWATER)
+	[branch] if (SharedData::waterCustomizationSettings.TracedReflections && WaterHasSceneDepth())
+	{
+		const float4 traced = TraceWaterReflection(input.WPosition.xyz, R, input.HPosition.xy);
+		reflectionColor = lerp(reflectionColor, traced.rgb, traced.a);
+	}
+#				endif
+#			endif
+
+#			if defined(PHYSICAL_WATER)
+	if (PhysicalWater::ReflectionView == PhysicalWater::kReflectionViewGameCube)
+		reflectionColor = gameCubeColor;
 #			endif
 
 	return reflectionColor * SharedData::waterCustomizationSettings.ReflectionAmount;
@@ -1581,26 +1608,26 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float2 screenPosition = FrameBuffer::DynamicResolutionParams1.xy * (FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy);
 
-#		if defined(SIMPLE) || defined(UNDERWATER) || defined(LOD) || defined(SPECULAR)
+#			if defined(SIMPLE) || defined(UNDERWATER) || defined(LOD) || defined(SPECULAR)
 	float3 viewDirection = normalize(input.WPosition.xyz);
 
 	float distanceFactor = saturate(lerp(FrameBuffer::FrameParams.w, 1, (length(input.WPosition.xyz) - 8192) / (WaterParams.x - 8192)));
 	float4 distanceMul = saturate(lerp(VarAmounts.z, 1, -(distanceFactor - 1))).xxxx;
 	float distanceBlendFactor = distanceFactor;
-#			if defined(UNIFIED_WATER)
+#				if defined(UNIFIED_WATER)
 	distanceBlendFactor = 1.0f;
-#			endif
+#				endif
 
 	bool isSpecular = false;
 
 	float depth = 0;
 
-#			if defined(DEPTH)
-#				if defined(VERTEX_ALPHA_DEPTH)
-#					if defined(VC)
+#				if defined(DEPTH)
+#					if defined(VERTEX_ALPHA_DEPTH)
+#						if defined(VC)
 	distanceMul = saturate(input.TexCoord3.z);
-#					endif
-#				else
+#						endif
+#					else
 	distanceMul = 0;
 
 	depth = GetScreenDepthWater(screenPosition);
@@ -1615,27 +1642,27 @@ PS_OUTPUT main(PS_INPUT input)
 		planeMul * float4(length(depthAdjustedViewDirection).xx, abs(viewSurfaceAngle).xx) /
 		FogParam.z);
 
-#					if defined(HORIZON_FIX)
+#						if defined(HORIZON_FIX)
 	if (HorizonFix::IsEmptyDepth(DepthTex.Load(float3(screenPosition, 0)).x))
 		distanceMul = 1.0.xxxx;
+#						endif
 #					endif
 #				endif
-#			endif
 
-#			if defined(UNDERWATER)
+#				if defined(UNDERWATER)
 	float4 depthControl = float4(0, 1, 1, 0);
-#			elif defined(LOD)
+#				elif defined(LOD)
 	float4 depthControl = float4(1, 0, 0, 1);
-#			elif defined(SPECULAR) && (NUM_SPECULAR_LIGHTS != 0)
+#				elif defined(SPECULAR) && (NUM_SPECULAR_LIGHTS != 0)
 	float4 depthControl = float4(0, 0, 1, 0);
-#			else
+#				else
 	float4 depthControl = DepthControl * (distanceMul - 1) + 1;
-#			endif
+#				endif
 	float3 viewPosition = mul(FrameBuffer::CameraView, float4(input.WPosition.xyz, 1)).xyz;
 	float2 screenUV = FrameBuffer::ViewToUV(viewPosition);
 	const bool inWorld = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld);
 
-#			if defined(SKYLIGHTING)
+#				if defined(SKYLIGHTING)
 	float wetnessOcclusion = 1.0;
 
 	float3 positionMSSkylight = input.WPosition.xyz;
@@ -1646,80 +1673,80 @@ PS_OUTPUT main(PS_INPUT input)
 	float skylightingDiffuse = Skylighting::EvaluateDiffuse(skylightingSH, float3(0, 0, 1), Skylighting::GetFadeOutFactor(input.WPosition.xyz));
 
 	wetnessOcclusion = inWorld ? pow(saturate(skylighting), 2) : 0;
-#			endif
+#				endif
 
-#			if defined(SKYLIGHTING)
+#				if defined(SKYLIGHTING)
 	WaterNormalData waterData = GetWaterNormal(input, distanceBlendFactor, depthControl.z, viewDirection, depth, wetnessOcclusion);
-#			else
+#				else
 	WaterNormalData waterData = GetWaterNormal(input, distanceBlendFactor, depthControl.z, viewDirection, depth, inWorld);
-#			endif
+#				endif
 
 	float3 normal = waterData.normal;
 
-#			if defined(SNOW_COVER) && !(defined(SPECULAR) && (NUM_SPECULAR_LIGHTS != 0)) && (defined(UNDERWATER) || !defined(VC))
-#				define ICE_SURFACE
-#				if defined(UNDERWATER)
+#				if defined(SNOW_COVER) && !(defined(SPECULAR) && (NUM_SPECULAR_LIGHTS != 0)) && (defined(UNDERWATER) || !defined(VC))
+#					define ICE_SURFACE
+#					if defined(UNDERWATER)
 	const IceCover::Surface ice = IceCover::GetSurface(input.WPosition.xyz, float3(0.0, 0.0, -1.0), GetIceFlow(input), Normals01Sampler);
-#				else
+#					else
 	const IceCover::Surface ice = IceCover::GetSurface(input.WPosition.xyz, viewDirection, GetIceFlow(input), Normals01Sampler);
-#				endif
+#					endif
 	normal = normalize(lerp(normal, float3(0.0, 0.0, 1.0), IceCover::GetAlpha(ice)));
-#			endif
+#				endif
 
-#			if defined(SKYLIGHTING)
+#				if defined(SKYLIGHTING)
 	sh2 specularLobe = SphericalHarmonics::FauxSpecularLobe(normal, -viewDirection, 0.0);
 	float skylightingSpecular = Skylighting::EvaluateSpecular(skylightingSH, specularLobe, Skylighting::GetFadeOutFactor(input.WPosition.xyz));
-#			endif
+#				endif
 
 	float fresnel = GetFresnelValue(normal, viewDirection);
 
-#			if defined(SPECULAR) && (NUM_SPECULAR_LIGHTS != 0)
+#				if defined(SPECULAR) && (NUM_SPECULAR_LIGHTS != 0)
 	float3 finalColor = 0.0.xxx;
 
-#				if !defined(LIGHT_LIMIT_FIX)
+#					if !defined(LIGHT_LIMIT_FIX)
 	[unroll] for (int lightIndex = 0; lightIndex < NUM_SPECULAR_LIGHTS; ++lightIndex)
 	{
 		float3 lightVector = LightPos[lightIndex].xyz - (PosAdjust.xyz + input.WPosition.xyz);
 		float3 lightDirection = normalize(normalize(lightVector) - viewDirection);
 		float lightFade = saturate(length(lightVector) / LightPos[lightIndex].w);
 		float lightColorMul = (1 - lightFade * lightFade);
-#					if defined(ENABLE_LL)
+#						if defined(ENABLE_LL)
 		lightColorMul = pow(lightColorMul, TransferFunctions::GAME_GAMMA);
-#					endif
+#						endif
 		float LdotN = saturate(dot(lightDirection, normal));
 		float3 lightColor = (Color::PointLight(LightColor[lightIndex].xyz) * (FresnelRI.z > 0 ? pow(LdotN, FresnelRI.z) : 1.0)) * lightColorMul;
 		finalColor += lightColor;
 	}
-#				endif
+#					endif
 
 	finalColor *= fresnel;
-#				if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
+#					if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
 	// DEBUG MODE: Override specular color with debug visualization
 	float3 debugColor = WetnessEffects::GetDebugWetnessColorSpecular(waterData.rippleInfo, 2.5, 4.0);
 	if (any(debugColor)) {
 		finalColor = debugColor;
 	}
-#				endif
+#					endif
 
 	isSpecular = true;
-#			else
-
-#				if defined(SKYLIGHTING)
-	float3 specularColor = GetWaterSpecularColor(input, normal, viewDirection, distanceBlendFactor, skylightingSpecular, 0.0);
 #				else
+
+#					if defined(SKYLIGHTING)
+	float3 specularColor = GetWaterSpecularColor(input, normal, viewDirection, distanceBlendFactor, skylightingSpecular, 0.0);
+#					else
 	float3 specularColor = GetWaterSpecularColor(input, normal, viewDirection, distanceBlendFactor, 1.0, 0.0);
-#				endif
+#					endif
 
 	DiffuseOutput diffuseOutput = GetWaterDiffuseColor(input, normal, viewDirection, distanceMul, depthControl.y, fresnel, viewPosition, depth);
-#				if defined(PARTICLE_SIM)
+#					if defined(PARTICLE_SIM)
 	diffuseOutput.refractionColor = ApplyBloodDye(diffuseOutput.refractionColor, input.WPosition.xy + FrameBuffer::CameraPosAdjust.xy);
 	diffuseOutput.refractionDiffuseColor = ApplyBloodDye(diffuseOutput.refractionDiffuseColor, input.WPosition.xy + FrameBuffer::CameraPosAdjust.xy);
-#				endif
+#					endif
 
 	float3 specularLighting = 0;
 	float3 interiorLightIrradiance = 0;
 
-#				if defined(LIGHT_LIMIT_FIX)
+#					if defined(LIGHT_LIMIT_FIX)
 	uint lightCount = 0;
 
 	uint clusterIndex = 0;
@@ -1765,7 +1792,7 @@ PS_OUTPUT main(PS_INPUT input)
 		}
 	}
 	specularColor += specularLighting * 3;
-#				endif
+#					endif
 
 	float surfaceShadow;
 	float dirShadow = ShadowSampling::Get3DFilteredShadow(input.WPosition.xyz, diffuseOutput.refractedViewDirection, input.HPosition.xy, surfaceShadow);
@@ -1775,9 +1802,9 @@ PS_OUTPUT main(PS_INPUT input)
 	{
 		interiorWaterIrradiance = Color::Ambient(max(0, SharedData::GetAmbient(float3(0, 0, 1)))) + interiorLightIrradiance * Color::BRDFScale;
 		diffuseOutput.refractionDiffuseColor *= interiorWaterIrradiance;
-#				if !defined(REFRACTIONS)
+#					if !defined(REFRACTIONS)
 		diffuseOutput.refractionColor *= interiorWaterIrradiance;
-#				endif
+#					endif
 	}
 	else
 	{
@@ -1787,14 +1814,14 @@ PS_OUTPUT main(PS_INPUT input)
 
 		dirColor *= dirShadow;
 
-#				if defined(SKYLIGHTING)
+#					if defined(SKYLIGHTING)
 		ambientColor = ColorManagement::SceneColor::ScaleByLinear(ambientColor, skylightingDiffuse);
-#				endif
+#					endif
 
 		diffuseOutput.refractionDiffuseColor = dirColor + ambientColor;
 	}
 
-#				if !defined(UNDERWATER)
+#					if !defined(UNDERWATER)
 	if (SharedData::enbSettings.EnableWater) {
 		const float2 lightDisk = LightDisk::DirectionalSource();
 		const float normalScatter = LightDisk::WrappedCosine(dot(normal.xyz, SharedData::DirLightDirection.xyz), 1.0, 0.5, lightDisk);
@@ -1802,28 +1829,28 @@ PS_OUTPUT main(PS_INPUT input)
 		float3 dirScatter = normalScatter * viewScatter * ShadowSampling::GetDirectionalLighting();
 		diffuseOutput.refractionDiffuseColor += DeepColor.xyz * dirScatter * surfaceShadow * SharedData::enbSettings.WaterSunLightingMultiplier;
 	}
-#				endif
+#					endif
 
 	float3 diffuseColor = lerp(diffuseOutput.refractionColor, diffuseOutput.refractionDiffuseColor, diffuseOutput.refractionMul);
 
 	depthControl = DepthControl * (distanceMul - 1) + 1;
 
-#				if defined(UNDERWATER)
+#					if defined(UNDERWATER)
 	float3 finalSpecularColor = lerp(GetWaterColor(ShallowColor.xyz) * interiorWaterIrradiance, specularColor, 0.5);
 	float transmission = GetWaterTransmissionToAir(normal, viewDirection, FresnelRI.x);
 	float3 finalColor = saturate(1 - length(input.WPosition.xyz) * 0.002) * (transmission * (diffuseColor - finalSpecularColor)) + finalSpecularColor;
-#					if defined(ICE_SURFACE)
+#						if defined(ICE_SURFACE)
 	finalColor = IceCover::ApplyUnderwater(ice, finalColor);
-#					endif
+#						endif
 	// Add ripple and splash color effects for underwater
-#					if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
+#						if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
 	// DEBUG MODE: Override water color with debug visualization (darker for underwater)
 	float3 debugColor = WetnessEffects::GetDebugWetnessColorUnderwater(waterData.rippleInfo, 1.5, 2.0);
 	if (any(debugColor)) {
 		finalColor = debugColor;
 	}
-#					endif
-#				else
+#						endif
+#					else
 
 	float3 sunColor = GetSunColor(normal, viewDirection, input.WPosition.xyz) * surfaceShadow;
 
@@ -1833,14 +1860,14 @@ PS_OUTPUT main(PS_INPUT input)
 
 	if (SharedData::enbSettings.EnableWater) {
 		sunColor *= SharedData::enbSettings.WaterSunSpecularMultiplier;
-#					if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH) && defined(REFRACTIONS)
+#						if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH) && defined(REFRACTIONS)
 		surfaceMul = saturate(distanceMul.w * FogParam.z / max(min(ShoreFadeDepth, FogParam.z), 1e-4));
 		sunMul = max(sunMul, surfaceMul);
 		shoreFadedSurface = true;
-#					endif
+#						endif
 	}
 
-#					if defined(VC)
+#						if defined(VC)
 	float specularFraction = lerp(1, fresnel * surfaceMul, distanceBlendFactor);
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, specularFraction) + sunColor * sunMul;
 
@@ -1848,15 +1875,15 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 finalColor = finalColorPreFog;
 
-#						if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
+#							if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
 	// DEBUG MODE: Override water color with debug visualization
 	float3 debugColor = WetnessEffects::GetDebugWetnessColorStandard(waterData.rippleInfo, 2.0, 3.0);
 	if (any(debugColor)) {
 		finalColor = debugColor;
 	}
-#						endif
+#							endif
 
-#					else
+#						else
 	float specularFraction = lerp(1, fresnel, distanceBlendFactor);
 	float waterOpacity = diffuseOutput.refractionMul;
 	float3 finalColorPreFog;
@@ -1868,39 +1895,39 @@ PS_OUTPUT main(PS_INPUT input)
 		finalColorPreFog = lerp(diffuseOutput.refractionDiffuseColor, specularColor, specularFraction) + sunColor * depthControl.w;
 	}
 
-#						if defined(ICE_SURFACE)
-#							if defined(SKYLIGHTING)
+#							if defined(ICE_SURFACE)
+#								if defined(SKYLIGHTING)
 	IceCover::Apply(ice, input.WPosition.xyz, viewDirection, specularColor, dirShadow, skylightingDiffuse, Normals01Sampler, finalColorPreFog, waterOpacity);
-#							else
+#								else
 	IceCover::Apply(ice, input.WPosition.xyz, viewDirection, specularColor, dirShadow, 1.0, Normals01Sampler, finalColorPreFog, waterOpacity);
+#								endif
 #							endif
-#						endif
 
 	finalColorPreFog = ApplyWaterSurfaceMedium(finalColorPreFog, input);
 
 	float3 refractionColor = ApplyWaterRefractionFog(diffuseOutput.refractionColor, diffuseOutput.depth, input.WPosition.xyz);
 
 	float3 finalColor = lerp(refractionColor, finalColorPreFog, waterOpacity);
-#						if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
+#							if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
 	// DEBUG MODE: Override water color with debug visualization
 	float3 debugColor = WetnessEffects::GetDebugWetnessColorStandard(waterData.rippleInfo, 2.0, 3.0);
 	if (any(debugColor)) {
 		finalColor = debugColor;
 	}
+#							endif
 #						endif
-#					endif
 
-#					if defined(HORIZON_FIX) && (defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG))
+#						if defined(HORIZON_FIX) && (defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG))
 	if (SharedData::PostWaterComposite && inWorld && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
 		finalColor = ApplyFarWaterMedium(finalColor, input.WPosition.xyz, input.HPosition.z, screenUV);
+#						endif
+
 #					endif
-
 #				endif
-#			endif
 	psout.Lighting = float4(PreExposure::EncodeScene(finalColor * SharedData::waterCustomizationSettings.Brightness), isSpecular);
-#		endif
+#			endif
 
-#		if defined(STENCIL)
+#			if defined(STENCIL)
 	float3 viewDirection = normalize(input.WorldPosition.xyz);
 	float3 normal =
 		normalize(cross(ddx_coarse(input.WorldPosition.xyz), ddy_coarse(input.WorldPosition.xyz)));
@@ -1908,7 +1935,7 @@ PS_OUTPUT main(PS_INPUT input)
 	psout.WaterMask = float4(0, 0, VdotN, 0);
 
 	psout.MotionVector = MotionBlur::GetSSMotionVector(input.WorldPosition, input.PreviousWorldPosition);
-#		endif
+#			endif
 
 	return psout;
 }
