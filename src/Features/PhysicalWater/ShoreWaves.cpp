@@ -116,7 +116,7 @@ void ShoreWaves::Deactivate()
 
 float4 ShoreWaves::GetWindow() const
 {
-	return { static_cast<float>(cornerX), static_cast<float>(cornerY), 0.0f, active ? 1.0f : 0.0f };
+	return { static_cast<float>(cornerX), static_cast<float>(cornerY), lastData.Period, active ? 1.0f : 0.0f };
 }
 
 ID3D11ShaderResourceView* ShoreWaves::GetFieldSRV() const
