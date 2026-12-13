@@ -119,6 +119,7 @@ struct RadianceCascades : public Feature
 		float AORadius = 150.0f;             ///< Distance past which a surface no longer darkens the AO, game units.
 		bool LightScene = true;              ///< Apply this result's light and AO in the deferred composite.
 		float Temporal = 0.9f;               ///< Share of last frame kept each frame; averages out the probe jitter.
+		bool MotionDenoise = true;           ///< Blurs indirect light that has little history yet, along the surface.
 		bool FarLayer = true;                ///< Outdoor far layer on Skylighting's grid; needs Skylighting.
 		float FarBounce = 0.2f;              ///< Albedo assumed for the surfaces the far layer bounces sunlight from.
 		bool InteriorLayer = true;           ///< Interior layer: world-space surface cache and probe clipmap.
@@ -285,6 +286,7 @@ private:
 	eastl::unique_ptr<Texture2D> texHistoryStats[2] = { nullptr, nullptr };  ///< Half res frames accumulated and temporal spread; this frame and last.
 	eastl::unique_ptr<Texture2D> texMoment[2] = { nullptr, nullptr };        ///< Half res direction of the near-layer light; this frame and last.
 	eastl::unique_ptr<Texture2D> texPacked = nullptr;                        ///< Full res irradiance + AO for the deferred composite.
+	eastl::unique_ptr<Texture2D> texIrradianceDenoised = nullptr;            ///< Half res near-layer output after the short-history blur, for the upsample only.
 	eastl::unique_ptr<Texture2D> texCascadeEnv[2] = { nullptr, nullptr };    ///< Ping-pong environment light surviving the trace, alongside texCascade.
 	eastl::unique_ptr<Texture2D> texAmbient[2] = { nullptr, nullptr };       ///< Half res share of the environment reaching each pixel; this frame and last.
 	eastl::unique_ptr<Texture2D> texPackedAmbient = nullptr;                 ///< Full res ambient visibility for the deferred composite.
@@ -314,6 +316,7 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> cascadeCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> resolveCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> packCS = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> denoiseCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> downsampleCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> farCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> albedoSplatCS = nullptr;

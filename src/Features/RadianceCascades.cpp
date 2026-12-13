@@ -33,6 +33,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	AORadius,
 	LightScene,
 	Temporal,
+	MotionDenoise,
 	FarLayer,
 	FarBounce,
 	FarSky,
@@ -106,9 +107,10 @@ namespace
 	constexpr const char* kPassInterior = "RadianceCascades::InteriorLayer";
 	constexpr const char* kPassCascades = "RadianceCascades::Cascades";
 	constexpr const char* kPassResolve = "RadianceCascades::Resolve";
+	constexpr const char* kPassDenoise = "RadianceCascades::Denoise";
 	constexpr const char* kPassTracedAO = "RadianceCascades::TracedAO";
 	constexpr const char* kPassPack = "RadianceCascades::Pack";
-	constexpr const char* kPasses[] = { kPassPrep, kPassFar, kPassInterior, kPassCascades, kPassResolve, kPassTracedAO, kPassPack };
+	constexpr const char* kPasses[] = { kPassPrep, kPassFar, kPassInterior, kPassCascades, kPassResolve, kPassDenoise, kPassTracedAO, kPassPack };
 
 	uint HashFrame(uint frame)
 	{
@@ -312,6 +314,9 @@ void RadianceCascades::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("temporal"), "Temporal Smoothing"), &settings.Temporal, 0.0f, 0.95f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("temporal_tooltip"), "How much of the previous frame is kept. Higher hides the probe grid but trails more in motion."));
+	ImGui::Checkbox(T(TKEY("motion_denoise"), "Motion Denoise"), &settings.MotionDenoise);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("motion_denoise_tooltip"), "Smooths indirect light on surfaces just uncovered or entering the screen, until their history builds up."));
 	ImGui::SliderFloat(T(TKEY("traced_ambient"), "Traced Ambient"), &settings.TracedAmbient, 0.0f, 1.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("traced_ambient_tooltip"), "Dims the game's ambient by how much of the sky and surroundings each surface can see, in place of plain AO. Follows IBL or the directional ambient, and Skylighting. 0 turns it off."));
@@ -385,6 +390,7 @@ void RadianceCascades::DrawDebugSection()
 	ImGui::SliderFloat(T(TKEY("view_resize"), "View Resize"), &debugRescale, 0.f, 1.f);
 	BUFFER_VIEWER_NODE(texIrradianceAO[current ^ 1], debugRescale)
 	BUFFER_VIEWER_NODE(texPacked, debugRescale)
+	BUFFER_VIEWER_NODE(texIrradianceDenoised, debugRescale)
 	BUFFER_VIEWER_NODE(texAO[current ^ 1], debugRescale)
 	BUFFER_VIEWER_NODE(texAORaw, debugRescale)
 	BUFFER_VIEWER_NODE(texRadiance, debugRescale)
@@ -412,6 +418,7 @@ void RadianceCascades::SetupResources()
 	texMoment[0] = MakeTexture(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::MomentA");
 	texMoment[1] = MakeTexture(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::MomentB");
 	texPacked = MakeTexture(mainDesc.Width, mainDesc.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::Packed");
+	texIrradianceDenoised = MakeTexture(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::IrradianceDenoised");
 
 	// Radiance keeps a render-target binding so GenerateMips can stand in for the downsample shader;
 	// its per-mip views are made by hand.
@@ -869,6 +876,9 @@ void RadianceCascades::CompileShaders()
 	cascadeCS = compile(L"Data\\Shaders\\RadianceCascades\\CascadeCS.hlsl", environmentDefines);
 	resolveCS = compile(L"Data\\Shaders\\RadianceCascades\\ResolveCS.hlsl");
 	packCS = compile(L"Data\\Shaders\\RadianceCascades\\PackCS.hlsl");
+	denoiseCS = compile(L"Data\\Shaders\\RadianceCascades\\DenoiseCS.hlsl");
+	if (!denoiseCS)
+		logger::warn("[RadianceCascades] The motion denoise shader failed to compile; the upsample reads the resolve directly.");
 	downsampleCS = compile(L"Data\\Shaders\\RadianceCascades\\DownsampleCS.hlsl");
 	if (!downsampleCS)
 		logger::warn("[RadianceCascades] The radiance downsample shader failed to compile; mips fall back to GenerateMips.");
@@ -1309,6 +1319,22 @@ void RadianceCascades::Draw()
 		globals::profiler->EndPass();
 	}
 
+	auto* upsampleSource = irradianceAO;
+	if (LightsScene() && settings.MotionDenoise && denoiseCS) {
+		TracyD3D11Zone(globals::state->tracyCtx, "RadianceCascades - Denoise");
+		globals::profiler->BeginPass(kPassDenoise);
+		ID3D11ShaderResourceView* srvs[] = { irradianceAO->srv.get(), depthNormal->srv.get(), texHistoryStats[current]->srv.get() };
+		ID3D11UnorderedAccessView* uavs[] = { texIrradianceDenoised->uav.get() };
+		context->CSSetShaderResources(0, 3, srvs);
+		context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+		context->CSSetShader(denoiseCS.get(), nullptr, 0);
+		context->Dispatch((workW + 7) / 8, (workH + 7) / 8, 1);
+		unbind();
+		globals::profiler->EndPass();
+		upsampleSource = texIrradianceDenoised.get();
+	} else
+		globals::profiler->MarkPassSkipped(kPassDenoise);
+
 	// Upsample to full resolution for the deferred composite.
 	if (LightsScene()) {
 		const bool runTracedAO = settings.AOSource == kAOTraced && TracedAOAvailable();
@@ -1323,7 +1349,7 @@ void RadianceCascades::Draw()
 		globals::profiler->BeginPass(kPassPack);
 		cb.DetailAO = tracedAO ? 1u : 0u;
 		passCB->Update(&cb, sizeof(cb));
-		ID3D11ShaderResourceView* srvs[] = { Util::GetCurrentSceneDepthSRV(), depthNormal->srv.get(), irradianceAO->srv.get(), REX::W32::AsReal(rts[NORMALROUGHNESS].SRV), texMoment[current]->srv.get(), ambientActive ? texAmbient[current]->srv.get() : nullptr, tracedAO ? texAO[current]->srv.get() : nullptr };
+		ID3D11ShaderResourceView* srvs[] = { Util::GetCurrentSceneDepthSRV(), depthNormal->srv.get(), upsampleSource->srv.get(), REX::W32::AsReal(rts[NORMALROUGHNESS].SRV), texMoment[current]->srv.get(), ambientActive ? texAmbient[current]->srv.get() : nullptr, tracedAO ? texAO[current]->srv.get() : nullptr };
 		ID3D11UnorderedAccessView* uavs[] = { texPacked->uav.get(), ambientActive ? texPackedAmbient->uav.get() : nullptr };
 		context->CSSetShaderResources(0, 7, srvs);
 		context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
