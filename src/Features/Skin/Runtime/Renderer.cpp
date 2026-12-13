@@ -24,7 +24,7 @@ void Skin::Invalidate(bool a_resources)
 void Skin::SetupResources()
 {
 	std::lock_guard lock(mutex);
-	RestoreSampler();
+	RestoreBindings();
 	detailSampler = nullptr;
 	PerGeometryCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<PerGeometryData>(), "Skin::PerGeometryCB");
 	perGeometryUploaded = false;
@@ -297,7 +297,7 @@ void Skin::Prepass()
 {
 	std::lock_guard lock(mutex);
 	const auto characters = SkinCharacters::Get();
-	RestoreSampler();
+	RestoreBindings();
 	const bool open = EditorWindow::GetSingleton()->open;
 	if (editor.open != open) {
 		// Drafts preview only while the editor is open.
@@ -440,7 +440,7 @@ Skin::FaceWeights Skin::GetFaceWeights(RE::BSGeometry* a_geometry)
 	return weights;
 }
 
-void Skin::RestoreSampler()
+void Skin::RestoreBindings()
 {
 	std::lock_guard lock(mutex);
 	if (samplerBound) {
@@ -449,12 +449,18 @@ void Skin::RestoreSampler()
 		savedSampler = nullptr;
 		samplerBound = false;
 	}
+	if (wrinklesBound) {
+		auto* view = savedWrinkleSlot.get();
+		globals::d3d::context->PSSetShaderResources(kWrinkleSlot, 1, &view);
+		savedWrinkleSlot = nullptr;
+		wrinklesBound = false;
+	}
 }
 
 void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 {
 	std::lock_guard lock(mutex);
-	RestoreSampler();
+	RestoreBindings();
 	pendingViews = {};
 	pendingSubsurface = nullptr;
 	pendingWrinkles = nullptr;
@@ -566,7 +572,13 @@ void Skin::SetShaderResources(ID3D11DeviceContext* a_context)
 		a_context->PSSetShaderResources(slots[i], 1, &view);
 	}
 	a_context->PSSetShaderResources(99, 1, &pendingSubsurface);
-	a_context->PSSetShaderResources(100, 1, &pendingWrinkles);
+	// The wrinkle slot is shared (kWrinkleSlot), so it is bound only for a draw that reads it and its view is
+	// put back after the draw. Skin.hlsli reads it only when skinWrinkleParams says a map is bound.
+	if (pendingWrinkles) {
+		a_context->PSGetShaderResources(kWrinkleSlot, 1, savedWrinkleSlot.put());
+		a_context->PSSetShaderResources(kWrinkleSlot, 1, &pendingWrinkles);
+		wrinklesBound = true;
+	}
 	if (pendingViews[2] && detailSampler) {
 		a_context->PSGetSamplers(15, 1, savedSampler.put());
 		auto* sampler = detailSampler.get();
@@ -584,6 +596,6 @@ void Skin::Hooks::SetupGeometry::thunk(RE::BSShader* a_shader, RE::BSRenderPass*
 
 void Skin::Hooks::RestoreGeometry::thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, uint32_t a_flags)
 {
-	globals::features::skin.RestoreSampler();
+	globals::features::skin.RestoreBindings();
 	func(a_shader, a_pass, a_flags);
 }

@@ -36,7 +36,8 @@ namespace Skin
 	// Slices 0-27, one per face weight: how that expression turns the head's model-space normal.
 	// Slices 28-39, for the first 12 weights: how it compresses the skin, as half the compression times the
 	// doubled angle of the compression axis in UV space, and in z half the change in surface area.
-	Texture2DArray<float4> TexSkinWrinkles : register(t100);
+	// Shared with Landscape Seams, which reads it on landscape only (Skin::kWrinkleSlot).
+	Texture2DArray<float4> TexSkinWrinkles : register(t120);
 
 	struct Wrinkles
 	{

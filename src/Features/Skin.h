@@ -49,7 +49,15 @@ struct Skin : Feature
 	void DrawEditorPageActions();
 	void SetShaderResources(ID3D11DeviceContext* a_context);
 	void BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass);
-	void RestoreSampler();
+	/// Puts back the detail sampler and wrinkle-slot view that the last skin draw replaced.
+	void RestoreBindings();
+
+	/**
+	 * @brief Pixel shader slot of the wrinkle map, or a body's mesh position map (Skin::TexSkinWrinkles).
+	 * Every slot is taken by some feature, so this one is shared: no Lighting permutation that can draw skin
+	 * declares it (Landscape Seams reads it on landscape only). Mirrors Skin/Skin.hlsli.
+	 */
+	static constexpr uint32_t kWrinkleSlot = 120;
 
 	struct ExternalWetness
 	{
@@ -273,6 +281,8 @@ private:
 	winrt::com_ptr<ID3D11SamplerState> detailSampler;
 	winrt::com_ptr<ID3D11SamplerState> savedSampler;
 	bool samplerBound = false;
+	winrt::com_ptr<ID3D11ShaderResourceView> savedWrinkleSlot;
+	bool wrinklesBound = false;
 	eastl::unique_ptr<ConstantBuffer> PerGeometryCB;
 	PerGeometryData uploadedPerGeometryData{};
 	bool perGeometryUploaded = false;
