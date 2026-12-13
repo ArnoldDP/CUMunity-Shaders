@@ -27,6 +27,17 @@ namespace PhysicalWater
 	// LightFlags, mirroring PhysicalWater::LightFlags
 	static const uint kLightCaustics = 1u;  // sunlight focused onto the bed by the waves
 	static const uint kLightShafts = 2u;    // shadows falling through the water along the view
+	// ReflectionView, mirroring PhysicalWater::ReflectionView: where the water's reflections come from, for debugging
+	static const uint kReflectionViewNormal = 0u;
+	static const uint kReflectionViewGameCube = 1u;             // the cubemap in CubeMapTex alone: the mirror, or the game's
+	static const uint kReflectionViewGameCubeUnderScreen = 2u;  // that cubemap, with screen-space and traced reflections over it
+	// Near a face's edge a sample's filtering and blurrier mips reach into the neighbouring face, which the mirror must
+	// hold too: within this ratio of the major axis, a minor axis's face counts as read
+	static const float kMirrorEdge = 0.85;
+	// What a wave's reflection meets lies this far away, game units, for where it reads the planar mirror
+	static const float kMirrorParallax = 2048.0;
+	// The planar mirror fades to the cubemaps over this much of clip space at its edges
+	static const float kMirrorEdgeFade = 0.1;
 
 	// Bound only around water draws, by the BSWaterShader technique hooks
 	cbuffer PhysicalWaterCB : register(b7)
@@ -48,6 +59,7 @@ namespace PhysicalWater
 		// The shore waves' field around the camera (ShoreWaves.hlsli): xy = its window's south-west corner, world texels;
 		// z = the period its travel times are measured with, seconds; w = 1 while it runs
 		float4 ShoreWindow;
+		uint ReflectionView;  // kReflectionView*
 	};
 
 	// The current water draw's water body, from its water type's preset (PhysicalWater::SetDrawWaterBody)
@@ -68,7 +80,64 @@ namespace PhysicalWater
 		// The body's waves coming ashore (ShoreWaves::Body): x = waves that have come ashore, looping; y = seconds between
 		// them; z = the body's significant wave height, metres
 		float4 Shore;
+		// The water's mirror (WaterMirror), bound while this draw lies on its plane: the planar view in ReflectionTex, or a
+		// cube in CubeMapTex in place of the game's reflection cubemap. x = 1 when bound; y = the cube's faces holding the
+		// current view, a bit mask in D3D face order (+X, -X, +Y, -Y, +Z, -Z); z = mips to add to a 256-texel cubemap's
+		// for the same blur; w = 1 when planar
+		float4 Mirror;
+		float4 MirrorOrigin;                // xyz = the draw's camera origin less the planar view's, game units; w = share of the target's rows the view filled
+		row_major float4x4 MirrorViewProj;  // the planar view's view-projection, from its camera origin
 	};
+
+	/** True when the draw reads the water's mirror. */
+	bool MirrorBound()
+	{
+		return Mirror.x > 0.5;
+	}
+
+	/** True when the mirror is the planar view in ReflectionTex; CubeMapTex then holds the game's reflection cubemap. */
+	bool MirrorPlanar()
+	{
+		return Mirror.w > 0.5;
+	}
+
+	/**
+	 * Where the planar mirror holds the reflection R of view ray V from the water at P, camera-relative, and how much of it.
+	 * The mirrored camera sees P along the flat water's reflection of V, R0, so flat water reads it at P. A wave's R
+	 * leaves that ray by R - R0, which for what lies kMirrorParallax away moves the point read by as much times that.
+	 * @return 1 inside the mirror's view, fading to 0 at its edges and beyond
+	 */
+	float MirrorPlanarUv(float3 P, float3 V, float3 R, out float2 uv)
+	{
+		const float3 R0 = float3(V.xy, abs(V.z));
+		const float4 clip = mul(MirrorViewProj, float4(P + MirrorOrigin.xyz + (R - R0) * kMirrorParallax, 1.0));
+		// A point behind the mirrored camera is put off its view
+		const float2 ndc = clip.w > 1e-3 ? clip.xy / clip.w : 2.0;
+		// The view fills the target's top rows
+		uv = (float2(0.5, -0.5) * ndc + 0.5) * float2(1.0, MirrorOrigin.w);
+		const float2 edge = saturate((1.0 - abs(ndc)) / kMirrorEdgeFade);
+		return edge.x * edge.y;
+	}
+
+	/** True when the mirror holds every face a sample along R reads. */
+	bool MirrorHolds(float3 R)
+	{
+		const float3 a = abs(R);
+		const float major = max(a.x, max(a.y, a.z));
+		const bool3 read = a >= major * kMirrorEdge;
+		uint needed = 0u;
+		needed |= read.x ? (R.x >= 0.0 ? 1u : 2u) : 0u;
+		needed |= read.y ? (R.y >= 0.0 ? 4u : 8u) : 0u;
+		needed |= read.z ? (R.z >= 0.0 ? 16u : 32u) : 0u;
+		return (needed & ~uint(Mirror.y)) == 0u;
+	}
+
+	/** The mirror's mip for a 256-texel cubemap's lod: its full resolution for a mirror-smooth surface, the same blur
+	 * for a rough one. */
+	float MirrorLod(float cubemapLod)
+	{
+		return cubemapLod + Mirror.z * saturate(cubemapLod);
+	}
 
 	// xy = slope, z = mean squared slope (its mips give the slope variance), w = foam
 	Texture2DArray<float4> Slope : register(t112);
