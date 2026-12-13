@@ -3252,6 +3252,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if defined(DEFERRED) && defined(LLF_CONTACT_SHADOWS)
 	float contactShadowStrengthScale = 0.0;
 	const uint contactShadowSteps = LightLimitFix::GetContactShadowSteps(viewPosition.z, contactShadowStrengthScale);
+	const float contactShadowBackground = Color::RGBToLuminance(dirLightColor) * saturate(dirLightAngle) * dirDetailedShadow + Color::RGBToLuminance(Color::Ambient(max(0, mul(DirectionalAmbient, float4(worldNormal.xyz, 1.0)))));
 #			endif
 
 	[loop] for (uint lightIndex = 0; lightIndex < totalLightCount; lightIndex++)
@@ -3316,10 +3317,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float lightAngle = dot(shadowGateNormal, normalizedLightDirection.xyz);
 
 #			if defined(DEFERRED) && defined(LLF_CONTACT_SHADOWS)
-		[branch] if (contactShadowSteps > 0 && shadowComponent > 0.0 && lightAngle > 0.0 && !(light.lightFlags & LightLimitFix::LightFlags::Simple))
+		const float contactShadowWeight = LightLimitFix::GetContactShadowLightWeight(Color::RGBToLuminance(lightColor) * lightAngle, contactShadowBackground);
+		[branch] if (contactShadowSteps > 0 && contactShadowWeight > 0.0 && shadowComponent > 0.0 && lightAngle > 0.0 && !(light.lightFlags & LightLimitFix::LightFlags::Simple))
 		{
 			float3 lightVectorVS = mul((float3x3)FrameBuffer::CameraView, lightDirection);
-			float contactShadow = LightLimitFix::ContactShadows(LinearSampler, visibleViewPosition, screenNoise, lightVectorVS, lightDist, contactShadowSteps, contactShadowStrengthScale);
+			float contactShadow = LightLimitFix::ContactShadows(LinearSampler, visibleViewPosition, screenNoise, lightVectorVS, lightDist, contactShadowSteps, contactShadowStrengthScale * contactShadowWeight);
 			shadowComponent *= contactShadow;
 			lightShadow *= contactShadow;
 		}

@@ -1052,11 +1052,23 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 #	endif
 
-#	if !defined(LIGHTING) && defined(VC) && defined(TEXCOORD) && defined(NORMALS) && defined(TEXTURE) && defined(FALLOFF) && defined(SOFT)
+#	if !defined(LIGHTING) && defined(VC) && defined(TEXCOORD) && defined(TEXTURE) && defined(SOFT)
+#		if defined(NORMALS) && defined(FALLOFF)
 	bool applyViewRayShadow = Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToAlpha && lightingInfluence == 1.0;
-#		if defined(EFFECTS11) && defined(IS_VOLUMETRIC_FOG)
+#			if defined(EFFECTS11) && defined(IS_VOLUMETRIC_FOG)
 	// The fog block above already shadowed it
 	applyViewRayShadow = applyViewRayShadow && !isEnbVolumetricFog;
+#			endif
+#		else
+	bool applyViewRayShadow = false;
+#		endif
+	float3 authoredColor = baseColor.xyz;
+#		if defined(PARTICLES) && !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL) && !defined(MEMBRANE) && !defined(BLOOD) && !defined(PROJECTED_UV)
+	// A soft, plain-textured particle that asks for scene lighting (chimney smoke, steam) is lit like the smoke above; its emissive tint fades to grey with the influence.
+	if (lightingInfluence > 0.0 && GetEffectClass() == EffectClass::Particle) {
+		applyViewRayShadow = true;
+		authoredColor = baseTexColor.xyz * ColorManagement::SRGBToWorking(input.Color).xyz * lerp(BaseColor.xyz, Color::RGBToLuminance(BaseColor.xyz), lightingInfluence);
+	}
 #		endif
 	if (applyViewRayShadow) {
 		// One call site: each GetShadowedSceneLight inlines the whole view-ray shadow loop.
@@ -1064,10 +1076,10 @@ PS_OUTPUT main(PS_INPUT input)
 		const float3 shadowedLight = GetShadowedSceneLight(sceneLight, input.WorldPosition.xyz, input.Position.xy, nativeDepth, shadowVariance);
 #		if defined(PHYSICAL_SKY)
 		if (SharedData::physSkyData.enabled && SharedData::physSkyData.lightSkyStatics)
-			lightColor = baseColor.xyz * Color::RGBToLuminance(shadowedLight) * SharedData::physSkyData.skyStaticsBrightness / Math::PI;
+			lightColor = authoredColor * Color::RGBToLuminance(shadowedLight) * SharedData::physSkyData.skyStaticsBrightness / Math::PI;
 		else
 #		endif
-			lightColor = baseColor.xyz * Color::RGBToLuminance(propertyColor) * Color::RGBToLuminance(shadowedLight) / max(Color::RGBToLuminance(sceneLight), EPSILON_DIVISION) * GetAuthoredColorScale(sceneLight);
+			lightColor = authoredColor * Color::RGBToLuminance(propertyColor) * Color::RGBToLuminance(shadowedLight) / max(Color::RGBToLuminance(sceneLight), EPSILON_DIVISION) * GetAuthoredColorScale(sceneLight);
 	}
 #	endif
 

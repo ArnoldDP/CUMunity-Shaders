@@ -163,7 +163,7 @@ void LightLimitFix::DrawSettings()
 
 		ImGui::Checkbox(T(TKEY("contact_shadow_back_faces"), "Measure Object Thickness"), &settings.ContactShadowBackFaces);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("contact_shadow_back_faces_tooltip"), "Draws the back of every nearby object into a second depth buffer, so rays know where each object really ends.\nRemoves shadows cast by empty space behind thin objects. Costs a second depth pass."));
+			ImGui::Text("%s", T(TKEY("contact_shadow_back_faces_tooltip"), "Draws the back of every object near a light into a second depth buffer, so rays know where each object really ends.\nRemoves shadows cast by empty space behind thin objects. Costs a second depth pass."));
 		}
 
 		ImGui::SliderFloat(T(TKEY("contact_shadow_thickness"), "Thickness"), &settings.ContactShadowDepthThickness, 1.0f, 128.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
@@ -178,7 +178,7 @@ void LightLimitFix::DrawSettings()
 		if (ImGui::Combo(T(TKEY("contact_shadow_edge_quality"), "Edge Quality"), &edgeQualityIndex, edgeQualityOptions, 3))
 			settings.ContactShadowSubSamples = edgeQualityIndex == 0 ? 1u : (edgeQualityIndex == 1 ? 2u : 4u);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("contact_shadow_edge_quality_tooltip"), "Rays traced per pixel, each starting from a different sub-pixel position. Edge pixels get partial coverage instead of being fully lit or fully shadowed, which removes the stair-stepped edges on faces and other close-up surfaces. 4x costs four times the contact shadow march, which only runs where a ray can hit something."));
+			ImGui::Text("%s", T(TKEY("contact_shadow_edge_quality_tooltip"), "Rays traced per pixel, each starting from a different sub-pixel position. Edge pixels get partial coverage instead of being fully lit or fully shadowed, which removes the stair-stepped edges on faces and other close-up surfaces. 4x traces two rays per pixel and the other two only where those disagree, so it costs between two and four times the contact shadow march, which only runs where a ray can hit something."));
 		}
 	}
 
@@ -872,6 +872,13 @@ void LightLimitFix::UpdateLights()
 	auto context = globals::d3d::context;
 
 	lightCount = std::min((uint)lightsData.size(), MAX_LIGHTS);
+
+	BackFaceDepth::ClearLights();
+	for (uint32_t i = 0; i < lightCount; ++i) {
+		const auto& light = lightsData[i];
+		if (light.lightFlags.none(LightFlags::Simple, LightFlags::Disabled))
+			BackFaceDepth::AddLight(eyePositionCached + RE::NiPoint3(light.positionWS.data.x, light.positionWS.data.y, light.positionWS.data.z), light.radius);
+	}
 
 	D3D11_MAPPED_SUBRESOURCE mapped;
 	DX::ThrowIfFailed(context->Map(lights->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));

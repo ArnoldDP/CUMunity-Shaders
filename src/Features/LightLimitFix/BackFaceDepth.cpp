@@ -32,7 +32,15 @@ namespace BackFaceDepth
 		const RE::NiBound* passBound = nullptr;
 		bool passSkipped = false;
 
+		struct LightSphere
+		{
+			RE::NiPoint3 center;
+			float radius;
+		};
+		std::vector<LightSphere> lightSpheres;
+
 		constexpr float CullMargin = 512.0f;
+		constexpr float LightMargin = 128.0f;
 
 		bool IsEnabled()
 		{
@@ -220,7 +228,17 @@ namespace BackFaceDepth
 			passSkipped = false;
 			eyePosition = Util::GetEyePosition();
 			cullDistance = globals::features::lightLimitFix.settings.ContactShadowMaxDistance + CullMargin;
-			return IsEnabled() && globals::shaderCache->IsEnabled() && EnsureResources();
+			return IsEnabled() && !lightSpheres.empty() && globals::shaderCache->IsEnabled() && EnsureResources();
+		}
+
+		bool TouchesLight(const RE::NiBound& a_bound)
+		{
+			for (const auto& light : lightSpheres) {
+				const float reach = light.radius + a_bound.radius + LightMargin;
+				if (a_bound.center.GetSquaredDistance(light.center) <= reach * reach)
+					return true;
+			}
+			return false;
 		}
 
 		void TrackPass(RE::BSRenderPass* a_pass)
@@ -243,7 +261,7 @@ namespace BackFaceDepth
 				return true;
 			if (!passBound || !(passBound->radius > 0.0f))
 				return false;
-			return passBound->center.GetDistance(eyePosition) - passBound->radius > cullDistance;
+			return passBound->center.GetDistance(eyePosition) - passBound->radius > cullDistance || !TouchesLight(*passBound);
 		}
 
 		void DrawBackFaces(ID3D11DeviceContext* a_context, UINT a_indexCount, UINT a_startIndexLocation, INT a_baseVertexLocation, void (*a_draw)(ID3D11DeviceContext*, UINT, UINT, INT))
@@ -356,6 +374,16 @@ namespace BackFaceDepth
 	uint32_t GetLastCulledCount()
 	{
 		return lastCulledCount;
+	}
+
+	void ClearLights()
+	{
+		lightSpheres.clear();
+	}
+
+	void AddLight(const RE::NiPoint3& a_center, float a_radius)
+	{
+		lightSpheres.push_back({ a_center, a_radius });
 	}
 
 	void Bind(ID3D11DeviceContext* a_context)

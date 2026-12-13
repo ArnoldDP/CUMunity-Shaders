@@ -1182,6 +1182,10 @@ namespace Hooks
 
 		static uint64_t Register(RE::BSGraphics::BSShaderAccumulator* accum, RE::NiAVObject* object, uint64_t flags)
 		{
+			const auto& interiorSun = globals::features::interiorSun;
+			if (interiorSun.CullsToWindowShafts() && HiZOcclusion::GetPassKind(static_cast<uint32_t>(accum->GetRuntimeData().renderMode)) == HiZOcclusion::kSunShadowPass && interiorSun.IsOutsideWindowShafts(accum->camera, object))
+				return 0;
+
 			auto& hiz = globals::features::hiZOcclusion;
 			if (hiz.loaded && hiz.settings.enableHiZCulling) {
 				const auto renderMode = static_cast<uint32_t>(accum->GetRuntimeData().renderMode);

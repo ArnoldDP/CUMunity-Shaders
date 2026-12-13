@@ -15,8 +15,14 @@ namespace BackFaceDepth
 	/** @brief Number of draws the previous depth prepass replayed into the back-face depth. */
 	[[nodiscard]] uint32_t GetLastDrawCount();
 
-	/** @brief Number of draws the previous depth prepass skipped as landscape or beyond the contact-shadow range. */
+	/** @brief Number of draws the previous depth prepass skipped as landscape, beyond the contact-shadow range or outside every light. */
 	[[nodiscard]] uint32_t GetLastCulledCount();
+
+	/** @brief Empties the list of lights that trace contact shadows. */
+	void ClearLights();
+
+	/** @brief Adds a light that traces contact shadows; the next depth prepass only replays draws its sphere reaches. */
+	void AddLight(const RE::NiPoint3& a_center, float a_radius);
 
 	/** @brief Binds the back-face depth to the Lighting pixel shader, or clears the slot when it is unavailable. */
 	void Bind(ID3D11DeviceContext* a_context);

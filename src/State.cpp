@@ -47,6 +47,7 @@
 #include "PostProcessingMode.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "ShaderCache.h"
+#include "ShaderTools/LegacyGraphicsCompatibility.h"
 #include "TruePBR.h"
 #include "Utils/FileSystem.h"
 #include "Utils/SettingsCatalog.h"
@@ -421,7 +422,10 @@ void State::Debug()
 
 	if (currentShader && updateShader && AnnotateDraws()) {
 		BeginPerfEvent(std::format("Draw: CS {}::{:x}::{}", magic_enum::enum_name(currentShader->shaderType.get()), permutationData.PixelShaderDescriptor, currentShader->fxpFilename));
-		SetPerfMarker(std::format("Defines: {}", SIE::ShaderCache::GetDefinesString(*currentShader, permutationData.PixelShaderDescriptor)));
+		auto definesDescriptor = permutationData.PixelShaderDescriptor;
+		if (currentShader->shaderType.get() == RE::BSShader::Type::Utility && LegacyGraphicsCompatibility::IsLegacyVersion())
+			definesDescriptor = LegacyGraphicsCompatibility::NormalizeLegacyUtilityDescriptor(definesDescriptor);
+		SetPerfMarker(std::format("Defines: {}", SIE::ShaderCache::GetDefinesString(*currentShader, definesDescriptor)));
 		EndPerfEvent();
 	}
 }

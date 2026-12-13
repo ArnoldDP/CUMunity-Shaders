@@ -231,9 +231,13 @@ namespace LightLimitFix
 
 	static const float CONTACT_SHADOW_MAX_MEASURED_THICKNESS = 4096.0;
 
+	// Share of the sun and sky light on a pixel below which a local light's shadow cannot be seen, and the share it reaches full strength at.
+	static const float CONTACT_SHADOW_MIN_LIGHT_SHARE = 0.005;
+	static const float CONTACT_SHADOW_FULL_LIGHT_SHARE = 0.02;
+
 	Texture2D<float> ContactShadowBackDepth : register(t29);
 
-	// Rotated-grid sub-pixel offsets in pixels; 2x uses entries 0 and 2.
+	// Rotated-grid sub-pixel offsets in pixels; 2x uses entries 0 and 2, 4x adds 1 and 3 where those two disagree.
 	static const float2 CONTACT_SHADOW_SUBSAMPLE_OFFSETS[4] = {
 		float2(-0.375, -0.125),
 		float2(0.125, -0.375),
@@ -284,25 +288,26 @@ namespace LightLimitFix
 		return length(ray.uvDelta * ray.tMax * pixelScale);
 	}
 
-	float3 GetContactShadowSceneDepths(SamplerState samp, float2 uv, bool backFaces)
+	float2 GetContactShadowSceneDepths(SamplerState samp, float2 uv, out float2 gatherUV, out uint nearestIndex)
 	{
 		const float2 texel = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(uv) * SharedData::BufferDim.xy - 0.5;
 		const float2 maxBase = floor(FrameBuffer::DynamicResolutionParams1.xy * SharedData::BufferDim.xy) - 2.0;
 		const float2 base = clamp(floor(texel), 0.0, maxBase);
 		const float2 weight = saturate(texel - base);
-		const float2 gatherUV = (base + 1.0) * SharedData::BufferDim.zw;
+		gatherUV = (base + 1.0) * SharedData::BufferDim.zw;
 
 		const float4 depths = SharedData::DepthTexture.GatherRed(samp, gatherUV);
 		const float filtered = lerp(lerp(depths.w, depths.z, weight.x), lerp(depths.x, depths.y, weight.x), weight.y);
-		const uint nearestIndex = weight.x < 0.5 ? (weight.y < 0.5 ? 3 : 0) : (weight.y < 0.5 ? 2 : 1);
+		nearestIndex = weight.x < 0.5 ? (weight.y < 0.5 ? 3 : 0) : (weight.y < 0.5 ? 2 : 1);
 		const float nearest = depths[nearestIndex];
 
-		float back = nearest;
-		[branch] if (backFaces)
-			back = ContactShadowBackDepth.GatherRed(samp, gatherUV)[nearestIndex];
+		const float2 linearDepths = SharedData::GetScreenDepths(float4(filtered, nearest, 0, 0)).xy;
+		return float2(max(linearDepths.x, linearDepths.y), min(linearDepths.x, linearDepths.y));
+	}
 
-		const float3 linearDepths = SharedData::GetScreenDepths(float4(filtered, nearest, back, 0)).xyz;
-		return float3(max(linearDepths.x, linearDepths.y), min(linearDepths.x, linearDepths.y), linearDepths.z);
+	float GetContactShadowBackDepth(SamplerState samp, float2 gatherUV, uint nearestIndex)
+	{
+		return SharedData::GetScreenDepth(ContactShadowBackDepth.GatherRed(samp, gatherUV)[nearestIndex]);
 	}
 
 	// Screen-space contact shadow for a local light: marches the depth buffer from the shaded
@@ -336,35 +341,49 @@ namespace LightLimitFix
 				const float2 pixelUV = rcp(FrameBuffer::DynamicResolutionParams1.xy * SharedData::BufferDim.xy);
 				const float2x2 subSampleRotation = GetShadowRotationMatrix(noise);
 				float occlusionSum = 0.0;
+				uint hits = 0;
+				uint traced = 0;
 				[loop] for (uint s = 0; s < subSamples; s++)
 				{
+					if (s == 2 && hits != 1)
+						break;
 					float2 uvOrigin = ray.uvOrigin;
 					[branch] if (subSamples > 1)
-						uvOrigin += mul(CONTACT_SHADOW_SUBSAMPLE_OFFSETS[(subSamples == 2 ? s * 2 : s) & 3], subSampleRotation) * pixelUV;
+						uvOrigin += mul(CONTACT_SHADOW_SUBSAMPLE_OFFSETS[(subSamples == 2 ? s * 2 : (s << 1 | s >> 1)) & 3], subSampleRotation) * pixelUV;
+					traced++;
 					const float jitter = 1.0 - frac(noise + float(s) * 0.3819660113);
 					float previousRayDepth = originDepth;
 					[loop] for (uint i = 0; i < marchSteps; i++)
 					{
 						const float t = GetContactShadowRayT(ray, uStart + (float(i) + jitter) * uScale);
 						const float rayDepth = GetContactShadowRayDepth(ray, t);
-						const float3 sceneDepths = GetContactShadowSceneDepths(samp, uvOrigin + ray.uvDelta * t, backFaces);
+						float2 gatherUV;
+						uint nearestIndex;
+						const float2 sceneDepths = GetContactShadowSceneDepths(samp, uvOrigin + ray.uvDelta * t, gatherUV, nearestIndex);
 						const float stepDepth = abs(rayDepth - previousRayDepth);
 						previousRayDepth = rayDepth;
 
-						const float backSlack = sceneDepths.z * sceneDepths.z * depthBias;
-						const float backThickness = sceneDepths.z - sceneDepths.y;
-						const bool measured = backFaces && backThickness > -backSlack && backThickness < CONTACT_SHADOW_MAX_MEASURED_THICKNESS;
-						const float tolerance = max(measured ? max(backThickness, 0.0) + backSlack : thickness, stepDepth);
-
-						const bool behindSurface = rayDepth > sceneDepths.x * (1.0 + sceneDepths.x * depthBias);
-						const bool withinThickness = rayDepth - sceneDepths.y < tolerance;
-						if (sceneDepths.y > CONTACT_SHADOW_FIRST_PERSON_MAX_DEPTH && behindSurface && withinThickness) {
-							occlusionSum += saturate((1.0 - t) * CONTACT_SHADOW_RAY_END_FADE);
-							break;
+						// The back-face depth only decides a ray that is already behind a surface, so open rays never fetch it.
+						[branch] if (sceneDepths.y > CONTACT_SHADOW_FIRST_PERSON_MAX_DEPTH && rayDepth > sceneDepths.x * (1.0 + sceneDepths.x * depthBias))
+						{
+							float tolerance = thickness;
+							[branch] if (backFaces)
+							{
+								const float back = GetContactShadowBackDepth(samp, gatherUV, nearestIndex);
+								const float backSlack = back * back * depthBias;
+								const float backThickness = back - sceneDepths.y;
+								if (backThickness > -backSlack && backThickness < CONTACT_SHADOW_MAX_MEASURED_THICKNESS)
+									tolerance = max(backThickness, 0.0) + backSlack;
+							}
+							if (rayDepth - sceneDepths.y < max(tolerance, stepDepth)) {
+								occlusionSum += saturate((1.0 - t) * CONTACT_SHADOW_RAY_END_FADE);
+								hits++;
+								break;
+							}
 						}
 					}
 				}
-				occlusion = footprintFade * occlusionSum / float(subSamples);
+				occlusion = footprintFade * occlusionSum / float(traced);
 			}
 		}
 
@@ -381,6 +400,12 @@ namespace LightLimitFix
 	float3 GetVisibleSurfacePosition(float3 viewPosition, float2 pixelPosition)
 	{
 		return GetVisibleSurfacePositionFromDepth(viewPosition, SharedData::GetScreenDepth(SharedData::DepthTexture.Load(int3(pixelPosition, 0)).x));
+	}
+
+	float GetContactShadowLightWeight(float lightLuminance, float backgroundLuminance)
+	{
+		const float share = lightLuminance / max(backgroundLuminance, 1e-6);
+		return saturate((share - CONTACT_SHADOW_MIN_LIGHT_SHARE) / (CONTACT_SHADOW_FULL_LIGHT_SHARE - CONTACT_SHADOW_MIN_LIGHT_SHARE));
 	}
 
 	uint GetContactShadowSteps(float viewDepth, out float strengthScale)
