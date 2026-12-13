@@ -1,0 +1,308 @@
+{
+    "requires": ["Lux.esp"],
+    "rules": [
+        {
+            "profile": "Candle",
+            "lights": [
+                "Lux_ApocryphaFakeFlicker",
+                "Lux_defaultFakeBrucaFlicker",
+                "Lux_defaultFakeBrucaFlickerNS",
+                "Lux_defaultFakeFlicker",
+                "Lux_defaultFakeFlickerDesat",
+                "Lux_defaultFakeFlickerDesatNS",
+                "Lux_defaultFakeFlickerNS",
+                "Lux_dwemerFakeFlicker",
+                "Lux_dwemerFakeFlickerNS",
+                "Lux_DwemerRuinsFakeFlicker",
+                "Lux_DwemerRuinsFakeFlickerNS",
+                "Lux_FakeFlicker",
+                "Lux_FakeFlickerDesatGrey",
+                "Lux_FakeFlickerLargeNS",
+                "Lux_FakeFlickerNS",
+                "Lux_FarmFakeFlicker",
+                "Lux_FarmFakeFlickerNS",
+                "Lux_FarmFakeFlickerSmallNS",
+                "Lux_FortFakeFlicker",
+                "Lux_FortFakeFlickerDesat",
+                "Lux_FortFakeFlickerDesatNS",
+                "Lux_FortFakeFlickerNPS",
+                "Lux_FortFakeFlickerNS",
+                "Lux_IceFakeFlicker",
+                "Lux_IceFakeFlickerDesat",
+                "Lux_IceFakeFlickerDesatNS",
+                "Lux_IceFakeFlickerNS",
+                "Lux_MineFakeFlicker",
+                "Lux_MineFakeFlickerDesat",
+                "Lux_MineFakeFlickerDesatNS",
+                "Lux_MineFakeFlickerNS",
+                "Lux_NorthFakeFlicker",
+                "Lux_NorthFakeFlickerDesat",
+                "Lux_NorthFakeFlickerDesatNS",
+                "Lux_NorthFakeFlickerNS",
+                "Lux_RiftenFakeFlicker",
+                "Lux_RiftenFakeFlickerDesat",
+                "Lux_RiftenFakeFlickerDesatNS",
+                "Lux_RiftenFakeFlickerNS",
+                "Lux_RuinsFakeFlicker",
+                "Lux_RuinsFakeFlickerDesat",
+                "Lux_RuinsFakeFlickerDesatNS",
+                "Lux_RuinsFakeFlickerNS",
+                "Lux_SolitudeFakeFlicker",
+                "Lux_SolitudeFakeFlickerDesat",
+                "Lux_SolitudeFakeFlickerDesatNS",
+                "Lux_SolitudeFakeFlickerNS",
+                "Lux_WindhelmFakeFlicker",
+                "Lux_WindhelmFakeFlickerDesat",
+                "Lux_WindhelmFakeFlickerDesatNS",
+                "Lux_WindhelmFakeFlickerNS",
+                "MLOS_candlelight_DUPLICATE002"
+            ]
+        },
+        {
+            "profile": "Candle",
+            "flames": 3,
+            "lights": [
+                "Lux_ChandelierSmallFlickerNS",
+                "Lux_FarmChandelierFlickerShadowSmallHalf",
+                "Lux_FarmChandelierFlickerSmallShadow",
+                "Lux_SolitudeCandelabreNS"
+            ]
+        },
+        {
+            "profile": "Candle",
+            "flames": 6,
+            "lights": [
+                "Lux_ChandelierFlicker",
+                "Lux_ChandelierFlickerHalfShadow",
+                "Lux_ChandelierFlickerNS",
+                "Lux_DefaultChandelierNS",
+                "Lux_FarmChandelierFlicker",
+                "Lux_FarmChandelierFlickerNS",
+                "Lux_FarmChandelierFlickerShadowHalf",
+                "Lux_FarmChandelierFlickerShadowMediumHalf",
+                "Lux_NorthChandelierFlicker",
+                "Lux_NorthChandelierFlickerNS",
+                "Lux_RiftenChandelierFlicker",
+                "Lux_RiftenChandelierFlickerHalf",
+                "Lux_RiftenChandelierFlickerMediumHalf",
+                "Lux_RiftenChandelierFlickerNS",
+                "Lux_SolitudeChandelierFlicker",
+                "Lux_SolitudeChandelierFlickerClose",
+                "Lux_SolitudeChandelierFlickerDesat",
+                "Lux_SolitudeChandelierFlickerHalf",
+                "Lux_SolitudeChandelierFlickerNS",
+                "Lux_ThievesChandelierFlicker",
+                "Lux_ThievesChandelierFlickerNS",
+                "Lux_WindhelmChandelierFlicker",
+                "Lux_WindhelmChandelierFlickerNS"
+            ]
+        },
+        {
+            "profile": "Candle",
+            "flames": 8,
+            "lights": [
+                "Lux_ChandelierLargeFlickerNS",
+                "Lux_DefaultChandelierLarge",
+                "Lux_FarmChandelierFlickerLargeShadow",
+                "Lux_RiftenChandelierFlickerLargeShadow",
+                "Lux_RiftenChandelierFlickerLargeShadowHalf",
+                "Lux_ThievesChandelierFlickerLarge",
+                "Lux_ThievesChandelierFlickerLargeNS",
+                "Lux_ThievesChandelierFlickerLargeShadow"
+            ]
+        },
+        {
+            "profile": "Candle",
+            "flames": 12,
+            "lights": [
+                "Lux_ChandelierXLargeFlickerNS",
+                "Lux_RiftenChandelierFlickerXLShadowHalf"
+            ]
+        },
+        {
+            "profile": "Candle",
+            "flames": 16,
+            "lights": ["Lux_ChandelierXXLargeFlickerNS"]
+        },
+        {
+            "profile": "Lantern",
+            "lights": [
+                "Lux_DefaultLantern",
+                "Lux_DefaultLanternNS",
+                "Lux_DwemerRuinsHangingLanternDesat",
+                "Lux_DwemerRuinsHangingLanternDesatNS",
+                "Lux_FarmDunmerLanterns",
+                "Lux_FarmDunmerLanternsNS",
+                "Lux_FarmHangingLanternDesat",
+                "Lux_FarmHangingLanternDesatNS",
+                "Lux_FarmLantern",
+                "Lux_FarmLanternNS",
+                "Lux_FortHangingLanternDesat",
+                "Lux_FortHangingLanternDesatNS",
+                "Lux_IceHangingLanternDesat",
+                "Lux_IceHangingLanternDesatNS",
+                "Lux_MineHangingLanternDesat",
+                "Lux_MineHangingLanternDesatNoPorNS",
+                "Lux_MineHangingLanternDesatNS",
+                "Lux_RiftenLanternDesat",
+                "Lux_RiftenLanternDesatNS",
+                "Lux_RuinsHangingLanternDesat",
+                "Lux_RuinsHangingLanternDesatNS",
+                "Lux_SolitudeHangingLanternDesat",
+                "Lux_SolitudeHangingLanternDesatNS",
+                "Lux_WindhelmLanternDesat"
+            ]
+        },
+        {
+            "profile": "Torch",
+            "lights": [
+                "Lux_DefaultTorch",
+                "Lux_DefaultTorch01_Fast",
+                "Lux_DefaultTorch01_FastNS",
+                "Lux_DefaultTorchNS",
+                "Lux_DwemerRuinsTorch01_Fast",
+                "Lux_DwemerRuinsTorch01_FastNS",
+                "Lux_DwemerTorch01_Fast",
+                "Lux_DwemerTorch01_FastNS",
+                "Lux_FortTorch01_Fast",
+                "Lux_FortTorch01_FastNS",
+                "Lux_IceTorch01_Fast",
+                "Lux_IceTorch01_FastNS",
+                "Lux_Mineorch01_FastNS",
+                "Lux_MineTorch01_Fast",
+                "Lux_MineTorch01_FastNS",
+                "Lux_RuinsTorch01_Fast",
+                "Lux_RuinsTorch01_FastNS",
+                "Lux_WindhelmTorch",
+                "Lux_WindhelmTorchNS"
+            ]
+        },
+        {
+            "profile": "Brazier",
+            "lights": [
+                "Lux_ApocryphaBrazierNS",
+                "Lux_DefaultBazier",
+                "Lux_DefaultBazierClip",
+                "Lux_DefaultBazierFlicker",
+                "Lux_DefaultBazierFlickerNoClip",
+                "Lux_DefaultBazierFlickerNS",
+                "Lux_DefaultBazierNS",
+                "Lux_DefaultRedBazier",
+                "Lux_DefaultRedBazierNS",
+                "Lux_DwemerBazierFlicker",
+                "Lux_DwemerBazierFlickerNS",
+                "Lux_DwemerRuinsBazierFlicker",
+                "Lux_DwemerRuinsBazierFlickerHot",
+                "Lux_DwemerRuinsBazierFlickerNS",
+                "Lux_DwemerRuinsBazierFlickerNSHot",
+                "Lux_DwemerRuinsBazierFlickerNSSlowBurn",
+                "Lux_DwemerRuinsBazierFlickerSlowBurn",
+                "Lux_DwemerRuinsBazierFlickerSpot",
+                "Lux_FortBazierFlicker",
+                "Lux_FortBazierFlickerNS",
+                "Lux_IceBazierFlicker",
+                "Lux_IceBazierFlickerNS",
+                "Lux_MineBazierFlicker",
+                "Lux_MineBazierFlickerNS",
+                "Lux_RuinsBazierFlicker",
+                "Lux_RuinsBazierFlickerNS",
+                "Lux_ThievesBazierFlicker",
+                "Lux_ThievesBazierFlickerNS"
+            ]
+        },
+        {
+            "profile": "Campfire",
+            "lights": [
+                "Lux_CookingPotNS",
+                "Lux_DefaultEmberFireOmni",
+                "Lux_DefaultEmberFireOmniNS",
+                "Lux_DwemerRuinsEmberFireOmni",
+                "Lux_DwemerRuinsEmberFireOmniNS",
+                "Lux_EmberFireOmni",
+                "Lux_EmberFireOmniHalf",
+                "Lux_EmberFireOmniNS",
+                "Lux_FarmEmberFireOmni",
+                "Lux_FarmEmberFireOmniHalf",
+                "Lux_FarmEmberFireOmniNS",
+                "Lux_FortEmberFireOmni",
+                "Lux_FortEmberFireOmniNS",
+                "Lux_IceEmberFireOmni",
+                "Lux_IceEmberFireOmniNS",
+                "Lux_MarkarthEmberFireOmni",
+                "Lux_MineEmberFireOmni",
+                "Lux_MineEmberFireOmniNoPor",
+                "Lux_MineEmberFireOmniNS",
+                "Lux_MineEmberFireOmniNSNoPor",
+                "Lux_MineEmberFireOmniStill",
+                "Lux_NorthEmberFireOmni",
+                "Lux_NorthEmberFireOmniNS",
+                "Lux_RiftenEmberFireNS",
+                "Lux_RiftenEmberFireOmni",
+                "Lux_RiftenEmberFireOmniHalf",
+                "Lux_RiftenEmberFireOmniNS",
+                "Lux_RuinsEmberFireOmni",
+                "Lux_RuinsEmberFireOmniFast",
+                "Lux_RuinsEmberFireOmniNS",
+                "Lux_RuinsEmberFireOmniNSSlow",
+                "Lux_RuinsEmberFireOmniSlow",
+                "Lux_RuinsEmberFireSaintsSovnOmni",
+                "Lux_RuinsEmberFireSaintsSovnOmniNS",
+                "Lux_RuinsEmberFireSovnOmni",
+                "Lux_RuinsEmberFireSovnOmniNS",
+                "Lux_SolitudeCookingPot",
+                "Lux_SolitudeEmberFireHalf",
+                "Lux_SolitudeEmberFireOmni",
+                "Lux_SolitudeEmberFireOmniNS",
+                "Lux_ThievesEmberFireOmni",
+                "Lux_WindhelmEmberFireOmni",
+                "Lux_WindhelmEmberFireOmniNS",
+                "Lux_WindhelmEmberFireSpot"
+            ]
+        },
+        {
+            "profile": "Campfire",
+            "flames": 1.5,
+            "lights": ["Lux_EmberFireMediumOmni"]
+        },
+        {
+            "profile": "Campfire",
+            "flames": 2,
+            "lights": [
+                "Lux_DefaultEmberFireOmniLarge",
+                "Lux_EmberFireLargeOmni",
+                "Lux_FarmEmberFireLargeOmni"
+            ]
+        },
+        {
+            "profile": "Campfire",
+            "flames": 3,
+            "lights": ["Lux_RiftenEmberFireXLOmni"]
+        },
+        {
+            "profile": "Campfire",
+            "flames": 4,
+            "lights": ["Lux_RiftenEmberFireXXLOmni"]
+        },
+        {
+            "profile": "Embers",
+            "lights": [
+                "Lux_DefaultEmberNS",
+                "Lux_FarmEmberOmni",
+                "Lux_FarmEmberOmniNS",
+                "Lux_NorthEmberOmniNS",
+                "Lux_RuinsEmberOmniNS"
+            ]
+        },
+        {
+            "profile": "Hearth",
+            "lights": [
+                "BreezehomeFireplaceSpotlightDUPLICATE001",
+                "BreezehomeFireplaceSpotlightDUPLICATE002"
+            ]
+        },
+        {
+            "profile": "Forge",
+            "lights": ["XJKLightForgeFireDUPLICATE002"]
+        }
+    ]
+}

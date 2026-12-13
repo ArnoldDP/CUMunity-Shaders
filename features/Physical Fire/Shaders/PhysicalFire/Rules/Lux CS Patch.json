@@ -1,0 +1,66 @@
+{
+    "requires": ["Lux CS - Bulbs.esp"],
+    "rules": [
+        {
+            "profile": "Candle",
+            "lights": ["Lux_FarmFakeFlickerISL"]
+        },
+        {
+            "profile": "Campfire",
+            "lights": ["Lux_FarmEmberFireOmniISL"]
+        },
+        {
+            "profile": "Campfire",
+            "flames": 2,
+            "lights": ["Lux_FarmEmberFireLargeOmniISL"]
+        },
+        {
+            "profile": "Bonfire",
+            "lights": ["Lux_EmberFireOmniNS"],
+            "models": ["*\\giantcampfire01burning*.nif"]
+        },
+        {
+            "profile": "Hearth",
+            "lights": ["Lux_EmberFireOmniNS"],
+            "models": ["*\\fireplacewood01burning.nif"]
+        },
+        {
+            "profile": "Brazier",
+            "lights": ["Lux_EmberFireOmniNS"],
+            "models": ["*\\fxfirewithembers01_brazier.nif"]
+        },
+        {
+            "profile": "Candle",
+            "flames": 3,
+            "lights": ["Lux_FakeFlickerNS"],
+            "models": [
+                "*\\candlehornchandelier0?.nif",
+                "*\\candlehornchandelier0?_hcv.nif"
+            ]
+        },
+        {
+            "profile": "Candle",
+            "flames": 8,
+            "lights": ["Lux_FakeFlickerNS"],
+            "models": [
+                "*\\impchandelliercandle0?.nif",
+                "*\\seruinschandelier01.nif",
+                "*\\obs_silverchandelier*.nif"
+            ]
+        },
+        {
+            "profile": "Candle",
+            "flames": 3,
+            "lights": ["Lux_FakeFlickerNS"],
+            "models": ["*\\obs_silvercandelabratriple_0?.nif"]
+        },
+        {
+            "exclude": true,
+            "lights": ["Lux_DefaultLanternNS"],
+            "models": [
+                "*\\fxglowfill*.nif",
+                "*\\fxambbeam*.nif"
+            ]
+        }
+    ]
+}

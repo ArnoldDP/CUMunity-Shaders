@@ -17,6 +17,8 @@ namespace SceneSettingsPolicy
 		{ "ImageBasedLighting", "DisableInLoadingScreen" },
 		{ "InteriorSun", "GlobalDirectionalIntensity" },
 		{ "InteriorSun", "GlobalVolumetricIntensity" },
+		// Rewrites light records; a per-scene value would only reach lights built after it
+		{ "PhysicalFire" },
 		{ "PhysicalSky", "enableAllExteriorCells" },
 		{ "PhysicalSky", "forceEnableAllInteriorCells" },
 		{ "PhysicalSky", "fallbackZBottom" },

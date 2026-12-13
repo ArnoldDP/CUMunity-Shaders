@@ -1,0 +1,83 @@
+{
+    "requires": ["Lux Orbis.esp"],
+    "rules": [
+        {
+            "profile": "Candle",
+            "lights": [
+                "LuxOrbis_FarmFakeFlicker",
+                "LuxOrbis_FarmFakeFlickerNS",
+                "LuxOrbis_NorthFakeFlicker",
+                "LuxOrbis_NorthFakeFlickerNS",
+                "LuxOrbis_RiftenFakeFlicker",
+                "LuxOrbis_RiftenFakeFlickerNS",
+                "LuxOrbis_SolitudeFakeFlicker",
+                "LuxOrbis_SolitudeFakeFlickerNS",
+                "LuxOrbis_SolstheimFakeFlicker",
+                "LuxOrbis_SolstheimFakeFlickerNS"
+            ]
+        },
+        {
+            "profile": "Lantern",
+            "lights": [
+                "LuxOrbis_FarmDunmerLanterns",
+                "LuxOrbis_FarmDunmerLanternsNS",
+                "LuxOrbis_FarmLantern",
+                "LuxOrbis_FarmLanternNS",
+                "LuxOrbis_HangingLanternDesat",
+                "LuxOrbis_HangingLanternDesatNS",
+                "LuxOrbis_NorthHangingLantern",
+                "LuxOrbis_NorthHangingLanternNS",
+                "LuxOrbis_RiftenHangingLanternDesat",
+                "LuxOrbis_RiftenHangingLanternDesatNS",
+                "LuxOrbis_SolitudeHangingLantern",
+                "LuxOrbis_SolitudeHangingLanternNS",
+                "LuxOrbis_SolstheimHangingLantern",
+                "LuxOrbis_SolstheimHangingLanternNS"
+            ]
+        },
+        {
+            "profile": "Torch",
+            "lights": [
+                "LuxOrbis_RiftenTorch01_Fast",
+                "LuxOrbis_RiftenTorch01_FastNS",
+                "LuxOrbis_SolitudeTorch01_Fast",
+                "LuxOrbis_SolitudeTorch01_FastNS",
+                "LuxOrbis_Torch01_Fast",
+                "LuxOrbis_Torch01_FastNS"
+            ]
+        },
+        {
+            "profile": "Campfire",
+            "lights": [
+                "LuxOrbis_DwemerEmberFireOmni",
+                "LuxOrbis_DwemerEmberFireOmniNS",
+                "LuxOrbis_EmberFireOmni",
+                "LuxOrbis_EmberFireOmniNS",
+                "LuxOrbis_FarmEmberFireOmni",
+                "LuxOrbis_FarmEmberFireOmniNS",
+                "LuxOrbis_NorthEmberFireOmni",
+                "LuxOrbis_NorthEmberFireOmniNS",
+                "LuxOrbis_RavenEmberFireOmni",
+                "LuxOrbis_RavenEmberFireOmniNS",
+                "LuxOrbis_RiftenEmberFireOmni",
+                "LuxOrbis_RiftenEmberFireOmniNS",
+                "LuxOrbis_RuinsEmberFireSovnOmni",
+                "LuxOrbis_RuinsEmberFireSovnOmniNS",
+                "LuxOrbis_SolitudeEmberFireOmni",
+                "LuxOrbis_SolitudeEmberFireOmniNS",
+                "LuxOrbis_SolstheimEmberFireOmni",
+                "LuxOrbis_SolstheimEmberFireOmniNS"
+            ]
+        },
+        {
+            "profile": "Embers",
+            "lights": [
+                "LuxOrbis_EmberOmni",
+                "LuxOrbis_EmberOmniNS",
+                "LuxOrbis_RavenEmberOmniNS",
+                "LuxOrbis_SolitudeEmberOmni",
+                "LuxOrbis_SolitudeEmberOmniNS"
+            ]
+        }
+    ]
+}

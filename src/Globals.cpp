@@ -48,6 +48,7 @@
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
+#include "Features/PhysicalFire.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
@@ -112,6 +113,7 @@ namespace globals
 		Skylighting skylighting{};
 		TerrainVariation terrainVariation{};
 		SkySync skySync{};
+		PhysicalFire physicalFire{};
 		SubsurfaceScattering subsurfaceScattering{};
 		TerrainBlending terrainBlending{};
 		TerrainHelper terrainHelper{};

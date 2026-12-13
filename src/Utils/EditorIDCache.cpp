@@ -60,7 +60,8 @@ void Util::EditorIDCache::Install()
 		RE::TESRegion, RE::BGSLocation,
 		RE::TESWeather, RE::BGSLightingTemplate, RE::TESImageSpace, RE::BGSVolumetricLighting,
 		RE::BGSShaderParticleGeometryData, RE::BGSLensFlare, RE::BGSReferenceEffect, RE::BGSArtObject,
-		RE::TESEffectShader, RE::BGSTextureSet, RE::TESLandTexture, RE::BGSMaterialObject>();
+		RE::TESEffectShader, RE::BGSTextureSet, RE::TESLandTexture, RE::BGSMaterialObject,
+		RE::TESObjectLIGH>();
 
 	if (REL::Module::IsAE() && REL::Module::get().version() >= SKSE::RUNTIME_SSE_1_6_1170)
 		stl::write_thunk_call<TESWeather_Load_ReadEditorID>(

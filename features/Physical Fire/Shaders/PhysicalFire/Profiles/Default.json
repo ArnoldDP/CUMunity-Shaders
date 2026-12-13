@@ -1,0 +1,120 @@
+{
+    "fuels": [
+        {
+            "name": "Wax",
+            "emitter": "flame",
+            "brightness": 7000,
+            "temperature": 1850,
+            "estimate": false
+        },
+        {
+            "name": "Oil",
+            "emitter": "flame",
+            "brightness": 7000,
+            "temperature": 1900,
+            "estimate": true
+        },
+        {
+            "name": "Pitch",
+            "emitter": "flame",
+            "brightness": 1500,
+            "temperature": 1700,
+            "estimate": true
+        },
+        {
+            "name": "Wood",
+            "emitter": "flame",
+            "brightness": 1000,
+            "temperature": 1600,
+            "estimate": true
+        },
+        {
+            "name": "Coals",
+            "emitter": "solid",
+            "temperature": 1300,
+            "estimate": false
+        }
+    ],
+    "profiles": [
+        {
+            "name": "Candle",
+            "fuel": "Wax",
+            "width": 1,
+            "height": 2,
+            "letThrough": 100,
+            "cutoff": 0.02
+        },
+        {
+            "name": "Oil Lamp",
+            "fuel": "Oil",
+            "width": 1.5,
+            "height": 3,
+            "letThrough": 100,
+            "cutoff": 0.02
+        },
+        {
+            "name": "Lantern",
+            "fuel": "Oil",
+            "width": 1.5,
+            "height": 3,
+            "letThrough": 80,
+            "cutoff": 0.02
+        },
+        {
+            "name": "Torch",
+            "fuel": "Pitch",
+            "width": 8,
+            "height": 20,
+            "letThrough": 100,
+            "cutoff": 0.05
+        },
+        {
+            "name": "Brazier",
+            "fuel": "Wood",
+            "width": 20,
+            "height": 25,
+            "letThrough": 90,
+            "cutoff": 0.1
+        },
+        {
+            "name": "Campfire",
+            "fuel": "Wood",
+            "width": 35,
+            "height": 45,
+            "letThrough": 100,
+            "cutoff": 0.1
+        },
+        {
+            "name": "Hearth",
+            "fuel": "Wood",
+            "width": 40,
+            "height": 40,
+            "letThrough": 60,
+            "cutoff": 0.1
+        },
+        {
+            "name": "Bonfire",
+            "fuel": "Wood",
+            "width": 350,
+            "height": 450,
+            "letThrough": 100,
+            "cutoff": 0.5
+        },
+        {
+            "name": "Forge",
+            "fuel": "Coals",
+            "width": 60,
+            "height": 30,
+            "letThrough": 100,
+            "cutoff": 0.1
+        },
+        {
+            "name": "Embers",
+            "fuel": "Coals",
+            "width": 50,
+            "height": 15,
+            "letThrough": 100,
+            "cutoff": 0.1
+        }
+    ]
+}

@@ -1,0 +1,167 @@
+{
+    "rules": [
+        {
+            "profile": "Candle",
+            "lights": [
+                "BleakFallsCandleLight01",
+                "BleakFallsCandleLight01_Flicker",
+                "BleakFallsCandleLight01NS",
+                "BleakFallsCandleLight01NSDesat",
+                "DBCandlePost01NS",
+                "DefaultCandleLight01",
+                "DefaultCandleLight01_Desat",
+                "DefaultCandleLight01_DesatMoveLess",
+                "DefaultCandleLight01_MoveLess",
+                "DefaultCandleLight01_NoMove",
+                "DefaultCandleLight01NS",
+                "DefaultCandleLight01NSDesat",
+                "DefaultCandleLight01NSDesatNPS",
+                "DefaultCandleLight01Spot",
+                "DefaultCandleLight02Spot",
+                "DefaultCandleLight03Spot",
+                "DefaultCandleLight04Spot",
+                "HelgenCandleLight01",
+                "HelgenCandleLight01NS",
+                "HelgenCandleLight01NS_Still",
+                "HelgenCandleLight01Spot",
+                "IceCandleLight01",
+                "IceCandleLight01_Desat",
+                "IceCandleLight01_DesatMoveLess",
+                "IceCandleLight01_MoveLess",
+                "IceCandleLight01_NoMove",
+                "IceCandleLight01NS",
+                "IceCandleLight01NSDesat",
+                "SolitudeInnCandleDefault",
+                "SolitudeInnCandleDefaultShadow",
+                "TestGrantCandleLight01NS",
+                "WRCandleFlickerNS",
+                "WRCandlePulseShadow"
+            ]
+        },
+        {
+            "profile": "Lantern",
+            "lights": ["SLightCandleStreet01"]
+        },
+        {
+            "profile": "Torch",
+            "lights": [
+                "BleakFallsDraugrTorch01",
+                "BleakFallsDraugrTorch01_HalfOmni",
+                "BleakFallsDraugrTorch01NS",
+                "BleakFallsDraugrTorch01NS_MoveLess",
+                "BleakFallsDraugrTorch01Spot",
+                "BleakFallsDraugrTorch02",
+                "BleakFallsDraugrTorch02ns",
+                "BleakFallsDraugrTorchDesat01",
+                "BleakFallsTorchlight01",
+                "BleakFallsTorchlight01NS",
+                "DefaultTorch01",
+                "DefaultTorch01_Fast",
+                "DefaultTorch01_FastDesat",
+                "DefaultTorch01_SuperFast",
+                "DefaultTorch01Desat",
+                "DefaultTorch01HalfOmni",
+                "DefaultTorch01HalfOmniDesat",
+                "DefaultTorch01NS",
+                "DefaultTorch01NS_Fast",
+                "DefaultTorch01NS_FastDesat",
+                "DefaultTorch01NS_FastSaturate",
+                "DefaultTorch01NS_NoMove",
+                "DefaultTorch01NS_NotPortalStrict",
+                "DefaultTorch01NS_Saturate",
+                "DefaultTorch01NS_SuperFast",
+                "DefaultTorch01NSDesat",
+                "DefaultTorch01Spot",
+                "DefaultTorch01SpotDesat",
+                "DefaultTorch02Spot",
+                "DLC1Torch",
+                "DLC2CZLightTorch01",
+                "DLC2CZLightTorchShadow01",
+                "FalmerTorch01",
+                "FalmerTorch01NS",
+                "IceTorch01",
+                "IceTorch01_Fast",
+                "IceTorch01_FastDesat",
+                "IceTorch01_Saturate",
+                "IceTorch01_SuperFast",
+                "IceTorch01Desat",
+                "IceTorch01NS",
+                "IceTorch01NS_Fast",
+                "IceTorch01NS_FastDesat",
+                "IceTorch01NS_NoMove",
+                "IceTorch01NS_Saturate",
+                "IceTorch01NS_SaturateMoveLess",
+                "IceTorch01NS_SuperFast",
+                "IceTorch01NSDesat",
+                "KorvanjundTorchNS",
+                "LightTorchOutdoors",
+                "RannveigsTorch01",
+                "RannveigsTorch01NS",
+                "RannveigsTorch01NS_Fast",
+                "RannveigsTorch01NS_NoMove",
+                "Torch01",
+                "Torch01Shadow"
+            ]
+        },
+        {
+            "profile": "Brazier",
+            "lights": [
+                "DBFireLight01",
+                "DBFireLight01NS",
+                "MarkarthFireLight",
+                "MarkarthFireLightShad",
+                "WindhelmFireLight01",
+                "WindhelmFireLightNS",
+                "WRLightFire01",
+                "WRLightFireStreet01"
+            ]
+        },
+        {
+            "profile": "Campfire",
+            "lights": [
+                "DLC2CZLightCampFireShadow01",
+                "LightCampFire01",
+                "TestGrantLightCampFire01",
+                "WRFireLightNS",
+                "WRFireLightShadow01"
+            ]
+        },
+        {
+            "profile": "Hearth",
+            "lights": [
+                "DawnGuardIntFireLight01",
+                "DLC2RedoranFireLight01",
+                "FarmInteriorFireLight01",
+                "FarmInteriorFireLight01NoShadow",
+                "HHIntLightFireLG",
+                "HHIntLightFireMd",
+                "HHIntLightFireSm",
+                "SolitudeInnFirePlacesDefault",
+                "SolitudeInnFirePlacesShadowDefault",
+                "SolitudeInnFiretDefault",
+                "SolitudeInnLight03FireMd"
+            ]
+        },
+        {
+            "profile": "Forge",
+            "lights": ["DLC2RRLightForgeFire01", "LightForgeFire01"]
+        },
+        {
+            "profile": "Embers",
+            "lights": ["LightForgeFire01"],
+            "models": [
+                "*\\dlc2fxflamingrockdebris0?.nif",
+                "*\\dlc2scatteredembers0?.nif"
+            ]
+        },
+        {
+            "exclude": true,
+            "lights": ["LightForgeFire01"],
+            "models": [
+                "*\\dlc2heartstonerock0?.nif",
+                "*\\heartstone.nif",
+                "*\\dlc2firecrater*.nif"
+            ]
+        }
+    ]
+}
