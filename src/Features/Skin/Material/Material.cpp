@@ -301,6 +301,17 @@ namespace SkinMaterials
 		       !a_property->flags.any(Flag::kMenuScreen, Flag::kEnvMap, Flag::kMultiLayerParallax, Flag::kDecal, Flag::kDynamicDecal);
 	}
 
+	bool IsGear(const RE::BSShaderProperty* a_property)
+	{
+		const auto* material = a_property ? a_property->material : nullptr;
+		using Feature = RE::BSShaderMaterial::Feature;
+		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+		if (!material || material->GetType() != RE::BSShaderMaterial::Type::kLighting || a_property->flags.any(Flag::kMenuScreen, Flag::kDecal, Flag::kDynamicDecal))
+			return false;
+		const auto feature = material->GetFeature();
+		return feature != Feature::kFaceGen && feature != Feature::kFaceGenRGBTint && feature != Feature::kEye;
+	}
+
 	nlohmann::ordered_json Encode(const Changes& a_changes)
 	{
 		auto parameters = nlohmann::ordered_json::object(), textures = nlohmann::ordered_json::object();

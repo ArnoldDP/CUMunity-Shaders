@@ -126,6 +126,8 @@ namespace SkinMaterials
 	};
 
 	bool IsCompatible(const RE::BSShaderProperty* a_property);
+	/// True for the clothing, armour and hair of a character: lit surfaces that are not skin or eyes.
+	bool IsGear(const RE::BSShaderProperty* a_property);
 
 	/// Strict: a game resource path of an extension DDS. Throws when the path is not usable.
 	std::string NormalizeTexturePath(std::string a_path);

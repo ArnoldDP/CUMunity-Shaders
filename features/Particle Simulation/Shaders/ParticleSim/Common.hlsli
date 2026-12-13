@@ -25,6 +25,10 @@ namespace ParticleSim
 	static const uint FlagPollen = 0x4000u;
 	static const uint FlagGnat = 0x8000u;
 	static const uint FlagPerched = 0x10000u;
+	static const uint FlagWinged = 0x20000u;
+	static const uint FlagMoth = 0x40000u;
+	static const uint FlagDragonfly = 0x80000u;
+	static const uint FlagBird = 0x100000u;
 
 	static const uint LeafKindNone = 0;
 	static const uint LeafKindAutumn = 1;
@@ -33,6 +37,10 @@ namespace ParticleSim
 	static const uint LeafKindFirefly = 4;
 	static const uint LeafKindPollen = 5;
 	static const uint LeafKindGnat = 6;
+	static const uint LeafKindButterfly = 7;
+	static const uint LeafKindMoth = 8;
+	static const uint LeafKindDragonfly = 9;
+	static const uint LeafKindBird = 10;
 
 	static const uint LeafFlagReact = 1u << 0;
 	static const uint LeafFlagHighlight = 1u << 1;
@@ -183,7 +191,35 @@ namespace ParticleSim
 
 	bool IsHoverer(uint type)
 	{
-		return (type & (FlagFirefly | FlagPollen | FlagGnat)) != 0;
+		return (type & (FlagFirefly | FlagPollen | FlagGnat | FlagWinged | FlagDragonfly | FlagBird)) != 0;
+	}
+
+	static const float ButterflyWingBeat = 22.0;
+	static const float MothWingBeat = 34.0;
+
+	float WingOpen(Particle particle, float seed)
+	{
+		float beat = (particle.Type & FlagMoth) ? MothWingBeat : ButterflyWingBeat;
+		return abs(cos(particle.Age * beat * 0.5 + seed * 57.0));
+	}
+
+	static const uint WingMonarch = 0;
+	static const uint WingMorpho = 1;
+	static const uint WingLuna = 2;
+	static const uint WingBrownMoth = 3;
+
+	uint WingSpecies(uint type, float seed)
+	{
+		float pick = frac(seed * 13.7);
+		if (type & FlagMoth)
+			return pick < 0.6 ? WingLuna : WingBrownMoth;
+		return pick < 0.55 ? WingMonarch : WingMorpho;
+	}
+
+	float2 WingBodyAxis(uint species)
+	{
+		static const float2 axes[4] = { float2(0.734, 0.109), float2(0.709, 0.115), float2(1.045, -0.195), float2(0.813, 0.18) };
+		return axes[species];
 	}
 
 	float LeafMaxAge()

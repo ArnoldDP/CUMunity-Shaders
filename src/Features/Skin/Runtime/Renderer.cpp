@@ -8,6 +8,11 @@
 
 using namespace SkinMaterials;
 
+namespace
+{
+	constexpr float kGearPatchScale = 0.15f;
+}
+
 void Skin::Invalidate(bool a_resources)
 {
 	++revision;
@@ -356,8 +361,12 @@ void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 	data.profile.skinParams.w = 0;
 	if (a_pass && a_pass->geometry && !SkinSurfaces::IsRaceMenuOverlay(a_pass->geometry, a_pass->shaderProperty)) {
 		// GetWetness walks the parent chain to find the actor; skip statics, which are never skinned.
-		if (a_pass->shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kSkinned))
-			data.skinPerGeometry = GetWetness(a_pass->geometry);
+		if (a_pass->shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kSkinned)) {
+			const bool gear = settings.GearWetness && SkinMaterials::IsGear(a_pass->shaderProperty);
+			data.skinPerGeometry = GetWetness(a_pass->geometry, gear);
+			if (gear && (data.skinPerGeometry.y > 0.0f || data.skinPerGeometry.w > 0.0f))
+				data.gearParams = { settings.GearDarkening, settings.GearGloss, kGearPatchScale, 1.0f };
+		}
 		if (SkinMaterials::IsCompatible(a_pass->shaderProperty)) {
 			auto* material = static_cast<const RE::BSLightingShaderMaterialBase*>(a_pass->shaderProperty->material);
 			const RE::NiSourceTexture* subsurface = nullptr;

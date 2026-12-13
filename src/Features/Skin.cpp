@@ -42,6 +42,12 @@ void Skin::LoadSettings(json& a_json)
 		number("WetFadeTime", next.WetFadeTime, 0, 50);
 		number("StartSweat", next.StartSweat, 0, 1);
 		number("FullSweat", next.FullSweat, 0, 1);
+		if (a_json.contains("GearWetness") && a_json.at("GearWetness").is_boolean())
+			next.GearWetness = a_json.at("GearWetness").get<bool>();
+		number("GearSoakTime", next.GearSoakTime, 1, 300);
+		number("GearDryTime", next.GearDryTime, 1, 900);
+		number("GearDarkening", next.GearDarkening, 0, 3);
+		number("GearGloss", next.GearGloss, 0, 1);
 		if (a_json.contains("WetParams")) {
 			next.WetParams = a_json.at("WetParams").get<float4>();
 			const auto& w = next.WetParams;
@@ -66,7 +72,9 @@ void Skin::SaveSettings(json& a_json)
 	a_json = { { "EnableSkin", settings.EnableSkin }, { "DefaultProfile", profile },
 		{ "DetailTexture", settings.DetailTexture }, { "MaterialOutputFolder", settings.MaterialOutputFolder },
 		{ "ExtraSkinWetness", settings.ExtraSkinWetness }, { "WetFadeTime", settings.WetFadeTime },
-		{ "StartSweat", settings.StartSweat }, { "FullSweat", settings.FullSweat }, { "WetParams", settings.WetParams } };
+		{ "StartSweat", settings.StartSweat }, { "FullSweat", settings.FullSweat }, { "WetParams", settings.WetParams },
+		{ "GearWetness", settings.GearWetness }, { "GearSoakTime", settings.GearSoakTime }, { "GearDryTime", settings.GearDryTime },
+		{ "GearDarkening", settings.GearDarkening }, { "GearGloss", settings.GearGloss } };
 }
 
 void Skin::RestoreDefaultSettings()
@@ -142,6 +150,20 @@ void Skin::DrawGlobalSettings()
 	changed |= ImGui::SliderFloat(T("feature.skin.wetness_perlin_noise_lacunarity", "Wetness Perlin Noise Lacunarity"), &settings.WetParams.y, 0, 2, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	changed |= ImGui::SliderFloat(T("feature.skin.wetness_perlin_noise_persistence", "Wetness Perlin Noise Persistence"), &settings.WetParams.z, 0, 20, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	changed |= ImGui::SliderFloat(T("feature.skin.wetness_normal_scale", "Wetness Normal Scale"), &settings.WetParams.w, 0, 20, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SeparatorText(T("feature.skin.gear_wetness_header", "Wet Clothing and Armour"));
+	changed |= ImGui::Checkbox(T("feature.skin.gear_wetness", "Soak Clothing and Armour"), &settings.GearWetness);
+	Util::HoverTip(T("feature.skin.gear_wetness_tooltip", "Clothing, armour and hair soak in rain and water, darken, and dry in patches. Needs Wetness Effects."));
+	{
+		Util::DisableGuard disabled(!settings.GearWetness);
+		changed |= ImGui::SliderFloat(T("feature.skin.gear_soak_time", "Soak Time"), &settings.GearSoakTime, 1, 300, "%.0f s", ImGuiSliderFlags_AlwaysClamp);
+		Util::HoverTip(T("feature.skin.gear_soak_time_tooltip", "Seconds of steady rain until gear is soaked. Light rain takes longer; a roof overhead stops it."));
+		changed |= ImGui::SliderFloat(T("feature.skin.gear_dry_time", "Dry Time"), &settings.GearDryTime, 1, 900, "%.0f s", ImGuiSliderFlags_AlwaysClamp);
+		Util::HoverTip(T("feature.skin.gear_dry_time_tooltip", "Seconds soaked gear takes to dry once out of the rain or water."));
+		changed |= ImGui::SliderFloat(T("feature.skin.gear_darkening", "Darkening"), &settings.GearDarkening, 0, 3, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		Util::HoverTip(T("feature.skin.gear_darkening_tooltip", "How much soaked cloth and leather darken. Metal keeps its colour."));
+		changed |= ImGui::SliderFloat(T("feature.skin.gear_gloss", "Wet Sheen"), &settings.GearGloss, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		Util::HoverTip(T("feature.skin.gear_gloss_tooltip", "Strength of the water film's highlight on soaked gear."));
+	}
 	if (changed)
 		Invalidate();
 }
