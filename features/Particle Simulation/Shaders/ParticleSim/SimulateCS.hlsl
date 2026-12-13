@@ -9,17 +9,27 @@ RWStructuredBuffer<ParticleSim::Particle> Particles : register(u0);
 
 Texture2D<float> ZenithDepth : register(t1);
 
+bool ZenithOccluderDepth(float3 positionMS, out float occluderDepth)
+{
+	float gap;
+	uint2 dims;
+	const bool captured = Skylighting::SampleZenith(ZenithDepth, positionMS, gap, dims);
+	occluderDepth = Skylighting::ZenithProject(positionMS).z - gap;
+	return captured;
+}
+
 bool SolidRoofAt(float3 position, out float roofZ, out float2 roofSlope)
 {
 	roofZ = 0.0;
 	roofSlope = 0.0;
 	const float reach = 12.0;
 	float3 relative = position - FrameBuffer::CameraPosAdjust.xyz;
-	float depth, centre, east, west, north, south, unused;
-	if (!Skylighting::SampleZenith(ZenithDepth, relative, depth, centre) || !Skylighting::SampleZenith(ZenithDepth, relative + float3(reach, 0.0, 0.0), unused, east) ||
-		!Skylighting::SampleZenith(ZenithDepth, relative - float3(reach, 0.0, 0.0), unused, west) || !Skylighting::SampleZenith(ZenithDepth, relative + float3(0.0, reach, 0.0), unused, north) ||
-		!Skylighting::SampleZenith(ZenithDepth, relative - float3(0.0, reach, 0.0), unused, south))
+	float centre, east, west, north, south;
+	if (!ZenithOccluderDepth(relative, centre) || !ZenithOccluderDepth(relative + float3(reach, 0.0, 0.0), east) ||
+		!ZenithOccluderDepth(relative - float3(reach, 0.0, 0.0), west) || !ZenithOccluderDepth(relative + float3(0.0, reach, 0.0), north) ||
+		!ZenithOccluderDepth(relative - float3(0.0, reach, 0.0), south))
 		return false;
+	float depth = Skylighting::ZenithProject(relative).z;
 	float depthPerUnit = (Skylighting::ZenithProject(relative + float3(0.0, 0.0, 64.0)).z - depth) / 64.0;
 	if (abs(depthPerUnit) < 1e-7)
 		return false;
