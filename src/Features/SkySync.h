@@ -223,11 +223,11 @@ private:
 	RE::TESObjectCELL* currentCell = nullptr;
 	bool currentCellInterior = false;
 	RE::TESWorldSpace* currentCellWorldspace = nullptr;
-	bool worldspaceDisabled = false;                  // currentCellWorldspace is in DisabledWorldspaces
-	std::atomic<bool> interiorCelestialsRequested{ false };
-	mutable std::mutex worldspaceListMutex;           // settings.DisabledWorldspaces: edited on the render thread, read on the main thread
-	std::atomic<bool> worldspaceListChanged{ true };  // DisabledWorldspaces changed, so Update checks it again
-	bool active = false;                              // the last Update steered the light, so the colour hooks may apply its state
+	bool worldspaceDisabled = false;                         // currentCellWorldspace is in DisabledWorldspaces
+	mutable std::mutex worldspaceListMutex;                  // settings.DisabledWorldspaces: edited on the render thread, read on the main thread
+	std::atomic<bool> worldspaceListChanged{ true };         // DisabledWorldspaces changed, so Update checks it again
+	std::atomic<bool> interiorCelestialsRequested{ false };  // Physical Sky renders this interior, so Update prepares sun and moon directions without steering the light
+	bool active = false;                                     // the last Update steered the light, so the colour hooks may apply its state
 	float sunAngle = 90.0f;
 	float currentSkyRotation = D3D11_FLOAT32_MAX;
 	float cellNorthRotation = 0.0f;

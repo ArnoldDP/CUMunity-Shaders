@@ -6730,5 +6730,7 @@
     "ui.table_filter.search_in": "Search In",
     "ui.worldspace_list.add_current": "Add Current Worldspace ({name})",
     "ui.worldspace_list.editor_id": "Worldspace Editor ID",
-    "ui.worldspace_list.remove_tooltip": "Remove from the list"
+    "ui.worldspace_list.remove_tooltip": "Remove from the list",
+    "feature.post_processing.lut.strength": "Strength",
+    "feature.post_processing.lut.strength_tooltip": "Mix between the ungraded image (0) and the full LUT result (1)."
 }

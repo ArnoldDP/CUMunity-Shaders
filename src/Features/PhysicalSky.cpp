@@ -627,6 +627,7 @@ void PhysicalSky::Settings::ApplyAerosolOptics()
 
 bool PhysicalSky::IsActive() const
 {
+	// Needs Linear Lighting, which only Post Processing mode runs. Interiors run only when forced on.
 	return loaded && settings.enabled && PostProcessingMode::Get() == PostProcessingMode::Mode::PostProcessing &&
 	       (settings.forceEnableAllInteriorCells || !IsCurrentCellInterior());
 }

@@ -632,10 +632,9 @@ private:
 	mutable std::shared_mutex _inputEventMutex;
 	std::atomic<int64_t> _directInputWheelDelta = 0;
 
-	// Keys whose key-down already fired a combo hotkey. Their matching key-up is
-	// suppressed so a shared single-key binding (e.g. End) doesn't also fire once
-	// the modifier is released first.
-	std::unordered_set<uint32_t> _comboFiredKeys;
+	// Keys whose key-down was consumed (a combo hotkey fired, or the setup's open popup owned it).
+	// Their matching key-up skips single-key hotkeys, e.g. End after releasing a combo's modifier first.
+	std::unordered_set<uint32_t> _consumedPressKeys;
 
 	enum class ToggleKeyRebind
 	{
