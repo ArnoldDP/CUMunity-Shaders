@@ -80,8 +80,10 @@ FireLightPlacer::Configs FireLightPlacer::Load(const Classifier& a_classify)
 		++configs.scanned;
 
 		Config config;
-		config.relative = std::filesystem::relative(it->path(), root, fileError);
-		if (fileError)
+		// Lexical, because resolving the path through Mod Organizer's virtual file system would make it
+		// relative to the folder of whichever mod provides the file rather than to Data\LightPlacer.
+		config.relative = it->path().lexically_relative(root);
+		if (config.relative.empty() || *config.relative.begin() == "..")
 			config.relative = it->path().filename();
 		const auto text = ReadText(it->path());
 		try {
