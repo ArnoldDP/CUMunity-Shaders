@@ -10,14 +10,6 @@ Texture2D<float4> Parent : register(t2);  // merged output of cascade CascadeInd
 Texture2D<float2> DepthSlope : register(t3);
 Texture2D<float4> ParentMoment : register(t4);
 
-// Interior probe clipmap, one texture per ambient-cube face times validity (InteriorPublishCS), toroidal.
-Texture3D<float3> InteriorPX : register(t5);
-Texture3D<float3> InteriorNX : register(t6);
-Texture3D<float3> InteriorPY : register(t7);
-Texture3D<float3> InteriorNY : register(t8);
-Texture3D<float3> InteriorPZ : register(t9);
-Texture3D<float3> InteriorNZ : register(t10);
-Texture3D<uint4> InteriorInfo : register(t11);  // per probe: six face reaches as halves (xyz), validity and relocation (w, PackProbeState)
 SamplerState samplerLinearWrap : register(s2);
 Texture2D<float4> ParentEnv : register(t12);
 Texture3D<float3> FarRadiance : register(t14);  // exterior far layer, six ambient-cube faces stacked along z (FarUpdateCS)
@@ -26,6 +18,76 @@ Texture3D<float3> FarRadiance : register(t14);  // exterior far layer, six ambie
 #include "RadianceCascades/FarLayer.hlsli"
 
 Texture2D<float> ParentShare : register(t20);
+
+// voxel interior: the light every surface cell gathered (InteriorGatherCS), and the cones that light what no cell covers
+#include "RadianceCascades/Voxels.hlsli"
+Texture3D<uint> BrickMap : register(t21);
+StructuredBuffer<uint> CellInfo : register(t22);
+StructuredBuffer<uint> CellRadiance : register(t23);
+StructuredBuffer<uint> BrickMip : register(t24);
+StructuredBuffer<uint> BlockMip : register(t25);
+StructuredBuffer<uint> CellBounce : register(t26);
+StructuredBuffer<uint> Occupancy : register(t27);
+#include "RadianceCascades/VoxelCone.hlsli"
+
+bool SolidVoxel(int3 v)
+{
+	if (any(v < 0) || any(v >= (int3)(GridDims * kBrickVoxels))) {
+		return false;
+	}
+	const uint brick = BrickMap.Load(int4((uint3)v >> 3, 0));
+	if (brick == 0) {
+		return false;
+	}
+	const uint bit = VoxelBit((uint3)v & 7u);
+	return (Occupancy[(brick - 1) * kBrickWords + (bit >> 5)] & (1u << (bit & 31u))) != 0;
+}
+
+// surface walk: the light a voxel's cell gathered for the side facing n; w 0 when the cell has none that way
+float4 FaceLight(int3 v, float3 n)
+{
+	float4 light = 0;
+	const int3 ci = v >> 1;
+	const uint brick = BrickMap.Load(int4(ci >> 2, 0));
+	if (brick != 0) {
+		const uint3 inBrick = (uint3)ci & 3u;
+		const uint cell = (brick - 1) * kBrickCells + inBrick.x + 4 * (inBrick.y + 4 * inBrick.z);
+		const uint front = (CellInfo[cell] >> 8) & 63u;
+		if (front != 0) {
+			const uint side = SideFacing(front, n);
+			if (dot(SideNormal(front, side), n) > 0.0) {
+				light = float4(UnpackRadiance(CellBounce[cell * kCellSides + side]), 1.0);
+			}
+		}
+	}
+	return light;
+}
+
+// the solid voxel whose face along e meets air, in the column through c, the one nearest depth d along e's axis; w 0 when the column has none within a voxel
+int4 ExposedVoxel(int3 c, int3 e, float d)
+{
+	const bool b0 = SolidVoxel(c - e);
+	const bool b1 = SolidVoxel(c);
+	const bool b2 = SolidVoxel(c + e);
+	const bool b3 = SolidVoxel(c + 2 * e);
+	const int axisValue = dot(c, abs(e));
+	const int sign = dot(e, int3(1, 1, 1));
+	const float faceShift = sign > 0 ? 1.0 : 0.0;
+	int4 result = 0;
+	float best = 1e9;
+	if (b1 && !b2) {
+		best = abs(axisValue + faceShift - d);
+		result = int4(c, 1);
+	}
+	if (b2 && !b3 && abs(axisValue + sign + faceShift - d) < best) {
+		best = abs(axisValue + sign + faceShift - d);
+		result = int4(c + e, 1);
+	}
+	if (b0 && !b1 && abs(axisValue - sign + faceShift - d) < best) {
+		result = int4(c - e, 1);
+	}
+	return result;
+}
 
 RWTexture2D<float4> OutCascade : register(u0);
 RWTexture2D<float4> OutMoment : register(u1);  // luminance arriving: xyz summed by view direction, w total, not cosine-weighted
@@ -60,66 +122,169 @@ float Elevation(float3 offset, float3 N, float minLength2)
 	return length2 > minLength2 ? 1.0 - dot(offset * rsqrt(length2), N) : 1.0;
 }
 
-float3 InteriorFace(int3 t, float3 dWS)
+// voxel interior: the eight surface cells round the point, each as much as its side faces like the surface; where few do (actors, clutter) the light fades with their weight
+static const float kSurfaceFull = 0.25;  // cell weight below which the light fades; a point on a wall or floor has about 0.5
+static const uint kOpenSteps = 4;        // samples between a point and the air over a cell, under a voxel apart
+static const float kTopSlack = 0.5;      // voxels a point may sit under a top's solid centre; the surface lies anywhere in its voxel
+
+// nothing solid between two points a cell or so apart, in voxels
+bool OpenBetween(float3 a, float3 b)
 {
-	const float3 w = dWS * dWS;
-	const int4 at = int4(t, 0);
-	float3 L = w.x * (dWS.x >= 0 ? InteriorPX.Load(at) : InteriorNX.Load(at));
-	L += w.y * (dWS.y >= 0 ? InteriorPY.Load(at) : InteriorNY.Load(at));
-	L += w.z * (dWS.z >= 0 ? InteriorPZ.Load(at) : InteriorNZ.Load(at));
-	return L;
+	bool open = true;
+	[loop] for (uint i = 1; i <= kOpenSteps && open; ++i)
+	{
+		open = !SolidVoxel((int3)floor(lerp(a, b, i / (float)kOpenSteps)));
+	}
+	return open;
 }
 
-static const float kHiddenProbeWeight = 0.05;  // floor on a hidden probe's share, so a point no probe sees still gets light
-
-// Interior probe radiance arriving along direction at view-space position P.
-// Trilinear over the eight probes round a point half a probe spacing in front of the surface, less each
-// probe the further it sits behind the surface's plane: those see the surface, or what lies past it,
-// from behind. Faded out near the clipmap's edge.
-// Probes are tested at their relocated positions and mostly dropped when the point lies outside their reach box.
-float3 InteriorRadiance(float3 P, float3 N, float3 direction)
+// debug view tmp::voxelDirect: the light the voxel cell under the point sends out of its face closest to the surface's
+float3 CellOwnRadiance(float3 surfaceAbs, float3 nWS)
 {
-	const float3 nWS = normalize(FrameBuffer::ViewToWorld(N, false));
-	const float3 dWS = normalize(FrameBuffer::ViewToWorld(direction, false));
-	const float3 surfaceWS = FrameBuffer::ViewToWorld(P);
-	const float3 offsetWS = surfaceWS + nWS * kProbeSpacing * 0.5;
-	const float fade = InteriorClipmapFade(offsetWS);
-
-	const float3 surfaceAbs = surfaceWS + FrameBuffer::CameraPosAdjust.xyz;
-	const float3 offsetAbs = offsetWS + FrameBuffer::CameraPosAdjust.xyz;
-	const float3 grid = offsetAbs / kProbeSpacing - 0.5;
-	const int3 base = (int3)floor(grid);
-	const float3 f = grid - base;
-	float3 sum = 0;
-	float validSum = 0;
-	float weightSum = 0;
-	[branch] if (fade > 0)
-	{
-		[unroll] for (uint corner = 0; corner < 8; ++corner)
-		{
-			const int3 o = int3(corner & 1, (corner >> 1) & 1, corner >> 2);
-			const int3 wi = base + o;
-			const int3 t = wi & (int)(kProbeDim - 1);
-			const uint4 info = InteriorInfo.Load(int4(t, 0));
-			float valid;
-			float3 relocation;
-			UnpackProbeState(info.w, valid, relocation);
-			const float3 probeAbs = (wi + 0.5) * kProbeSpacing + relocation;
-			const float3 tri = lerp(1.0 - f, f, (float3)o);
-			const float side = saturate(dot(probeAbs - surfaceAbs, nWS) / (0.5 * kProbeSpacing) + 0.5);
-			const float w = tri.x * tri.y * tri.z * side * side;
-			const float3 v = offsetAbs - probeAbs;
-			const float3 reach = f16tof32(v >= 0 ? info.xyz & 0xFFFF : info.xyz >> 16);
-			const float3 inside = saturate(1.0 - (abs(v) - reach) / (0.5 * kProbeSpacing));
-			const float visible = max(inside.x * inside.y * inside.z, kHiddenProbeWeight);
-			const float wv = w * visible * visible;
-			sum += wv * InteriorFace(t, dWS);
-			validSum += wv * valid;
-			weightSum += wv;
+	const int3 ci = (int3)floor((surfaceAbs - nWS * (kVoxelSize * 0.5) - GridOrigin) / kCellSize);
+	float3 light = 0;
+	if (all(ci >= 0) && all(ci < (int3)(GridDims * 4))) {
+		const uint brick = BrickMap.Load(int4(ci >> 2, 0));
+		if (brick != 0) {
+			const uint3 inBrick = (uint3)ci & 3u;
+			const uint cell = (brick - 1) * kBrickCells + inBrick.x + 4 * (inBrick.y + 4 * inBrick.z);
+			const uint front = (CellInfo[cell] >> 8) & 63u;
+			float best = 0.0;
+			[unroll] for (uint f = 0; f < kCellFaces; ++f)
+			{
+				const float d = dot(kFaceNormal[f], nWS);
+				if ((front & (1u << f)) != 0 && d > best) {
+					best = d;
+					light = UnpackRadiance(CellRadiance[cell * kCellFaces + f]);
+				}
+			}
 		}
 	}
-	const float norm = weightSum > 1e-6 ? fade / max(validSum, 0.125 * weightSum) : 0.0;
-	return sum * norm * InteriorStrength;
+	return light;
+}
+
+// the eight cells round the point, each as much as its side faces like the surface; where few do (actors, clutter) the tops they stand on fill in
+// a surface tilted from a top sees (1 + cos) / 2 of the light arriving at it and the top itself over the rest
+float3 CellBlend(float3 surfaceAbs, float3 nWS)
+{
+	const float3 grid = (surfaceAbs - GridOrigin) / kCellSize - 0.5;
+	const int3 base = (int3)floor(grid);
+	const float3 f = grid - base;
+	const int3 cellDims = (int3)(GridDims * 4);
+	const float3 pv = (surfaceAbs - GridOrigin) / kVoxelSize;
+	const int3 v = (int3)floor(pv);
+	const int3 up = int3(0, 0, 1);
+	// the voxels' own surfaces (posts, beams, walls) carry on above or below the point and keep to the sides they face
+	const bool inside = SolidVoxel(v);
+	const bool loose = !inside || (!SolidVoxel(v - up) && !SolidVoxel(v + up));
+	const float3 start = inside ? pv + up : pv;
+	float3 sum = 0;
+	float weightSum = 0;
+	[loop] for (uint corner = 0; corner < 8; ++corner)
+	{
+		const int3 o = int3(corner & 1, (corner >> 1) & 1, corner >> 2);
+		const int3 ci = base + o;
+		if (any(ci < 0) || any(ci >= cellDims)) {
+			continue;
+		}
+		const uint brick = BrickMap.Load(int4(ci >> 2, 0));
+		if (brick == 0) {
+			continue;
+		}
+		const uint3 inBrick = (uint3)ci & 3u;
+		const uint cell = (brick - 1) * kBrickCells + inBrick.x + 4 * (inBrick.y + 4 * inBrick.z);
+		const uint info = CellInfo[cell];
+		const uint front = (info >> 8) & 63u;
+		if (front == 0) {
+			continue;
+		}
+		const uint side = SideFacing(front, nWS);
+		const float facing = saturate(dot(SideNormal(front, side), nWS));
+		const float3 tri = lerp(1.0 - f, f, (float3)o);
+		const float w = tri.x * tri.y * tri.z * facing * facing;
+		[branch] if (w > 0.0)
+		{
+			sum += w * UnpackRadiance(CellBounce[cell * kCellSides + side]);
+			weightSum += w;
+		}
+		const float rest = tri.x * tri.y * tri.z - w;
+		const uint top = SideFacing(front, (float3)up);
+		[branch] if (loose && rest > 1e-4 && SideNormal(front, top).z > 0.9)
+		{
+			const float3 centre = (float3)(ci * 2) + SolidCentre(info & 255u);
+			const float slack = ThinAxis(front) < 3 ? 0.0 : kTopSlack;
+			[branch] if (pv.z - centre.z > -slack && OpenBetween(start, centre + up))
+			{
+				const float3 arriving = UnpackRadiance(CellBounce[cell * kCellSides + top]);
+				const float3 leaving = UnpackRadiance(CellRadiance[cell * kCellFaces + 4]);
+				sum += rest * lerp(leaving, arriving, 0.5 + 0.5 * nWS.z);
+				weightSum += rest;
+			}
+		}
+	}
+	return sum / max(weightSum, kSurfaceFull);
+}
+
+static const float kFaceFull = 0.25;  // surface walk weight from which the point's own faces carry all its light; below it the cell blend fills in (actors, clutter)
+
+// surface walk: the four exposed voxel faces round the point in its own plane, bilinear; a face under a wall has solid in front of it and isn't one, so light never crosses a wall
+float3 SurfaceRadiance(float3 P, float3 N)
+{
+	const float3 nWS = normalize(FrameBuffer::ViewToWorld(N, false));
+	const float3 surfaceAbs = FrameBuffer::ViewToWorld(P) + FrameBuffer::CameraPosAdjust.xyz;
+	float3 light = 0;
+	[branch] if (VoxelDirect)
+	{
+		light = CellOwnRadiance(surfaceAbs, nWS);
+	}
+	else if (OldLeaks)
+	{
+		light = CellBlend(surfaceAbs, nWS);
+	}
+	else
+	{
+		const float3 an = abs(nWS);
+		const uint axis = an.x >= an.y && an.x >= an.z ? 0 : (an.y >= an.z ? 1 : 2);
+		const int3 ea = int3(axis == 0, axis == 1, axis == 2);
+		const int3 eu = int3(axis == 2, axis == 0, axis == 1);
+		const int3 ew = int3(axis == 1, axis == 2, axis == 0);
+		const int sign = dot(nWS, (float3)ea) >= 0.0 ? 1 : -1;
+		const float3 faceNormal = (float3)(ea * sign);
+		const float3 pv = (surfaceAbs - GridOrigin) / kVoxelSize;
+		const float depth = dot(pv, (float3)ea);
+		const float2 grid = float2(dot(pv, (float3)eu), dot(pv, (float3)ew)) - 0.5;
+		const int2 base = (int2)floor(grid);
+		const float2 f = grid - base;
+		const int layer = (int)floor(depth);
+		float3 sum = 0;
+		float weightSum = 0;
+		[unroll] for (uint corner = 0; corner < 4; ++corner)
+		{
+			const int2 o = int2(corner & 1, corner >> 1);
+			const int3 c = ea * layer + eu * (base.x + o.x) + ew * (base.y + o.y);
+			const int4 exposed = ExposedVoxel(c, ea * sign, depth);
+			if (exposed.w == 0) {
+				continue;
+			}
+			const float4 face = FaceLight(exposed.xyz, faceNormal);
+			const float2 bi = lerp(1.0 - f, f, (float2)o);
+			const float w = bi.x * bi.y * face.w;
+			sum += w * face.rgb;
+			weightSum += w;
+		}
+		light = weightSum > 0.0 ? sum / weightSum : 0.0;
+		[branch] if (weightSum < kFaceFull)
+		{
+			light = lerp(CellBlend(surfaceAbs, nWS), light, weightSum / kFaceFull);
+		}
+	}
+	return light;
+}
+
+// interior light: the voxel surface cells
+float3 InteriorLight(float3 P, float3 N)
+{
+	return SurfaceRadiance(P, N) * InteriorStrength;
 }
 
 static const float kOffscreenCoverLift = 16.0;  // game units off the surface before the roof test, so a roof's own top stays open
@@ -255,12 +420,11 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 	const float3 rayStep = float3(NDCToViewMul * dir * RcpWorkSize, 0);
 	const float minLength2 = viewZ * viewZ * 1e-6;
 
-	// The reach widens toward the clipmap's edge, so where the probes fade out the screen trace takes over again.
+	// past the reach the voxel surface cells take over from the screen trace
 	float screenReach2 = 1e30;
 	[branch] if (InteriorEnabled && InteriorReach > 0)
 	{
-		const float fade = InteriorClipmapFade(FrameBuffer::ViewToWorld(P));
-		screenReach2 = fade > 0 ? InteriorReach * InteriorReach / (fade * fade) : 1e30;
+		screenReach2 = InteriorReach * InteriorReach;
 	}
 
 	uint mask = 0;
@@ -415,7 +579,7 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 				const float3 direction = meanCosine * N + sqrt(saturate(1.0 - meanCosine * meanCosine)) * SliceTangent(P, N, rayStep);
 				float3 L;
 				[branch] if (InteriorEnabled)
-					L = InteriorRadiance(P, N, direction);
+					L = InteriorLight(P, N);
 				else L = OffscreenRadiance(P, N, direction, jitter);
 				merged += openCosine * L;
 				moment += float4(direction, 1.0) * (dot(L, kLuminance) * openShare);
@@ -432,7 +596,7 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 		const float3 direction = meanCosine * N + sqrt(1.0 - meanCosine * meanCosine) * SliceTangent(P, N, rayStep);
 		float3 L = 0;
 		[branch] if (InteriorEnabled)
-			L = InteriorRadiance(P, N, direction);
+			L = InteriorLight(P, N);
 		else if (FarEnabled)
 			L = OffscreenRadiance(P, N, direction, jitter);
 		merged += share * L;

@@ -1,12 +1,13 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Features/RadianceCascades/InteriorVoxels.h"
 
 #include <optional>
 
 /// Hybrid GI built on radiance cascades. A screen-space near layer handles
 /// contact light and AO; off-screen and distant light comes from a radiance cache on
-/// Skylighting's probe grid outdoors, or from probes tracing a hashed surface cache indoors.
+/// Skylighting's probe grid outdoors, or from the cell's voxels indoors.
 struct RadianceCascades : public Feature
 {
 	virtual inline std::string GetName() override { return "Radiance Cascades GI"; }
@@ -20,7 +21,7 @@ struct RadianceCascades : public Feature
 				"Screen-space cascades for nearby light and contact shadowing",
 				"Per-pixel ray-traced ambient occlusion (CORTAO)",
 				"Distant light from Skylighting's probes outdoors",
-				"Sparse world-space probes indoors",
+				"Voxelised cell geometry indoors",
 			}
 		};
 	}
@@ -31,9 +32,11 @@ struct RadianceCascades : public Feature
 	virtual void DrawSettings() override;
 	virtual bool HasDebugSection() const override { return true; }
 	virtual void DrawDebugSection() override;
+	void DrawVoxelStats();
 
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
+	virtual void DataLoaded() override;
 
 	/** @brief Runs the GI layers for this frame. Called from the deferred pass before Radiance Reflections. */
 	void Draw();
@@ -53,9 +56,6 @@ struct RadianceCascades : public Feature
 	/// World probe layers lit this frame; a layer that did not run has null views.
 	struct ProbeSources
 	{
-		ID3D11ShaderResourceView* interiorFaces[6] = {};  ///< World cache clipmap faces +X -X +Y -Y +Z -Z, toroidal, rgb radiance times validity.
-		ID3D11ShaderResourceView* interiorInfo = nullptr;  ///< Per probe: face reaches, validity and relocation (PackProbeState).
-		float interiorStrength = 1.0f;
 		ID3D11ShaderResourceView* farLayer = nullptr;  ///< Exterior far layer, six faces stacked along z.
 		uint farDims[3] = { 0, 0, 0 };
 		float farSky = 0.0f;
@@ -119,13 +119,11 @@ struct RadianceCascades : public Feature
 		float AORadius = 150.0f;             ///< Distance past which a surface no longer darkens the AO, game units.
 		bool LightScene = true;              ///< Apply this result's light and AO in the deferred composite.
 		float Temporal = 0.9f;               ///< Share of last frame kept each frame; averages out the probe jitter.
-		bool MotionDenoise = true;           ///< Blurs indirect light that has little history yet, along the surface.
 		bool FarLayer = true;                ///< Outdoor far layer on Skylighting's grid; needs Skylighting.
 		float FarBounce = 0.2f;              ///< Albedo assumed for the surfaces the far layer bounces sunlight from.
-		bool InteriorLayer = true;           ///< Interior layer: world-space surface cache and probe clipmap.
+		bool InteriorLayer = true;           ///< Interior layer: the cell's geometry voxelised and lit.
 		float InteriorStrength = 1.0f;       ///< Multiplier on interior-layer light.
-		float InteriorBlend = 0.2f;          ///< Share of a probe replaced per update (applied per cycle of eight updates); lower is steadier, higher reacts faster.
-		float InteriorScreenReach = 256.0f;  ///< Indoors, distance in game units past which screen rays leave light to the probes; 0 = whole screen.
+		float InteriorScreenReach = 256.0f;  ///< Indoors, distance in game units past which screen rays leave light to the voxels; 0 = whole screen.
 		float InteriorAmbientBounce = 0.0f;  ///< Share of the game's ambient term that bounces indoors.
 		float FarSky = 0.01f;                ///< Sky light in the far layer; leave at 0 while the game's ambient is kept.
 		bool FarMeasureAlbedo = true;        ///< Off-screen bounce takes the average albedo on screen; FarBounce is the fallback.
@@ -191,11 +189,9 @@ private:
 		float FarSky;
 		float AORadius;
 		float AmbientAmount;
-		int InteriorBase[3];
 		uint InteriorEnabled;
 		float InteriorStrength;
-		float InteriorBlend;
-		uint InteriorReset;
+		float InteriorReach;
 		float AmbientBounce;
 		uint EnvFlags;
 		float MultiBounce;
@@ -204,8 +200,6 @@ private:
 		uint TerrainBound;
 		uint MeasureAlbedo;
 		float TerrainHeightRange[2];
-		float InteriorReach;
-		float _padReach[3];
 		int AlbedoOrigin[2];
 		int AlbedoPrevOrigin[2];
 	};
@@ -226,12 +220,13 @@ private:
 	bool FarLayerActive() const;
 	/// Whether Terrain Shadows' heightmap for this worldspace is ready for the far layer: outdoors, Terrain Shadows loaded.
 	bool TerrainHeightmapReady() const;
-	/// Creates the interior layer's cache buffers, probe records and face textures.
-	void SetupInteriorResources();
 	/// Whether the interior layer runs this frame: indoors, enabled, shaders compiled.
 	bool InteriorLayerActive() const;
-	/// Ages, fills and gathers the interior layer; call after the prep pass and before the cascades.
+	/// Whether the interior voxel layer can run: an interior cell, its shaders compiled, Light Limit Fix loaded.
+	bool InteriorVoxelsUsable() const;
+	/// Builds, lights and gathers the interior voxels; call after the prep pass and before the cascades.
 	void DrawInterior(PassCB& cb);
+	void DrawInteriorVoxels(bool a_reset);
 	/// Creates the traced-ambient textures on first use.
 	void SetupAmbientResources();
 	/// Creates the traced AO's textures and loads its occluder table on first use.
@@ -286,7 +281,6 @@ private:
 	eastl::unique_ptr<Texture2D> texHistoryStats[2] = { nullptr, nullptr };  ///< Half res frames accumulated and temporal spread; this frame and last.
 	eastl::unique_ptr<Texture2D> texMoment[2] = { nullptr, nullptr };        ///< Half res direction of the near-layer light; this frame and last.
 	eastl::unique_ptr<Texture2D> texPacked = nullptr;                        ///< Full res irradiance + AO for the deferred composite.
-	eastl::unique_ptr<Texture2D> texIrradianceDenoised = nullptr;            ///< Half res near-layer output after the short-history blur, for the upsample only.
 	eastl::unique_ptr<Texture2D> texCascadeEnv[2] = { nullptr, nullptr };    ///< Ping-pong environment light surviving the trace, alongside texCascade.
 	eastl::unique_ptr<Texture2D> texAmbient[2] = { nullptr, nullptr };       ///< Half res share of the environment reaching each pixel; this frame and last.
 	eastl::unique_ptr<Texture2D> texPackedAmbient = nullptr;                 ///< Full res ambient visibility for the deferred composite.
@@ -316,7 +310,6 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> cascadeCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> resolveCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> packCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> denoiseCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> downsampleCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> farCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> albedoSplatCS = nullptr;
@@ -331,26 +324,9 @@ private:
 	uint farDims[3] = { 0, 0, 0 };
 	ProbeSources probeSources;
 
-	// Interior layer; sizes mirror Interior.hlsli.
-	static constexpr uint kInteriorCacheLevels = 3;
-	static constexpr uint kInteriorCacheSlots = 1u << 15;
-	static constexpr uint kInteriorCacheFaces = 6;
-	static constexpr uint kInteriorProbeDim = 32;
-	static constexpr float kInteriorProbeSpacing = 64.0f;
-	eastl::unique_ptr<StructuredBuffer> interiorKeys = nullptr;
-	eastl::unique_ptr<StructuredBuffer> interiorAccums = nullptr;
-	eastl::unique_ptr<StructuredBuffer> interiorBins = nullptr;
-	eastl::unique_ptr<StructuredBuffer> interiorProbes = nullptr;
-	eastl::unique_ptr<StructuredBuffer> interiorCycles = nullptr;  ///< per probe: running mean of its current cycle of eight ray rotations
-	eastl::unique_ptr<Texture3D> interiorFaces[6];
-	eastl::unique_ptr<Texture3D> interiorInfo = nullptr;  ///< per probe: face reaches, validity and offset
 	winrt::com_ptr<ID3D11SamplerState> wrapSampler = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> interiorAgeCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> interiorInjectCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> interiorCoarsenCS[2];  ///< cache levels 1 and 2 rebuilt from the level below
-	winrt::com_ptr<ID3D11ComputeShader> interiorProbeCS = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> interiorPublishCS = nullptr;
-	const void* interiorOwner = nullptr;  ///< Interior cell (or no-sky worldspace) the caches were filled in; a change resets them.
+	InteriorVoxels interiorVoxels;
+	const void* interiorOwner = nullptr;  ///< Interior cell (or no-sky worldspace) the voxels were built in; a change resets them.
 	bool interiorNeedsReset = true;
 	uint outputSize[2] = { 0, 0 };
 	uint cascadeTexSize[2] = { 0, 0 };

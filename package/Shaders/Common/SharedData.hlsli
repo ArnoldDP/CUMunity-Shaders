@@ -819,7 +819,7 @@ namespace SharedData
 		uint LandSize;
 		uint FarIce;
 		float SeaHeight;
-		float pad;
+		float IceAltitude;
 
 		uint4 ValidBlocks[2];
 

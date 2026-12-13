@@ -6,15 +6,18 @@
 #include "Features/Effects11.h"
 #include "Features/Effects11/SettingManager.h"
 #include "Features/IBL.h"
+#include "Features/InteriorSun.h"
 #include "Features/PhysicalSky.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
 #include "Globals.h"
+#include "I18n/I18n.h"
 #include "State.h"
 #include "TerrainHeightMap.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
+#include "Utils/Serialize.h"
 #include "Utils/UI.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -33,7 +36,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	AORadius,
 	LightScene,
 	Temporal,
-	MotionDenoise,
 	FarLayer,
 	FarBounce,
 	FarSky,
@@ -45,7 +47,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	MultiBounce,
 	InteriorLayer,
 	InteriorStrength,
-	InteriorBlend,
 	InteriorScreenReach,
 	InteriorAmbientBounce,
 	E11AOScale,
@@ -107,10 +108,9 @@ namespace
 	constexpr const char* kPassInterior = "RadianceCascades::InteriorLayer";
 	constexpr const char* kPassCascades = "RadianceCascades::Cascades";
 	constexpr const char* kPassResolve = "RadianceCascades::Resolve";
-	constexpr const char* kPassDenoise = "RadianceCascades::Denoise";
 	constexpr const char* kPassTracedAO = "RadianceCascades::TracedAO";
 	constexpr const char* kPassPack = "RadianceCascades::Pack";
-	constexpr const char* kPasses[] = { kPassPrep, kPassFar, kPassInterior, kPassCascades, kPassResolve, kPassDenoise, kPassTracedAO, kPassPack };
+	constexpr const char* kPasses[] = { kPassPrep, kPassFar, kPassInterior, kPassCascades, kPassResolve, kPassTracedAO, kPassPack };
 
 	uint HashFrame(uint frame)
 	{
@@ -120,6 +120,17 @@ namespace
 		seed ^= seed >> 13;
 		seed *= 0xC2B2AE35u;
 		return seed ^ (seed >> 16);
+	}
+
+	const char* VoxelLightKind(const InteriorVoxels::LightStat& a_light)
+	{
+		if (a_light.spot) {
+			return T(TKEY("voxel_kind_spot"), "spot");
+		}
+		if (a_light.shadow) {
+			return T(TKEY("voxel_kind_shadow"), "shadow");
+		}
+		return T(TKEY("voxel_kind_point"), "point");
 	}
 }
 
@@ -208,7 +219,6 @@ void RadianceCascades::ValidateSettings()
 	settings.ExteriorAmbient = Util::ClampFinite(settings.ExteriorAmbient, 1.0f, 0.0f, 1.0f);
 	settings.MultiBounce = Util::ClampFinite(settings.MultiBounce, 0.5f, 0.0f, 1.0f);
 	settings.InteriorStrength = std::clamp(settings.InteriorStrength, 0.0f, 10.0f);
-	settings.InteriorBlend = std::clamp(settings.InteriorBlend, 0.02f, 1.0f);
 	settings.InteriorScreenReach = Util::ClampFinite(settings.InteriorScreenReach, 256.0f, 0.0f, 2048.0f);
 	settings.InteriorAmbientBounce = Util::ClampFinite(settings.InteriorAmbientBounce, 0.0f, 0.0f, 1.0f);
 }
@@ -245,7 +255,7 @@ void RadianceCascades::DrawSettings()
 		ImGui::SliderFloat(T(TKEY("indirect_lighting"), "Indirect Lighting"), &settings.Strength, 0.0f, 10.0f, "%.2f");
 	}
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("indirect_lighting_tooltip"), "Brightness of all bounced light: from surfaces on screen, from off screen outdoors and from the interior probes. 1 is one physical bounce. Does not change the AO."));
+		ImGui::Text("%s", T(TKEY("indirect_lighting_tooltip"), "Brightness of all bounced light: from surfaces on screen, from off screen outdoors and from the interior voxels. 1 is one physical bounce. Does not change the AO."));
 	ImGui::Checkbox(T(TKEY("replace_ambient"), "Replace Ambient"), &settings.ReplaceAmbient);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("replace_ambient_tooltip"), "The game's flat ambient gives way to light bounced from lamps, fires and lit surfaces, down to the kept shares below. Outdoors the ambient is the sky's light, so it stays whole until Exterior Ambient Kept is lowered."));
@@ -314,9 +324,6 @@ void RadianceCascades::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("temporal"), "Temporal Smoothing"), &settings.Temporal, 0.0f, 0.95f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("temporal_tooltip"), "How much of the previous frame is kept. Higher hides the probe grid but trails more in motion."));
-	ImGui::Checkbox(T(TKEY("motion_denoise"), "Motion Denoise"), &settings.MotionDenoise);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("motion_denoise_tooltip"), "Smooths indirect light on surfaces just uncovered or entering the screen, until their history builds up."));
 	ImGui::SliderFloat(T(TKEY("traced_ambient"), "Traced Ambient"), &settings.TracedAmbient, 0.0f, 1.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("traced_ambient_tooltip"), "Dims the game's ambient by how much of the sky and surroundings each surface can see, in place of plain AO. Follows IBL or the directional ambient, and Skylighting. 0 turns it off."));
@@ -345,19 +352,16 @@ void RadianceCascades::DrawSettings()
 	ImGui::SeparatorText(T(TKEY("interior_layer"), "Interior Layer"));
 	ImGui::Checkbox(T(TKEY("interior_enabled"), "Interior Layer"), &settings.InteriorLayer);
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("interior_enabled_tooltip"), "Indoors, remembers surfaces seen on screen and lights the scene from them after they leave view, through probes around the camera."));
+		ImGui::Text("%s", T(TKEY("interior_enabled_tooltip"), "Indoors, lights the scene from the cell's own geometry, so light from lamps, fires and windows reaches what is off screen."));
 	ImGui::SliderFloat(T(TKEY("interior_strength"), "Interior Strength"), &settings.InteriorStrength, 0.0f, 10.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("interior_strength_tooltip"), "Brightness of light arriving from off screen indoors."));
 	ImGui::SliderFloat(T(TKEY("interior_screen_reach"), "Interior Screen Reach"), &settings.InteriorScreenReach, 0.0f, 2048.0f, "%.0f");
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("interior_screen_reach_tooltip"), "Indoors, how far in game units light is gathered from what is on screen. Past it, light comes from the interior probes, so it no longer changes with where the camera looks. 0 gathers from the whole screen."));
+		ImGui::Text("%s", T(TKEY("interior_screen_reach_tooltip"), "Indoors, how far in game units light is gathered from what is on screen. Past it, light comes from the interior voxels, so it no longer changes with where the camera looks. 0 gathers from the whole screen."));
 	ImGui::SliderFloat(T(TKEY("interior_ambient_bounce"), "Ambient Bounce"), &settings.InteriorAmbientBounce, 0.0f, 1.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("interior_ambient_bounce_tooltip"), "How much of the game's ambient light bounces indoors. At 0 only light from lamps and fires does; higher brightens rooms evenly."));
-	ImGui::SliderFloat(T(TKEY("interior_blend"), "Interior Response"), &settings.InteriorBlend, 0.02f, 1.0f, "%.2f");
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("interior_blend_tooltip"), "How fast interior probes follow changes in lighting. Lower is steadier, higher reacts faster to lights turning on or off."));
 
 	if (globals::features::effects11.loaded) {
 		ImGui::SeparatorText(T(TKEY("e11_calibration"), "Effects 11 Presets"));
@@ -384,18 +388,66 @@ void RadianceCascades::DrawDebugSection()
 		FarLayerActive() ? T(TKEY("far_active"), "active") : T(TKEY("far_inactive"), "inactive"));
 	ImGui::Text(T(TKEY("interior_status"), "Interior layer: %s"),
 		InteriorLayerActive() ? T(TKEY("far_active"), "active") : T(TKEY("far_inactive"), "inactive"));
+	if (InteriorLayerActive()) {
+		DrawVoxelStats();
+	}
 	ImGui::Text("%s", ShadersReady() ? T(TKEY("shader_ok"), "Shaders: compiled") : T(TKEY("shader_missing"), "Shaders: failed to compile"));
 
 	static float debugRescale = .3f;
 	ImGui::SliderFloat(T(TKEY("view_resize"), "View Resize"), &debugRescale, 0.f, 1.f);
 	BUFFER_VIEWER_NODE(texIrradianceAO[current ^ 1], debugRescale)
 	BUFFER_VIEWER_NODE(texPacked, debugRescale)
-	BUFFER_VIEWER_NODE(texIrradianceDenoised, debugRescale)
 	BUFFER_VIEWER_NODE(texAO[current ^ 1], debugRescale)
 	BUFFER_VIEWER_NODE(texAORaw, debugRescale)
 	BUFFER_VIEWER_NODE(texRadiance, debugRescale)
 	BUFFER_VIEWER_NODE(texCascade[0], debugRescale)
 	BUFFER_VIEWER_NODE(texCascade[1], debugRescale)
+}
+
+// counted only while this is drawn; the numbers are one or two frames old
+void RadianceCascades::DrawVoxelStats()
+{
+	interiorVoxels.RequestStats();
+	const auto& voxels = interiorVoxels.GetStats();
+	ImGui::Text(T(TKEY("voxel_grid"), "Voxel grid: %u x %u x %u bricks from %.0f %.0f %.0f"), voxels.grid[0], voxels.grid[1], voxels.grid[2], voxels.origin[0], voxels.origin[1], voxels.origin[2]);
+	ImGui::Text(T(TKEY("voxel_cells"), "Surface bricks: %u of %u, surface cells: %u, default colour: %u, no direct light: %u"), voxels.bricks, InteriorVoxels::kBrickCap, voxels.surfaceCells, voxels.defaultAlbedo, voxels.unlitCells);
+	ImGui::Text(T(TKEY("voxel_meshes"), "Meshes: %u, triangles: %u, textures waiting: %u"), voxels.instances, voxels.triangles, voxels.pendingTextures);
+	ImGui::Text(T(TKEY("voxel_lights"), "Lights: %u taken, %u hidden, %u outside the grid, %u dropped, brick light slots full: %u"), voxels.taken, voxels.hidden, voxels.outside, voxels.dropped, voxels.claimFails);
+	if (!ImGui::BeginTable("##voxelLights", 9, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+		return;
+	}
+	ImGui::TableSetupColumn(T(TKEY("voxel_col_slot"), "Slot"));
+	ImGui::TableSetupColumn(T(TKEY("voxel_col_kind"), "Kind"));
+	ImGui::TableSetupColumn(T(TKEY("voxel_col_radius"), "Radius"));
+	ImGui::TableSetupColumn(T(TKEY("voxel_col_distance"), "Distance"));
+	ImGui::TableSetupColumn(T(TKEY("voxel_col_height"), "Height"));
+	ImGui::TableSetupColumn(T(TKEY("voxel_col_fade"), "Fade"));
+	ImGui::TableSetupColumn(T(TKEY("voxel_col_reach"), "Cells in reach"));
+	ImGui::TableSetupColumn(T(TKEY("voxel_col_visible"), "Visible"));
+	ImGui::TableSetupColumn(T(TKEY("voxel_col_lit"), "Lit"));
+	ImGui::TableHeadersRow();
+	for (const auto& light : voxels.lights) {
+		ImGui::TableNextRow();
+		ImGui::TableNextColumn();
+		ImGui::Text("%u", light.slot);
+		ImGui::TableNextColumn();
+		ImGui::TextUnformatted(VoxelLightKind(light));
+		ImGui::TableNextColumn();
+		ImGui::Text("%.0f", light.radius);
+		ImGui::TableNextColumn();
+		ImGui::Text("%.0f", light.distance);
+		ImGui::TableNextColumn();
+		ImGui::Text("%.0f", light.height);
+		ImGui::TableNextColumn();
+		ImGui::Text("%.2f", light.fade);
+		ImGui::TableNextColumn();
+		ImGui::Text("%u", light.reach);
+		ImGui::TableNextColumn();
+		ImGui::Text("%u", light.visible);
+		ImGui::TableNextColumn();
+		ImGui::Text("%u", light.lit);
+	}
+	ImGui::EndTable();
 }
 
 void RadianceCascades::SetupResources()
@@ -418,7 +470,6 @@ void RadianceCascades::SetupResources()
 	texMoment[0] = MakeTexture(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::MomentA");
 	texMoment[1] = MakeTexture(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::MomentB");
 	texPacked = MakeTexture(mainDesc.Width, mainDesc.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::Packed");
-	texIrradianceDenoised = MakeTexture(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::IrradianceDenoised");
 
 	// Radiance keeps a render-target binding so GenerateMips can stand in for the downsample shader;
 	// its per-mip views are made by hand.
@@ -479,77 +530,14 @@ void RadianceCascades::SetupResources()
 	Util::SetResourceName(wrapSampler.get(), "RadianceCascades::LinearWrapSampler");
 
 	SetupFarResources();
-	SetupInteriorResources();
+	interiorVoxels.SetupResources();
+	interiorNeedsReset = true;
 	CompileShaders();
 }
 
-void RadianceCascades::SetupInteriorResources()
+void RadianceCascades::DataLoaded()
 {
-	struct alignas(16) Accum
-	{
-		uint r, g, b, count;
-	};
-	struct Bin
-	{
-		uint radiance, state;
-	};
-	struct alignas(16) Probe
-	{
-		uint words[12];
-		uint tag;
-		float valid;
-		uint offset[2];
-	};
-	static_assert(sizeof(Probe) == 64);
-
-	const uint slots = kInteriorCacheLevels * kInteriorCacheSlots;
-	const uint bins = slots * kInteriorCacheFaces;
-	const uint probes = kInteriorProbeDim * kInteriorProbeDim * kInteriorProbeDim;
-	auto make = [](uint count, D3D11_BUFFER_DESC desc, const char* name) {
-		auto buffer = eastl::make_unique<StructuredBuffer>(desc, count, name);
-		buffer->CreateSRV();
-		buffer->CreateUAV();
-		return buffer;
-	};
-	interiorKeys = make(slots, StructuredBufferDesc<uint>((uint64_t)slots, true, false), "RadianceCascades::InteriorCacheKeys");
-	interiorAccums = make(bins, StructuredBufferDesc<Accum>((uint64_t)bins, true, false), "RadianceCascades::InteriorCacheAccums");
-	interiorBins = make(bins, StructuredBufferDesc<Bin>((uint64_t)bins, true, false), "RadianceCascades::InteriorCacheBins");
-	interiorProbes = make(probes, StructuredBufferDesc<Probe>((uint64_t)probes, true, false), "RadianceCascades::InteriorProbes");
-	interiorCycles = make(probes, StructuredBufferDesc<Probe>((uint64_t)probes, true, false), "RadianceCascades::InteriorProbeCycles");
-
-	D3D11_TEXTURE3D_DESC desc = {
-		.Width = kInteriorProbeDim,
-		.Height = kInteriorProbeDim,
-		.Depth = kInteriorProbeDim,
-		.MipLevels = 1,
-		.Format = DXGI_FORMAT_R11G11B10_FLOAT,
-		.Usage = D3D11_USAGE_DEFAULT,
-		.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
-	};
-	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {
-		.Format = desc.Format,
-		.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D,
-		.Texture3D = { .MostDetailedMip = 0, .MipLevels = 1 }
-	};
-	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {
-		.Format = desc.Format,
-		.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D,
-		.Texture3D = { .MipSlice = 0, .FirstWSlice = 0, .WSize = desc.Depth }
-	};
-	static constexpr const char* kFaceNames[6] = {
-		"RadianceCascades::InteriorFacePX", "RadianceCascades::InteriorFaceNX", "RadianceCascades::InteriorFacePY",
-		"RadianceCascades::InteriorFaceNY", "RadianceCascades::InteriorFacePZ", "RadianceCascades::InteriorFaceNZ"
-	};
-	for (int f = 0; f < 6; ++f) {
-		interiorFaces[f] = eastl::make_unique<Texture3D>(desc, kFaceNames[f]);
-		interiorFaces[f]->CreateSRV(srvDesc);
-		interiorFaces[f]->CreateUAV(uavDesc);
-	}
-	desc.Format = srvDesc.Format = uavDesc.Format = DXGI_FORMAT_R32G32B32A32_UINT;
-	interiorInfo = eastl::make_unique<Texture3D>(desc, "RadianceCascades::InteriorProbeInfo");
-	interiorInfo->CreateSRV(srvDesc);
-	interiorInfo->CreateUAV(uavDesc);
-	interiorNeedsReset = true;
+	interiorVoxels.RegisterEvents();
 }
 
 void RadianceCascades::SetupAmbientResources()
@@ -713,18 +701,22 @@ bool RadianceCascades::DrawTracedAO(PassCB& cb)
 	return true;
 }
 
+bool RadianceCascades::InteriorVoxelsUsable() const
+{
+	auto tes = RE::TES::GetSingleton();
+	return tes && tes->interiorCell && interiorVoxels.ShadersReady() && globals::features::lightLimitFix.loaded;
+}
+
 bool RadianceCascades::InteriorLayerActive() const
 {
-	return settings.InteriorLayer && Util::IsInterior() && interiorAgeCS && interiorInjectCS && interiorCoarsenCS[0] &&
-	       interiorCoarsenCS[1] && interiorProbeCS && interiorPublishCS && interiorKeys;
+	return settings.InteriorLayer && Util::IsInterior() && InteriorVoxelsUsable();
 }
 
 void RadianceCascades::DrawInterior(PassCB& cb)
 {
 	TracyD3D11Zone(globals::state->tracyCtx, "RadianceCascades - Interior Layer");
-	auto context = globals::d3d::context;
 
-	// The caches hold world positions; another cell can reuse the same coordinates.
+	// the voxels hold world positions; another cell can reuse the same coordinates
 	const void* owner = nullptr;
 	if (auto tes = RE::TES::GetSingleton())
 		owner = tes->interiorCell ? (const void*)tes->interiorCell : (const void*)tes->GetRuntimeData2().worldSpace;
@@ -732,79 +724,23 @@ void RadianceCascades::DrawInterior(PassCB& cb)
 		interiorOwner = owner;
 		interiorNeedsReset = true;
 	}
-
-	const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust();
-	for (int a = 0; a < 3; ++a)
-		cb.InteriorBase[a] = (int)std::floor((&camera.x)[a] / kInteriorProbeSpacing) - (int)kInteriorProbeDim / 2;
-	cb.InteriorReset = interiorNeedsReset ? 1u : 0u;
+	const bool reset = interiorNeedsReset;
 	interiorNeedsReset = false;
-	passCB->Update(&cb, sizeof(cb));
+	DrawInteriorVoxels(reset);
+	cb.InteriorEnabled = interiorVoxels.Built() ? 1u : 0u;
+}
 
-	ID3D11UnorderedAccessView* nullUAVs[7] = {};
-	ID3D11ShaderResourceView* nullSRVs[2] = {};
-	const uint slots = kInteriorCacheLevels * kInteriorCacheSlots;
-	const uint probeGroups = (kInteriorProbeDim + 3) / 4;
-
-	// Age (and on reset, clear) the cache bins and probe records.
-	{
-		ID3D11ShaderResourceView* srvs[] = { texDepthNormal[current]->srv.get() };
-		ID3D11UnorderedAccessView* uavs[] = { interiorKeys->UAV(), interiorAccums->UAV(), interiorBins->UAV(), interiorProbes->UAV() };
-		context->CSSetShaderResources(0, 1, srvs);
-		context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
-		context->CSSetShader(interiorAgeCS.get(), nullptr, 0);
-		context->Dispatch((slots + 63) / 64, 1, 1);
-		context->CSSetShaderResources(0, 1, nullSRVs);
-		context->CSSetUnorderedAccessViews(0, 4, nullUAVs, nullptr);
+// the voxel layer: lit, prefiltered and gathered every frame; the grid is built the frame the cell's references are all loaded
+void RadianceCascades::DrawInteriorVoxels(bool a_reset)
+{
+	if (a_reset) {
+		interiorVoxels.Reset();
 	}
-	// Inject a sixteenth of this frame's pixels.
-	{
-		ID3D11ShaderResourceView* srvs[] = { texDepthNormal[current]->srv.get(), texRadiance->srv.get() };
-		ID3D11UnorderedAccessView* uavs[] = { interiorKeys->UAV(), interiorAccums->UAV(), interiorBins->UAV() };
-		context->CSSetShaderResources(0, 2, srvs);
-		context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
-		context->CSSetShader(interiorInjectCS.get(), nullptr, 0);
-		context->Dispatch((cb.WorkSize[0] / 4 + 8) / 8, (cb.WorkSize[1] / 4 + 8) / 8, 1);
-		context->CSSetShaderResources(0, 2, nullSRVs);
-		context->CSSetUnorderedAccessViews(0, 3, nullUAVs, nullptr);
+	if (!interiorVoxels.Update(RE::TES::GetSingleton()->interiorCell)) {
+		return;
 	}
-	// Rebuild the coarse cache levels from the level below, finest first.
-	{
-		ID3D11ShaderResourceView* srvs[] = { interiorKeys->SRV() };
-		ID3D11UnorderedAccessView* uavs[] = { interiorBins->UAV() };
-		context->CSSetShaderResources(0, 1, srvs);
-		context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-		for (auto& coarsen : interiorCoarsenCS) {
-			context->CSSetShader(coarsen.get(), nullptr, 0);
-			context->Dispatch((kInteriorCacheSlots + 63) / 64, 1, 1);
-		}
-		context->CSSetShaderResources(0, 1, nullSRVs);
-		context->CSSetUnorderedAccessViews(0, 1, nullUAVs, nullptr);
-	}
-	// Trace an eighth of the probes through the cache: one group per 2x2x2 block of them, one thread per ray.
-	{
-		ID3D11ShaderResourceView* srvs[] = { interiorKeys->SRV(), interiorBins->SRV() };
-		ID3D11UnorderedAccessView* uavs[] = { interiorProbes->UAV(), interiorCycles->UAV() };
-		context->CSSetShaderResources(0, 2, srvs);
-		context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
-		context->CSSetShader(interiorProbeCS.get(), nullptr, 0);
-		context->Dispatch(probeGroups, probeGroups, probeGroups);
-		context->CSSetShaderResources(0, 2, nullSRVs);
-		context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
-	}
-	// Publish the records to the face textures the cascades filter.
-	{
-		ID3D11ShaderResourceView* srvs[] = { interiorProbes->SRV() };
-		ID3D11UnorderedAccessView* uavs[7];
-		for (int f = 0; f < 6; ++f)
-			uavs[f] = interiorFaces[f]->uav.get();
-		uavs[6] = interiorInfo->uav.get();
-		context->CSSetShaderResources(0, 1, srvs);
-		context->CSSetUnorderedAccessViews(0, 7, uavs, nullptr);
-		context->CSSetShader(interiorPublishCS.get(), nullptr, 0);
-		context->Dispatch(probeGroups, probeGroups, probeGroups);
-		context->CSSetShaderResources(0, 1, nullSRVs);
-		context->CSSetUnorderedAccessViews(0, 7, nullUAVs, nullptr);
-	}
+	interiorVoxels.Relight(settings.MultiBounce, globals::features::interiorSun.IsActiveInteriorSun());
+	interiorVoxels.Gather();
 }
 
 void RadianceCascades::SetupFarResources()
@@ -848,8 +784,7 @@ bool RadianceCascades::FarLayerActive() const
 
 bool RadianceCascades::TerrainHeightmapReady() const
 {
-	return !Util::IsInterior() && globals::features::terrainShadows.loaded && globals::terrainHeightMap &&
-	       globals::terrainHeightMap->IsReady() && globals::terrainHeightMap->GetSRV();
+	return !Util::IsInterior() && globals::features::terrainShadows.loaded && globals::terrainHeightMap && globals::terrainHeightMap->IsReady() && globals::terrainHeightMap->GetSRV();
 }
 
 void RadianceCascades::ClearShaderCache()
@@ -876,9 +811,6 @@ void RadianceCascades::CompileShaders()
 	cascadeCS = compile(L"Data\\Shaders\\RadianceCascades\\CascadeCS.hlsl", environmentDefines);
 	resolveCS = compile(L"Data\\Shaders\\RadianceCascades\\ResolveCS.hlsl");
 	packCS = compile(L"Data\\Shaders\\RadianceCascades\\PackCS.hlsl");
-	denoiseCS = compile(L"Data\\Shaders\\RadianceCascades\\DenoiseCS.hlsl");
-	if (!denoiseCS)
-		logger::warn("[RadianceCascades] The motion denoise shader failed to compile; the upsample reads the resolve directly.");
 	downsampleCS = compile(L"Data\\Shaders\\RadianceCascades\\DownsampleCS.hlsl");
 	if (!downsampleCS)
 		logger::warn("[RadianceCascades] The radiance downsample shader failed to compile; mips fall back to GenerateMips.");
@@ -886,12 +818,7 @@ void RadianceCascades::CompileShaders()
 	albedoSplatCS = compile(L"Data\\Shaders\\RadianceCascades\\AlbedoSplatCS.hlsl");
 	albedoMapCS = compile(L"Data\\Shaders\\RadianceCascades\\AlbedoMapCS.hlsl");
 	albedoMapValid = false;
-	interiorAgeCS = compile(L"Data\\Shaders\\RadianceCascades\\InteriorAgeCS.hlsl");
-	interiorInjectCS = compile(L"Data\\Shaders\\RadianceCascades\\InteriorInjectCS.hlsl");
-	interiorCoarsenCS[0] = compile(L"Data\\Shaders\\RadianceCascades\\InteriorCoarsenCS.hlsl", { { "COARSE_LEVEL", "1" } });
-	interiorCoarsenCS[1] = compile(L"Data\\Shaders\\RadianceCascades\\InteriorCoarsenCS.hlsl", { { "COARSE_LEVEL", "2" } });
-	interiorProbeCS = compile(L"Data\\Shaders\\RadianceCascades\\InteriorProbeCS.hlsl");
-	interiorPublishCS = compile(L"Data\\Shaders\\RadianceCascades\\InteriorPublishCS.hlsl");
+	interiorVoxels.CompileShaders();
 	aoPrepassCS = compile(L"Data\\Shaders\\RadianceCascades\\CORTAO\\PrepassCS.hlsl");
 	for (int quality = 0; quality < kAOQualityCount; ++quality)
 		aoMainCS[quality] = compile(L"Data\\Shaders\\RadianceCascades\\CORTAO\\MainCS.hlsl", { { "CORTAO_SAMPLE_COUNT", kAOSampleCounts[quality] } });
@@ -899,8 +826,8 @@ void RadianceCascades::CompileShaders()
 	aoTemporalCS = compile(L"Data\\Shaders\\RadianceCascades\\CORTAO\\TemporalCS.hlsl");
 	if (!TracedAOAvailable())
 		logger::warn("[RadianceCascades] The traced AO cannot run (shader compile or occluder table); AO falls back to the cascades.");
-	if (!(interiorAgeCS && interiorInjectCS && interiorCoarsenCS[0] && interiorCoarsenCS[1] && interiorProbeCS && interiorPublishCS))
-		logger::warn("[RadianceCascades] An interior layer shader failed to compile; the near layer runs without it.");
+	if (!interiorVoxels.ShadersReady())
+		logger::warn("[RadianceCascades] An interior voxel shader failed to compile; the near layer runs without the interior layer.");
 	if (!farCS)
 		logger::warn("[RadianceCascades] The far layer shader failed to compile; the near layer runs without it.");
 	if (!(albedoSplatCS && albedoMapCS))
@@ -1068,7 +995,6 @@ void RadianceCascades::Draw()
 	const bool interiorActive = InteriorLayerActive();
 	cb.InteriorEnabled = interiorActive ? 1u : 0u;
 	cb.InteriorStrength = settings.InteriorStrength;
-	cb.InteriorBlend = settings.InteriorBlend;
 	cb.InteriorReach = interiorActive ? settings.InteriorScreenReach : 0.0f;
 	const bool replaceAmbient = settings.ReplaceAmbient && LightsScene();
 	if (replaceAmbient)
@@ -1080,12 +1006,6 @@ void RadianceCascades::Draw()
 		interiorNeedsReset = true;
 
 	// What other features (Radiance Reflections) may read of the world probes this frame.
-	if (interiorActive) {
-		for (int f = 0; f < 6; ++f)
-			probeSources.interiorFaces[f] = interiorFaces[f]->srv.get();
-		probeSources.interiorInfo = interiorInfo->srv.get();
-		probeSources.interiorStrength = cb.InteriorStrength;
-	}
 	if (farActive) {
 		probeSources.farLayer = texFar->srv.get();
 		std::copy(std::begin(farDims), std::end(farDims), probeSources.farDims);
@@ -1227,6 +1147,13 @@ void RadianceCascades::Draw()
 		context->CSSetShader(cascadeCS.get(), nullptr, 0);
 		context->CSSetShaderResources(61, 1, &sunTransmittance);
 		context->CSSetShaderResources(76, 2, iblSRVs);
+		// the voxel interior's surface cells and prefiltered levels
+		if (cb.InteriorEnabled) {
+			ID3D11ShaderResourceView* voxelSRVs[] = { interiorVoxels.BrickMapSRV(), interiorVoxels.CellInfoSRV(), interiorVoxels.RadianceSRV(), interiorVoxels.BrickMipSRV(), interiorVoxels.BlockMipSRV(), interiorVoxels.CellBounceSRV(), interiorVoxels.OccupancySRV() };
+			ID3D11Buffer* voxelCB = interiorVoxels.CB();
+			context->CSSetShaderResources(21, 7, voxelSRVs);
+			context->CSSetConstantBuffers(2, 1, &voxelCB);
+		}
 		for (int c = settings.CascadeCount - 1; c >= 0; --c) {
 			const uint spacing = kProbeSpacing0 << c;
 			const uint tile = kTile0 << c;
@@ -1249,11 +1176,6 @@ void RadianceCascades::Draw()
 
 			const bool top = c == settings.CascadeCount - 1;
 			ID3D11ShaderResourceView* srvs[21] = { depthNormal->srv.get(), texRadiance->srv.get(), texCascade[write ^ 1]->srv.get(), texDepthSlope->srv.get(), texCascadeMoment[write ^ 1]->srv.get() };
-			if (interiorActive && (top || c == 0)) {
-				for (int f = 0; f < 6; ++f)
-					srvs[5 + f] = interiorFaces[f]->srv.get();
-				srvs[11] = interiorInfo->srv.get();
-			}
 			if (ambientActive && !top)
 				srvs[12] = texCascadeEnv[write ^ 1]->srv.get();
 			if (envSkylighting && top)
@@ -1275,6 +1197,12 @@ void RadianceCascades::Draw()
 		if (settings.CascadeCount > 1) {
 			probeSources.cascade1 = texCascade[write]->srv.get();
 			probeSources.cascade1Share = texCascadeShare[write]->srv.get();
+		}
+		if (cb.InteriorEnabled) {
+			ID3D11ShaderResourceView* nullVoxels[7] = {};
+			ID3D11Buffer* nullCB = nullptr;
+			context->CSSetShaderResources(21, 7, nullVoxels);
+			context->CSSetConstantBuffers(2, 1, &nullCB);
 		}
 		context->CSSetShaderResources(61, 1, nullPair);
 		context->CSSetShaderResources(76, 2, nullPair);
@@ -1319,22 +1247,6 @@ void RadianceCascades::Draw()
 		globals::profiler->EndPass();
 	}
 
-	auto* upsampleSource = irradianceAO;
-	if (LightsScene() && settings.MotionDenoise && denoiseCS) {
-		TracyD3D11Zone(globals::state->tracyCtx, "RadianceCascades - Denoise");
-		globals::profiler->BeginPass(kPassDenoise);
-		ID3D11ShaderResourceView* srvs[] = { irradianceAO->srv.get(), depthNormal->srv.get(), texHistoryStats[current]->srv.get() };
-		ID3D11UnorderedAccessView* uavs[] = { texIrradianceDenoised->uav.get() };
-		context->CSSetShaderResources(0, 3, srvs);
-		context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-		context->CSSetShader(denoiseCS.get(), nullptr, 0);
-		context->Dispatch((workW + 7) / 8, (workH + 7) / 8, 1);
-		unbind();
-		globals::profiler->EndPass();
-		upsampleSource = texIrradianceDenoised.get();
-	} else
-		globals::profiler->MarkPassSkipped(kPassDenoise);
-
 	// Upsample to full resolution for the deferred composite.
 	if (LightsScene()) {
 		const bool runTracedAO = settings.AOSource == kAOTraced && TracedAOAvailable();
@@ -1349,7 +1261,7 @@ void RadianceCascades::Draw()
 		globals::profiler->BeginPass(kPassPack);
 		cb.DetailAO = tracedAO ? 1u : 0u;
 		passCB->Update(&cb, sizeof(cb));
-		ID3D11ShaderResourceView* srvs[] = { Util::GetCurrentSceneDepthSRV(), depthNormal->srv.get(), upsampleSource->srv.get(), REX::W32::AsReal(rts[NORMALROUGHNESS].SRV), texMoment[current]->srv.get(), ambientActive ? texAmbient[current]->srv.get() : nullptr, tracedAO ? texAO[current]->srv.get() : nullptr };
+		ID3D11ShaderResourceView* srvs[] = { Util::GetCurrentSceneDepthSRV(), depthNormal->srv.get(), irradianceAO->srv.get(), REX::W32::AsReal(rts[NORMALROUGHNESS].SRV), texMoment[current]->srv.get(), ambientActive ? texAmbient[current]->srv.get() : nullptr, tracedAO ? texAO[current]->srv.get() : nullptr };
 		ID3D11UnorderedAccessView* uavs[] = { texPacked->uav.get(), ambientActive ? texPackedAmbient->uav.get() : nullptr };
 		context->CSSetShaderResources(0, 7, srvs);
 		context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);

@@ -243,6 +243,12 @@ namespace
 		{ "SV_POSITION", 0, 0, 0xF },
 	};
 
+	// interior sun's window clip, the hull shader only takes the position
+	constexpr ExpectedElement kShadowLayout[] = {
+		{ "SV_POSITION", 0, 0, 0xF },
+		{ "TEXCOORD", 7, 1, 0x3 },
+	};
+
 	template <class T>
 	bool ReadValue(const uint8_t* a_data, size_t a_size, size_t a_offset, T& a_value)
 	{
@@ -2530,7 +2536,8 @@ SnowDeformation::Layout SnowDeformation::ValidateBoundVertexShader(DrawKind a_ki
 		if (auto found = cache.find(key); found != cache.end())
 			return found->second;
 
-		const Layout result = MatchesLayout(source->rawBytecode, source->byteCodeSize, layout) ? Layout::Valid : Layout::Invalid;
+		const bool matches = MatchesLayout(source->rawBytecode, source->byteCodeSize, layout) || (a_kind == DrawKind::Shadow && MatchesLayout(source->rawBytecode, source->byteCodeSize, kShadowLayout));
+		const Layout result = matches ? Layout::Valid : Layout::Invalid;
 		cache.emplace(key, result);
 		if (result == Layout::Invalid)
 			logger::info("[SnowDeformation] {} vertex shader {:X} does not have the landscape output layout; its draws are not displaced", lighting ? "Lighting" : "Depth", source->id);

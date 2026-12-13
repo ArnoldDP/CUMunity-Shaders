@@ -130,30 +130,23 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 {
 	const int2 maxCoord = int2(SharedData::BufferDim.xy) - 1;
 	const float centerDepth = SharedData::GetScreenDepth(DepthTexture[pixCoord]);
-	float3 light = 0.0;
-	float occlusion = 0.0;
+	float4 sum = 0.0;
 	ambient = 0.0;
-	float lightWeight = 0.0;
 	float totalWeight = 0.0;
-	[unroll] for (int y = -6; y <= 6; y += 3)
+	[unroll] for (int y = -3; y <= 3; y += 3)
 	{
-		[unroll] for (int x = -6; x <= 6; x += 3)
+		[unroll] for (int x = -3; x <= 3; x += 3)
 		{
 			const int2 tap = clamp(int2(pixCoord) + int2(x, y), 0, maxCoord);
 			const float difference = abs(SharedData::GetScreenDepth(DepthTexture[tap]) - centerDepth) / max(centerDepth * 0.01, 1.0);
 			const float weight = exp2(-difference * difference) * (IsSkinMask(MasksTexture[tap].xy) ? 1.0 : 0.05);
-			const float4 rc = RcTexture[tap];
-			light += rc.rgb * weight;
-			lightWeight += weight;
-			if (abs(x) <= 3 && abs(y) <= 3) {
-				occlusion += rc.a * weight;
-				ambient += RcAmbientTexture[tap] * weight;
-				totalWeight += weight;
-			}
+			sum += RcTexture[tap] * weight;
+			ambient += RcAmbientTexture[tap] * weight;
+			totalWeight += weight;
 		}
 	}
 	ambient /= max(totalWeight, EPSILON_DIVISION);
-	return float4(light / max(lightWeight, EPSILON_DIVISION), occlusion / max(totalWeight, EPSILON_DIVISION));
+	return sum / max(totalWeight, EPSILON_DIVISION);
 }
 #endif
 
@@ -416,6 +409,10 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 #		if defined(CAPSULE_SHADOWS)
 		else
 			finalIrradiance *= capsuleVisibility.x;
+#		endif
+#		if defined(INTERIOR)
+		// metals have no diffuse albedo: the gathered light reaches them through their reflectance, in place of the same share of the ambient
+		finalIrradiance = max(finalIrradiance, finalIrradiance * SharedData::radianceCascadesSettings.AmbientKept + rc.rgb);
 #		endif
 #	elif defined(CAPSULE_SHADOWS)
 		finalIrradiance *= capsuleVisibility.x;

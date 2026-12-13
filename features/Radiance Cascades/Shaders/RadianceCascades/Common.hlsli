@@ -47,11 +47,9 @@ cbuffer RCPerPass : register(b1)
 	float AORadius;       // distance past which a surface no longer darkens the AO, game units
 	float AmbientAmount;  // share of the ambient's occlusion taken from the traced environment
 
-	int3 InteriorBase;       // world index of the clipmap's lowest probe this frame
-	uint InteriorEnabled;    // 1 when the interior layer ran this frame
+	uint InteriorEnabled;    // 1 when the interior voxel layer is built this frame
 	float InteriorStrength;  // multiplier on interior-layer light
-	float InteriorBlend;     // share of a probe replaced by each of its updates
-	uint InteriorReset;      // 1 on the frame the interior caches start over (new cell, first use)
+	float InteriorReach;     // indoors, distance past which the screen trace leaves light to the interior layer; 0 = no limit
 	float AmbientBounce;     // share of the game's ambient term kept in the radiance; 1 leaves the lit scene as it is
 
 	uint EnvFlags;          // kEnvSkylighting, kEnvIBL: which environment inputs are bound
@@ -62,9 +60,6 @@ cbuffer RCPerPass : register(b1)
 	uint TerrainBound;          // 1 when Terrain Shadows' heightmap is bound, so the far layer can skip cells under the ground
 	uint MeasureAlbedo;         // 1 when the albedo map is measured from the screen, 0 when the Bounce Albedo setting stands in
 	float2 TerrainHeightRange;  // world z of heightmap values 0 and 1
-
-	float InteriorReach;  // indoors, distance past which the screen trace leaves light to the interior probes; 0 = no limit
-	float3 _padReach;
 
 	int2 AlbedoOrigin;      // world cell of the albedo map's lowest corner this frame
 	int2 AlbedoPrevOrigin;  // the same last frame; texels now holding another cell start over
