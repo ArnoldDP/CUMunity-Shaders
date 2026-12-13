@@ -273,7 +273,7 @@ public:
 		float LocalShadowFilterRadius;
 		float LocalShadowTexelSize;
 		uint ContactShadowSubSamples;
-		float pad1;
+		uint ContactShadowBackFaces;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
 
@@ -505,6 +505,7 @@ public:
 		float ContactShadowDepthThickness = 16.0f;
 		float ContactShadowStrength = 1.0f;
 		uint ContactShadowSubSamples = 1;
+		bool ContactShadowBackFaces = true;
 		bool EnableLocalShadows = false;
 		uint LocalShadowSlots = 16;
 		uint LocalShadowResolution = 0;
@@ -659,9 +660,9 @@ private:
 	static constexpr float ScaledUnitsSq = Scale * MetresToUnitsSq;
 	static constexpr float FadeZoneBase = 4.5f * Scale * MetresToUnits;
 
-	static constexpr float SourceRadiusScale = 0.015f;
-	static constexpr float MinSourceRadius = 1.5f;
-	static constexpr float MaxSourceRadius = 30.0f;
+	static constexpr float SourceRadiusScale = 0.05f;
+	static constexpr float MinSourceRadius = 4.0f;
+	static constexpr float MaxSourceRadius = 64.0f;
 	static constexpr float MaxLightSourceSize = 4.0f;
 
 	float GetSourceRadius(float a_lightRadius) const;

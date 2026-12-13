@@ -215,13 +215,11 @@ namespace LightLimitFix
 	// value; occluders there are not part of the world.
 	static const float CONTACT_SHADOW_FIRST_PERSON_MAX_DEPTH = 16.5;
 
-	// Reference view-space depth for perspective-correct rays. Beyond it, ray length and
-	// thickness scale linearly with depth so each ray covers ~constant screen distance.
 	static const float CONTACT_SHADOW_REFERENCE_DEPTH = 100.0;
 
-	static const uint CONTACT_SHADOW_COARSE_STEPS = 4;
+	static const float CONTACT_SHADOW_START_PIXELS = 1.0;
 
-	static const float CONTACT_SHADOW_MIN_PIXELS_PER_STEP = 1.0;
+	static const float CONTACT_SHADOW_FADE_PIXELS = 2.0;
 
 	static const float CONTACT_SHADOW_MIN_RAY_DEPTH = 1.0;
 
@@ -230,6 +228,10 @@ namespace LightLimitFix
 	static const float CONTACT_SHADOW_RAY_END_FADE = 4.0;
 
 	static const float CONTACT_SHADOW_DEPTH_BIAS = 2.0 / 65536.0;
+
+	static const float CONTACT_SHADOW_MAX_MEASURED_THICKNESS = 4096.0;
+
+	Texture2D<float> ContactShadowBackDepth : register(t29);
 
 	// Rotated-grid sub-pixel offsets in pixels; 2x uses entries 0 and 2.
 	static const float2 CONTACT_SHADOW_SUBSAMPLE_OFFSETS[4] = {
@@ -276,59 +278,31 @@ namespace LightLimitFix
 		return rcp(ray.inverseDepth.x + ray.inverseDepth.y * t);
 	}
 
-	uint GetPixelLimitedSteps(ContactShadowRay ray, uint requestedSteps)
+	float GetContactShadowRayPixels(ContactShadowRay ray)
 	{
 		const float2 pixelScale = FrameBuffer::DynamicResolutionParams1.xy * SharedData::BufferDim.xy;
-		const float rayPixels = length(ray.uvDelta * ray.tMax * pixelScale);
-
-		return min(requestedSteps, (uint)max(2.0, floor(rayPixels / CONTACT_SHADOW_MIN_PIXELS_PER_STEP)));
+		return length(ray.uvDelta * ray.tMax * pixelScale);
 	}
 
-	float2 GetContactShadowSceneDepths(SamplerState samp, float2 uv)
+	float3 GetContactShadowSceneDepths(SamplerState samp, float2 uv, bool backFaces)
 	{
 		const float2 texel = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(uv) * SharedData::BufferDim.xy - 0.5;
 		const float2 maxBase = floor(FrameBuffer::DynamicResolutionParams1.xy * SharedData::BufferDim.xy) - 2.0;
 		const float2 base = clamp(floor(texel), 0.0, maxBase);
 		const float2 weight = saturate(texel - base);
+		const float2 gatherUV = (base + 1.0) * SharedData::BufferDim.zw;
 
-		const float4 depths = SharedData::DepthTexture.GatherRed(samp, (base + 1.0) * SharedData::BufferDim.zw);
+		const float4 depths = SharedData::DepthTexture.GatherRed(samp, gatherUV);
 		const float filtered = lerp(lerp(depths.w, depths.z, weight.x), lerp(depths.x, depths.y, weight.x), weight.y);
-		const float nearest = weight.x < 0.5 ? (weight.y < 0.5 ? depths.w : depths.x) : (weight.y < 0.5 ? depths.z : depths.y);
+		const uint nearestIndex = weight.x < 0.5 ? (weight.y < 0.5 ? 3 : 0) : (weight.y < 0.5 ? 2 : 1);
+		const float nearest = depths[nearestIndex];
 
-		const float2 linearDepths = SharedData::GetScreenDepths(float4(filtered, nearest, 0, 0)).xy;
-		return float2(max(linearDepths.x, linearDepths.y), min(linearDepths.x, linearDepths.y));
-	}
+		float back = nearest;
+		[branch] if (backFaces)
+			back = ContactShadowBackDepth.GatherRed(samp, gatherUV)[nearestIndex];
 
-	// Coarse rejection prepass: samples the ray at four points and reports whether any interval
-	// can intersect the occlusion band. Rays that never come near an occluder skip the fine
-	// march entirely, so cost scales with penumbra coverage instead of step count.
-	bool MayBeOccluded(ContactShadowRay ray, float thickness)
-	{
-		float previousRayDepth = rcp(ray.inverseDepth.x);
-		float previousDelta = 0.0;
-		bool havePrevious = false;
-
-		[unroll] for (uint i = 0; i < CONTACT_SHADOW_COARSE_STEPS; i++)
-		{
-			const float t = GetContactShadowRayT(ray, float(i + 1) / float(CONTACT_SHADOW_COARSE_STEPS));
-			const float rayDepth = GetContactShadowRayDepth(ray, t);
-			const float slack = abs(rayDepth - previousRayDepth);
-			previousRayDepth = rayDepth;
-
-			const float sceneDepth = SharedData::GetScreenDepth(ray.uvOrigin + ray.uvDelta * t);
-			if (sceneDepth <= CONTACT_SHADOW_FIRST_PERSON_MAX_DEPTH)
-				return true;
-
-			const float delta = rayDepth - sceneDepth;
-			if (delta > -slack && delta < thickness + slack)
-				return true;
-
-			if (havePrevious && min(previousDelta, delta) < thickness && max(previousDelta, delta) > 0.0)
-				return true;
-			previousDelta = delta;
-			havePrevious = true;
-		}
-		return false;
+		const float3 linearDepths = SharedData::GetScreenDepths(float4(filtered, nearest, back, 0)).xyz;
+		return float3(max(linearDepths.x, linearDepths.y), min(linearDepths.x, linearDepths.y), linearDepths.z);
 	}
 
 	// Screen-space contact shadow for a local light: marches the depth buffer from the shaded
@@ -339,29 +313,28 @@ namespace LightLimitFix
 
 		[branch] if (contactShadowSteps > 0)
 		{
-			const float perspectiveScale = max(viewPosition.z, CONTACT_SHADOW_REFERENCE_DEPTH) / CONTACT_SHADOW_REFERENCE_DEPTH;
-			const float thickness = SharedData::lightLimitFixSettings.ContactShadowDepthThickness * perspectiveScale;
+			const float thickness = SharedData::lightLimitFixSettings.ContactShadowDepthThickness;
 			const float depthBias = CONTACT_SHADOW_DEPTH_BIAS * SharedData::CameraData.z / SharedData::CameraData.w;
 
 			const float3 lightDirectionVS = lightVectorVS * rcp(max(lightDistance, 1e-3));
+			const float perspectiveScale = max(viewPosition.z, CONTACT_SHADOW_REFERENCE_DEPTH) / CONTACT_SHADOW_REFERENCE_DEPTH;
 			float rayLength = min(SharedData::lightLimitFixSettings.ContactShadowLength * perspectiveScale, lightDistance);
 			rayLength = min(rayLength, (viewPosition.z - CONTACT_SHADOW_MIN_RAY_DEPTH) / max(-lightDirectionVS.z, 1e-6));
 
 			const ContactShadowRay ray = GetContactShadowRay(viewPosition, viewPosition + lightDirectionVS * max(rayLength, 0.0));
-			const uint marchSteps = GetPixelLimitedSteps(ray, contactShadowSteps);
-			const uint subSamples = clamp(SharedData::lightLimitFixSettings.ContactShadowSubSamples, 1u, 4u);
+			const float rayPixels = GetContactShadowRayPixels(ray);
+			const float footprintFade = saturate((rayPixels - CONTACT_SHADOW_START_PIXELS) / CONTACT_SHADOW_FADE_PIXELS);
 
-			// The coarse test is skipped at the default step count so that path stays unchanged; with extra
-			// sub-pixel rays it is cheaper than the march it can reject.
-			bool march = true;
-			[branch] if (marchSteps > CONTACT_SHADOW_COARSE_STEPS || subSamples > 1)
-				march = MayBeOccluded(ray, thickness);
-
-			[branch] if (march)
+			[branch] if (footprintFade > 0.0)
 			{
+				const uint marchSteps = clamp((uint)ceil(rayPixels - CONTACT_SHADOW_START_PIXELS), 1u, contactShadowSteps);
+				const uint subSamples = clamp(SharedData::lightLimitFixSettings.ContactShadowSubSamples, 1u, 4u);
+				const bool backFaces = SharedData::lightLimitFixSettings.ContactShadowBackFaces != 0;
+				const float uStart = sqrt(CONTACT_SHADOW_START_PIXELS / rayPixels);
+				const float uScale = (1.0 - uStart) / float(marchSteps);
+				const float originDepth = rcp(ray.inverseDepth.x);
 				const float2 pixelUV = rcp(FrameBuffer::DynamicResolutionParams1.xy * SharedData::BufferDim.xy);
 				const float2x2 subSampleRotation = GetShadowRotationMatrix(noise);
-				const float stepScale = rcp(float(marchSteps));
 				float occlusionSum = 0.0;
 				[loop] for (uint s = 0; s < subSamples; s++)
 				{
@@ -369,21 +342,29 @@ namespace LightLimitFix
 					[branch] if (subSamples > 1)
 						uvOrigin += mul(CONTACT_SHADOW_SUBSAMPLE_OFFSETS[(subSamples == 2 ? s * 2 : s) & 3], subSampleRotation) * pixelUV;
 					const float jitter = 1.0 - frac(noise + float(s) * 0.3819660113);
+					float previousRayDepth = originDepth;
 					[loop] for (uint i = 0; i < marchSteps; i++)
 					{
-						const float t = GetContactShadowRayT(ray, (float(i) + jitter) * stepScale);
+						const float t = GetContactShadowRayT(ray, uStart + (float(i) + jitter) * uScale);
 						const float rayDepth = GetContactShadowRayDepth(ray, t);
-						const float2 sceneDepths = GetContactShadowSceneDepths(samp, uvOrigin + ray.uvDelta * t);
+						const float3 sceneDepths = GetContactShadowSceneDepths(samp, uvOrigin + ray.uvDelta * t, backFaces);
+						const float stepDepth = abs(rayDepth - previousRayDepth);
+						previousRayDepth = rayDepth;
+
+						const float backSlack = sceneDepths.z * sceneDepths.z * depthBias;
+						const float backThickness = sceneDepths.z - sceneDepths.y;
+						const bool measured = backFaces && backThickness > -backSlack && backThickness < CONTACT_SHADOW_MAX_MEASURED_THICKNESS;
+						const float tolerance = max(measured ? max(backThickness, 0.0) + backSlack : thickness, stepDepth);
 
 						const bool behindSurface = rayDepth > sceneDepths.x * (1.0 + sceneDepths.x * depthBias);
-						const bool withinThickness = rayDepth - sceneDepths.y < thickness;
+						const bool withinThickness = rayDepth - sceneDepths.y < tolerance;
 						if (sceneDepths.y > CONTACT_SHADOW_FIRST_PERSON_MAX_DEPTH && behindSurface && withinThickness) {
 							occlusionSum += saturate((1.0 - t) * CONTACT_SHADOW_RAY_END_FADE);
 							break;
 						}
 					}
 				}
-				occlusion = occlusionSum / float(subSamples);
+				occlusion = footprintFade * occlusionSum / float(subSamples);
 			}
 		}
 

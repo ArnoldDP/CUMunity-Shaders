@@ -1,6 +1,7 @@
 #include "LightLimitFix.h"
 #include "CSEditor/EditorWindow.h"
 #include "Effects11.h"
+#include "LightLimitFix/BackFaceDepth.h"
 #include "LightLimitFix/Common.h"
 #include "LightLimitFix/LightAttach.h"
 #include "LinearLighting.h"
@@ -33,6 +34,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ContactShadowDepthThickness,
 	ContactShadowStrength,
 	ContactShadowSubSamples,
+	ContactShadowBackFaces,
 	EnableLocalShadows,
 	LocalShadowSlots,
 	LocalShadowResolution,
@@ -146,7 +148,7 @@ void LightLimitFix::DrawSettings()
 	if (settings.EnableContactShadows) {
 		ImGui::SliderInt(T(TKEY("contact_shadow_max_steps"), "Max Steps"), (int*)&settings.ContactShadowMaxSteps, 1, 32, "%d", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("contact_shadow_max_steps_tooltip"), "Samples per light for surfaces near the camera, packed toward the shaded point. Above four, rays that never approach an occluder are rejected early."));
+			ImGui::Text("%s", T(TKEY("contact_shadow_max_steps_tooltip"), "Samples per light for surfaces near the camera, packed toward the shaded point. Short rays use fewer, one per pixel they cross."));
 		}
 
 		ImGui::SliderFloat(T(TKEY("contact_shadow_max_distance"), "Max Distance"), &settings.ContactShadowMaxDistance, 64.0f, 8192.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
@@ -157,6 +159,11 @@ void LightLimitFix::DrawSettings()
 		ImGui::SliderFloat(T(TKEY("contact_shadow_length"), "Length"), &settings.ContactShadowLength, 1.0f, 256.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("contact_shadow_length_tooltip"), "Length of the ray traced toward each light near the camera. Farther away it grows with distance so shadows keep their size on screen."));
+		}
+
+		ImGui::Checkbox(T(TKEY("contact_shadow_back_faces"), "Measure Object Thickness"), &settings.ContactShadowBackFaces);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("contact_shadow_back_faces_tooltip"), "Draws the back of every nearby object into a second depth buffer, so rays know where each object really ends.\nRemoves shadows cast by empty space behind thin objects. Costs a second depth pass."));
 		}
 
 		ImGui::SliderFloat(T(TKEY("contact_shadow_thickness"), "Thickness"), &settings.ContactShadowDepthThickness, 1.0f, 128.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
@@ -195,6 +202,11 @@ void LightLimitFix::DrawDebugSection()
 		ImGui::Text("%s", std::vformat(T(TKEY("shadow_casters_stats"), "Shadow Casters : {} tracked, {} cached, {} rendered this frame"),
 							  std::make_format_args(localShadowStatTracked, localShadowStatCached, localShadowStatRendered))
 							  .c_str());
+	}
+	if (AreContactShadowsCompiled() && settings.ContactShadowBackFaces) {
+		const uint32_t backFaceDraws = BackFaceDepth::GetLastDrawCount();
+		const uint32_t backFaceCulled = BackFaceDepth::GetLastCulledCount();
+		ImGui::Text("%s", std::vformat(T(TKEY("back_face_depth_stats"), "Back-Face Depth : {} draws, {} skipped last frame"), std::make_format_args(backFaceDraws, backFaceCulled)).c_str());
 	}
 	if (localShadowCache) {
 		const uint64_t cacheMegabytes = (localShadowCacheSlots * GetLocalShadowSlotBytes(localShadowCacheResolution, localShadowCacheFormat)) >> 20;
@@ -272,6 +284,7 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 	perFrame.ContactShadowDepthThickness = sanitize(settings.ContactShadowDepthThickness, 1.0f, 128.0f);
 	perFrame.ContactShadowStrength = sanitize(settings.ContactShadowStrength, 0.0f, 1.0f);
 	perFrame.ContactShadowSubSamples = settings.ContactShadowSubSamples >= 4 ? 4u : (settings.ContactShadowSubSamples >= 2 ? 2u : 1u);
+	perFrame.ContactShadowBackFaces = perFrame.EnableContactShadows && BackFaceDepth::IsAvailable();
 
 	if (!IsLocalShadowsEnabled())
 		return perFrame;
@@ -387,6 +400,9 @@ void LightLimitFix::SetupResources()
 	{
 		strictLightDataCB = new ConstantBuffer(ConstantBufferDesc<StrictLightDataCB>(), "LLF::StrictLightDataCB");
 	}
+
+	if (AreContactShadowsCompiled())
+		BackFaceDepth::Install();
 }
 
 void LightLimitFix::SaveSettings(json& o_json)
@@ -559,6 +575,7 @@ void LightLimitFix::Prepass()
 	views[1] = lightIndexList->srv.get();
 	views[2] = lightGrid->srv.get();
 	context->PSSetShaderResources(35, ARRAYSIZE(views), views);
+	BackFaceDepth::Bind(context);
 
 	state->EndPerfEvent();
 }
