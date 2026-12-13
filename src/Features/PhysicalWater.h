@@ -16,6 +16,7 @@
  * fetch, how far the wind blows over it, limits how large its waves grow, so a lake keeps its
  * chop but loses the sea's swell. Water types without a preset scale the waves by their vanilla
  * noise amplitude instead. Flowmapped rivers carry the waves downstream with their current.
+ * Water Ice Cover freezes carries no waves (PhysicalWater/IceCalm.hlsli).
  *
  * While loaded it also replaces the water pixel shader (PhysicalWater/WaterSurface.hlsli),
  * which reads the vanilla water flags at runtime, so water compiles one pixel shader per
@@ -62,6 +63,10 @@ struct PhysicalWater : Feature
 	static constexpr uint32_t kShoreFieldSlot = 119;
 	/** @brief Domain shader slot of the shore waves' travel times. */
 	static constexpr uint32_t kDomainShoreFieldSlot = 3;
+	/** @brief Domain shader slot of the feature data, whose frozen lakes PhysicalWater/IceCalm.hlsli reads. Mirrors FeatureData in Common/SharedData.hlsli. */
+	static constexpr uint32_t kDomainFeatureDataSlot = 6;
+	/** @brief Domain shader slot of Snow Cover's snow map, whose snow line freezes the lakes. Mirrors IceCover::FarSnowMap. */
+	static constexpr uint32_t kDomainSnowMapSlot = 44;
 	/** @brief Waves after which a water body's shore clock starts over. Mirrors ShoreWaves::kWaveIndexPeriod. */
 	static constexpr double kShorePhaseLoop = 4096.0;
 	/** @brief Pixel shader slot of the flow simulation's cover for the Lighting and Effect shaders, which fade the rapids meshes it takes over; free in both. */
