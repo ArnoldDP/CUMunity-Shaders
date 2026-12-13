@@ -1,5 +1,6 @@
 #include "PhysicalWater.h"
 
+#include "Features/SnowCover.h"
 #include "Features/UnifiedWater.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
@@ -1378,6 +1379,16 @@ void PhysicalWater::ApplyDrawState()
 	context->DSSetConstantBuffers(12, 1, &frame12);
 	context->DSSetShaderResources(0, 4, domainResources);
 	context->DSSetSamplers(0, 1, &sampler);
+	// Ice Cover's frozen lakes and the snow line that freezes them, so the waves stop on frozen water
+	// (PhysicalWater/IceCalm.hlsli): the feature data, and the snow map the pixel stage reads (SnowCover::BindSnow)
+	if (globals::features::snowCover.loaded) {
+		ID3D11Buffer* featureData = globals::state->featureDataCB->CB();
+		context->DSSetConstantBuffers(kDomainFeatureDataSlot, 1, &featureData);
+		winrt::com_ptr<ID3D11ShaderResourceView> snowMap;
+		context->PSGetShaderResources(kDomainSnowMapSlot, 1, snowMap.put());
+		ID3D11ShaderResourceView* snowView = snowMap.get();
+		context->DSSetShaderResources(kDomainSnowMapSlot, 1, &snowView);
+	}
 	context->HSSetShader(hullShaders[variant].get(), nullptr, 0);
 	context->DSSetShader(domainShaders[variant].get(), nullptr, 0);
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
@@ -1414,6 +1425,8 @@ void PhysicalWater::EndWaterDraw()
 	context->DSSetConstantBuffers(kConstantBufferSlot, 1, nullBuffers);
 	context->DSSetConstantBuffers(12, 1, nullBuffers);
 	context->DSSetShaderResources(0, 4, nullViews);
+	context->DSSetConstantBuffers(kDomainFeatureDataSlot, 1, nullBuffers);
+	context->DSSetShaderResources(kDomainSnowMapSlot, 1, nullViews);
 	context->DSSetSamplers(0, 1, &nullSampler);
 	context->IASetPrimitiveTopology(globals::game::shadowState->GetRuntimeData().topology);
 	if (wireframeRasterizer) {

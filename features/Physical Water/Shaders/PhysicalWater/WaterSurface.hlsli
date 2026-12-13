@@ -29,6 +29,8 @@
 // - Shore waves: in the shallows the simulated waves give way to waves that turn toward the
 //   shore, grow and break over the terrain around the camera (PhysicalWater/ShoreWaves.hlsli),
 //   which tilt the normal as the displacement moves the surface.
+// - Ice: frozen water carries no waves, foam or caustics (PhysicalWater/IceCalm.hlsli), nor do
+//   rivers under the ice along their banks; Ice Cover draws the sheet over it.
 // - Foam where the simulated surface folds over, broken into a cellular lace fixed to the water;
 //   surf, where the shore waves break, white on the breaking face and leaving foam that drains
 //   into a churning lace, with swash at the waterline; on rivers, which have no surf, foam the
@@ -38,6 +40,7 @@
 #ifndef PHYSICAL_WATER_SURFACE_HLSLI
 #define PHYSICAL_WATER_SURFACE_HLSLI
 
+#include "PhysicalWater/IceCalm.hlsli"
 #include "PhysicalWater/ShoreWaves.hlsli"
 
 #if defined(SIMPLE) || defined(UNDERWATER) || defined(LOD) || defined(SPECULAR)
@@ -139,6 +142,7 @@ namespace WaterSurface
 		float current;           // speed of the water's current, metres per second
 		float2 flow;             // velocity of the current the waves drift with, game units per second
 		ShoreWaves::Wave shore;  // the waves coming ashore here
+		float calm;              // share of the waves, foam and surf the ice leaves: 0 on frozen water
 	};
 
 	/** Mirrors the noise normals of Water.hlsl's GetWaterNormal: three scrolling normal maps weighted by the water type's amplitudes. */
@@ -260,6 +264,7 @@ namespace WaterSurface
 		surface.current = 0.0;
 		surface.flow = 0.0;
 		surface.shore = (ShoreWaves::Wave)0;
+		surface.calm = 1.0;
 		const float4 amplitude = NormalsAmplitude;
 
 		float3 normal = float3(0, 0, 1);
@@ -275,10 +280,19 @@ namespace WaterSurface
 			[branch] if (flowmap)
 				flowVelocity = FlowVelocity(input);
 #	endif
+			// Frozen water carries no waves, as the displacement leaves it flat; a river's open water keeps its waves, but
+			// not under the ice along its banks
+			surface.calm = PhysicalWater::IceCalm(RestPosition(input) + FrameBuffer::CameraPosAdjust.xyz);
+#	if defined(SNOW_COVER) && (defined(SPECULAR) || defined(UNDERWATER))
+			[branch] if (flowmap)
+				surface.calm *= 1.0 - IceCover::GetCover(RestPosition(input));
+#	endif
+
 			// Near the camera the flow simulation's current replaces the river's, and the water it piles against rocks and
 			// bodies, or draws down behind them, tilts the surface
 			const PhysicalWater::ShallowFlow shallow = PhysicalWater::GetShallowFlow(RestPosition(input), FrameBuffer::CameraPosAdjust.xyz, Normals01Sampler);
 			flowVelocity = lerp(flowVelocity, shallow.velocity, shallow.weight);
+			const float shallowShare = shallow.weight * surface.calm;
 
 			// The waves coming ashore, and what they leave of the simulated waves; rivers carry no surf and stay flat
 			const ShoreWaves::Body body = ShoreWaves::MakeBody(PhysicalWater::Shore);
@@ -286,12 +300,15 @@ namespace WaterSurface
 			[branch] if (!flowmap)
 #	endif
 				surface.shore = ShoreWaves::Evaluate(ShoreFieldTexture, Normals01Sampler, RestPosition(input), FrameBuffer::CameraPosAdjust.xyz, body);
-			const float3 cascadeKeep = lerp(1.0, ShoreWaves::CascadeKeep(surface.shore, body), surface.shore.weight);
+			const float3 cascadeKeep = lerp(1.0, ShoreWaves::CascadeKeep(surface.shore, body), surface.shore.weight) * surface.calm;
+			surface.shore.offset *= surface.calm;
+			surface.shore.slope *= surface.calm;
+			surface.shore.elevation *= surface.calm;
 
 			const PhysicalWater::Surface simulated = PhysicalWater::GetSurface(RestPosition(input), FrameBuffer::CameraPosAdjust.xyz, flowVelocity, PhysicalWater::FlowClock, Normals01Sampler, SharedData::MipBias, cascadeKeep);
-			normal = normalize(float3(-(simulated.slope + shallow.slope * shallow.weight), 1.0));
+			normal = normalize(float3(-(simulated.slope + shallow.slope * shallowShare), 1.0));
 			variance = simulated.variance;
-			surface.foam = 1.0 - (1.0 - simulated.foam) * (1.0 - shallow.foam * shallow.weight);
+			surface.foam = 1.0 - (1.0 - simulated.foam) * (1.0 - shallow.foam * shallowShare);
 			surface.height = simulated.height + surface.shore.elevation;
 			surface.waveHeight = simulated.waveHeight;
 			surface.current = length(flowVelocity) / PhysicalWater::kUnitsPerMetre;
@@ -301,7 +318,7 @@ namespace WaterSurface
 			variance *= normalsDepthFactor * normalsDepthFactor;
 #	endif
 			// Ripples a centimetre or two long feel no bed deeper than a few millimetres, so the damping leaves them too
-			variance += simulated.ripples;
+			variance += simulated.ripples * surface.calm * surface.calm;
 			// The shore waves already shrink with the depth, so the water type's damping leaves their slope alone
 			normal = normalize(float3(normal.xy / max(normal.z, 1e-3) - surface.shore.slope, 1.0));
 		}
@@ -349,7 +366,8 @@ namespace WaterSurface
 		const float distanceFadeout = saturate((1 - saturate(rainDropDistance / maxRainDropDistance)) * 3);
 		if (normal.z > 0 && SharedData::wetnessEffectsSettings.Raining > 0.0f && SharedData::wetnessEffectsSettings.EnableRaindropFx &&
 			(rainDropDistance < maxRainDropDistance) && wetnessOcclusion > 0.05) {
-			const float rippleStrengthModifier = (wetnessOcclusion * wetnessOcclusion) * distanceFadeout;
+			// Rain falling on ice leaves no rings
+			const float rippleStrengthModifier = (wetnessOcclusion * wetnessOcclusion) * distanceFadeout * surface.calm;
 			float3 rippleWPosition = input.WPosition.xyz + normal * 16;
 #		if defined(SPECULAR) || defined(UNDERWATER)
 			[branch] if (flowmap)
@@ -1203,9 +1221,10 @@ PS_OUTPUT main(PS_INPUT input)
 		{
 			const float bedDepth = max(body.verticalDepth, 0.0);
 			const float waveAmplitude = SharedData::waterCustomizationSettings.WaveAmplitude;
-			const float shoreScale = WaterSurface::HasFlag(Permutation::WaterFlags::Flowmap) ? 0.0 : waveAmplitude;
+			// Under ice the surface is flat, and focuses nothing
+			const float shoreScale = WaterSurface::HasFlag(Permutation::WaterFlags::Flowmap) ? 0.0 : waveAmplitude * surface.calm;
 			const float levelMetres = (WaterSurface::RestPosition(input).z + FrameBuffer::CameraPosAdjust.z) / PhysicalWater::kUnitsPerMetre;
-			const float caustics = WaterSurface::Caustics(bedPosition, bedDepth, bedFootprint, surface.flow, normalsDepthFactor * waveAmplitude, shoreScale, levelMetres, sunInWater);
+			const float caustics = WaterSurface::Caustics(bedPosition, bedDepth, bedFootprint, surface.flow, normalsDepthFactor * waveAmplitude * surface.calm, shoreScale, levelMetres, sunInWater);
 			const float bedSun = Color::RGBToLuminance(sunLight) * WaterSurface::SunVisibility(bedPosition, bedDepth, sunInWater);
 			const float sunShare = bedSun / max(bedSun + Color::RGBToLuminance(WaterSurface::kSkyTransmission * ambientLight), 1e-6);
 			bedLight = 1.0 + (sunShare * (caustics - 1.0)) * bedCoherence;
@@ -1281,7 +1300,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float opacity = 1.0 - transmission * sceneTransmittance;
 
 	// The simulation's foam, broken into lace; the surf of waves breaking on the shore in a churning lace of its own; and
-	// on rivers, the foam the current carries along the banks
+	// on rivers, the foam the current carries along the banks. Frozen water has none of them.
 	const bool bottomKnown = body.hasScene && WaterHasSceneDepth();
 	const float2 restPosition = WaterSurface::RestPosition(input).xy + FrameBuffer::CameraPosAdjust.xy;
 	const float2 restMetres = restPosition / PhysicalWater::kUnitsPerMetre;
@@ -1292,11 +1311,11 @@ PS_OUTPUT main(PS_INPUT input)
 	float foam = WaterSurface::FoamLace(restPosition, footprint, surface.foam, WaterSurface::kLaceSeed, 0.0);
 	[branch] if (bottomKnown || surface.shore.weight > 0.0)
 	{
-		const float surf = WaterSurface::ShoreFoam(surface, depthMetres, depthWidth, bottomKnown, shorePhaseWidth, restPosition);
+		const float surf = WaterSurface::ShoreFoam(surface, depthMetres, depthWidth, bottomKnown, shorePhaseWidth, restPosition) * surface.calm;
 		foam = 1.0 - (1.0 - foam) * (1.0 - WaterSurface::FoamLace(restPosition, footprint, surf, WaterSurface::kSurfLaceSeed, WaterSurface::kSurfLaceChurn));
 	}
 	[branch] if (bottomKnown)
-		foam = 1.0 - (1.0 - foam) * (1.0 - WaterSurface::BankFoam(surface, depthMetres, footprint, restPosition));
+		foam = 1.0 - (1.0 - foam) * (1.0 - WaterSurface::BankFoam(surface, depthMetres, footprint, restPosition) * surface.calm);
 	surfaceRadiance = lerp(surfaceRadiance, foamRadiance, foam);
 	opacity = lerp(opacity, 1.0, foam);
 

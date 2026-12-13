@@ -7,7 +7,8 @@
 // by h(x0) (Tessendorf, "Simulating Ocean Water", 2001), reading the cascades the simulation wrote. In the
 // shallows the cascades give way to the waves coming ashore (PhysicalWater/ShoreWaves.hlsli), which turn, grow
 // and break over the terrain around the camera; beyond the terrain the shore waves are solved over, the cascades
-// shrink with the depth of the scene behind the water instead.
+// shrink with the depth of the scene behind the water instead. Frozen water carries no waves at all
+// (PhysicalWater/IceCalm.hlsli).
 //
 // Clip positions are affine in world positions, so the domain stage interpolates the vertex outputs and
 // adds the displacement through the transforms the vertex shader used: the draw's World and WorldViewProj,
@@ -20,6 +21,7 @@
 // a function of the point's interpolated position alone, and `precise` keeps the arithmetic in order.
 
 #include "Common/FrameBuffer.hlsli"
+#include "PhysicalWater/IceCalm.hlsli"
 #include "PhysicalWater/PhysicalWater.hlsli"
 #include "PhysicalWater/ShoreWaves.hlsli"
 #include "PhysicalWater/WaterVertex.hlsli"
@@ -304,17 +306,19 @@ VS_OUTPUT main(PatchConstants constants, float3 bary : SV_DomainLocation, const 
 
 	precise float3 rest = output.SURFACE_POSITION.xyz;
 	const float fade = DistanceFade(rest);
+	// Frozen water carries no waves
+	const float calm = PhysicalWater::IceCalm(rest + FrameBuffer::CameraPosAdjust.xyz);
 	ShoreWaves::Body body = ShoreWaves::MakeBody(Shore);
 	float3 keep = 1.0;
 	precise float3 offset = 0.0;
-	[branch] if (fade > 0.0)
+	[branch] if (fade > 0.0 && calm > 0.0)
 	{
 		// The shore waves where their field covers the water, and below them what the shallows leave of the cascades;
 		// beyond the field, the cascades shrink with the depth of the scene on screen
 		const ShoreWaves::Wave shore = ShoreWaves::Evaluate(ShoreFieldTexture, DisplacementSampler, rest, FrameBuffer::CameraPosAdjust.xyz, body);
 		const float screenKeep = shore.weight < 1.0 ? ScreenShoreDamping(rest, clipPosition) : 1.0;
-		keep = lerp(screenKeep, ShoreWaves::CascadeKeep(shore, body), shore.weight);
-		offset = DuckCamera(rest, (SimulatedOffset(Displacement, rest, keep) + shore.offset * PhysicalWater::kUnitsPerMetre) * fade);
+		keep = lerp(screenKeep, ShoreWaves::CascadeKeep(shore, body), shore.weight) * calm;
+		offset = DuckCamera(rest, (SimulatedOffset(Displacement, rest, keep) + shore.offset * (calm * PhysicalWater::kUnitsPerMetre)) * fade);
 	}
 	precise float4 displacedPosition = clipPosition + ProjectOffset(offset);
 	output.HPosition = displacedPosition;
@@ -322,11 +326,11 @@ VS_OUTPUT main(PatchConstants constants, float3 bary : SV_DomainLocation, const 
 #	if defined(STENCIL)
 	// Motion vectors follow each point from where last frame's waves put it
 	precise float3 previousOffset = offset;
-	[branch] if (PreviousValid != 0 && fade > 0.0)
+	[branch] if (PreviousValid != 0 && fade > 0.0 && calm > 0.0)
 	{
 		body.phase = Shore.w;
 		const ShoreWaves::Wave previousShore = ShoreWaves::Evaluate(ShoreFieldTexture, DisplacementSampler, rest, FrameBuffer::CameraPosAdjust.xyz, body);
-		previousOffset = DuckCamera(rest, (SimulatedOffset(PreviousDisplacement, rest, keep) + previousShore.offset * PhysicalWater::kUnitsPerMetre) * fade);
+		previousOffset = DuckCamera(rest, (SimulatedOffset(PreviousDisplacement, rest, keep) + previousShore.offset * (calm * PhysicalWater::kUnitsPerMetre)) * fade);
 	}
 	output.WorldPosition.xyz = rest + offset;
 	output.PreviousWorldPosition.xyz += previousOffset;
