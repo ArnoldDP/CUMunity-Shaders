@@ -13,6 +13,11 @@
 // water shallows. Approaching its breaking point the orbit tilts, so the crest leans shoreward over the trough ahead
 // of it and the face steepens, and once broken the wave runs in as a bore no taller than the depth allows. Each wave
 // has its own height, which varies along the shore, as in a real set.
+//
+// Where waves from two shores meet, as across a channel, a narrow lake or behind a bar, the travel time peaks along a
+// ridge and the waves' direction turns about within a texel. The crests still meet there, but the orbits' sideways
+// sway follows the direction averaged over most of a wavelength, so it dies away smoothly into the ridge instead of
+// tearing the surface apart, and the wavelength comes from the depth rather than from the travel time's gradient.
 
 #ifndef PHYSICAL_WATER_SHORE_WAVES_HLSLI
 #define PHYSICAL_WATER_SHORE_WAVES_HLSLI
@@ -36,14 +41,18 @@ namespace ShoreWaves
 	// cascades, and where they have taken over completely
 	static const float kFeelDepth = 0.5;
 	static const float kShallowDepth = 0.12;
-	static const float kMaxShoaling = 3.0;     // largest growth of a wave in the shallows before it breaks
-	static const float kMaxLean = 0.55;        // tilt of the orbit of a breaking wave, as the share of a wavelength / 2 pi its crest leads by
-	static const float kLeanOnset = 0.6;       // share of its breaking height a wave reaches before it starts to lean
-	static const float kMinStretch = 0.12;     // least the waves may compress the surface, so its faces never fold over
-	static const float kEdgeTexels = 16.0;     // texels along the window's edge over which the shore waves fade out
-	static const float kLevelTolerance = 0.5;  // metres a water draw may lie from the field's water level and still take its waves
-	static const float kMinWaveHeight = 0.05;  // significant wave height, metres, below which water forms no shore waves
-	static const float kFarTime = 1.0e5;       // travel time, seconds, past which no shore has reached a texel yet
+	static const float kMaxShoaling = 3.0;  // largest growth of a wave in the shallows before it breaks
+	static const float kMaxLean = 0.55;     // tilt of the orbit of a breaking wave, as the share of a wavelength / 2 pi its crest leads by
+	static const float kLeanOnset = 0.6;    // share of its breaking height a wave reaches before it starts to lean
+	static const float kMinStretch = 0.12;  // least the waves may compress the surface, so its faces never fold over
+	// Share of a wavelength either side over which the orbits' sideways direction is averaged. From about half a
+	// wavelength up, the sway's turn where two fronts meet compresses the surface no more than one wave alone may.
+	static const float kSwayReach = 0.75;
+	static const float kMaxReachTexels = 12.0;  // widest the sway's direction is averaged, texels; the window's edge keeps this margin
+	static const float kEdgeTexels = 16.0;      // texels inside that margin over which the shore waves fade out
+	static const float kLevelTolerance = 0.5;   // metres a water draw may lie from the field's water level and still take its waves
+	static const float kMinWaveHeight = 0.05;   // significant wave height, metres, below which water forms no shore waves
+	static const float kFarTime = 1.0e5;        // travel time, seconds, past which no shore has reached a texel yet
 
 	/** The shore field and a water body's wave clock, as one water draw reads them. */
 	struct Body
@@ -125,6 +134,29 @@ namespace ShoreWaves
 		return keep;
 	}
 
+	/** True where a field sample is water of this level that a shore has reached. */
+	bool OpenWater(float4 sample, float level)
+	{
+		return sample.x < kFarTime && sample.y > 0.0 && sample.w > 0.5 && abs(sample.z - level) <= kLevelTolerance;
+	}
+
+	/**
+	 * Mean rate of change of the travel time along one axis over @p reach metres either side of a point, from the sides
+	 * that are open water of its level.
+	 */
+	float SpanGradient(float4 ahead, float4 behind, float centre, float level, float reach)
+	{
+		const bool aheadOpen = OpenWater(ahead, level);
+		const bool behindOpen = OpenWater(behind, level);
+		if (aheadOpen && behindOpen)
+			return (ahead.x - behind.x) / (2.0 * reach);
+		if (aheadOpen)
+			return (ahead.x - centre) / reach;
+		if (behindOpen)
+			return (centre - behind.x) / reach;
+		return 0.0;
+	}
+
 	/**
 	 * The shore waves at a rest point of a water draw.
 	 * @param field The shore field (ShoreWavesCS.hlsl's RELAX output)
@@ -142,7 +174,8 @@ namespace ShoreWaves
 		const float4 window = PhysicalWater::ShoreWindow;
 		const float2 texel = position / ShoreField::kTexelUnits;
 		const float2 inside = texel - 0.5 - window.xy;
-		const float edge = saturate(min(min(inside.x, inside.y), min(ShoreField::kSize - 1 - inside.x, ShoreField::kSize - 1 - inside.y)) / kEdgeTexels);
+		const float fromEdge = min(min(inside.x, inside.y), min(ShoreField::kSize - 1 - inside.x, ShoreField::kSize - 1 - inside.y));
+		const float edge = saturate((fromEdge - kMaxReachTexels) / kEdgeTexels);
 		[branch] if (window.w > 0.0 && edge > 0.0)
 		{
 			const float2 uv = texel / ShoreField::kSize;
@@ -159,12 +192,14 @@ namespace ShoreWaves
 			{
 				wave.depth = here.y;
 
-				// Seconds per metre toward the open water, whose length is the inverse of the waves' speed
+				// Seconds per metre toward the open water. Its length is the inverse of the waves' speed where one front
+				// passes, but falls to nothing where two meet, so the wavelength comes from the speed at this depth.
 				const float2 gradient = float2(east - west, north - south) / (2.0 * ShoreField::kTexelMetres);
-				const float slowness = length(gradient);
+				const float gradientLength = length(gradient);
+				const float slowness = 1.0 / ShoreField::PhaseSpeed(wave.depth, window.z > 0.0 ? window.z : body.period);
 				const float deepWavelength = ShoreField::DeepWavelength(body.period);
-				wave.seaward = slowness > 1e-6 ? gradient / slowness : 0.0;
-				wave.wavelength = min(body.period / max(slowness, 1e-6), deepWavelength);
+				wave.seaward = gradientLength > 1e-6 ? gradient / gradientLength : 0.0;
+				wave.wavelength = min(body.period / slowness, deepWavelength);
 				wave.share = ShoreShare(wave.depth, deepWavelength);
 
 				const float2 positionMetres = position / PhysicalWater::kUnitsPerMetre;
@@ -191,13 +226,32 @@ namespace ShoreWaves
 					const float tilt = sqrt(pinch * pinch + lean * lean);
 					const float limit = tilt > 1.0 - kMinStretch ? (1.0 - kMinStretch) / tilt : 1.0;
 
+					// The direction the orbits sway in: the travel time's mean gradient over kSwayReach wavelengths
+					// either side, as a share of its full length. It is the seaward direction where one front passes and
+					// shrinks to nothing across a ridge where two meet. Shaped by c (3 - c^2) / 2, it reaches full
+					// strength without a kink.
+					const float reach = min(kSwayReach * wave.wavelength, kMaxReachTexels * ShoreField::kTexelMetres);
+					const float reachUv = reach / (ShoreField::kTexelMetres * ShoreField::kSize);
+					const float4 eastFar = field.SampleLevel(fieldSampler, uv + float2(reachUv, 0.0), 0);
+					const float4 westFar = field.SampleLevel(fieldSampler, uv - float2(reachUv, 0.0), 0);
+					const float4 northFar = field.SampleLevel(fieldSampler, uv + float2(0.0, reachUv), 0);
+					const float4 southFar = field.SampleLevel(fieldSampler, uv - float2(0.0, reachUv), 0);
+					float2 sway = float2(SpanGradient(eastFar, westFar, here.x, here.z, reach), SpanGradient(northFar, southFar, here.x, here.z, reach)) / slowness;
+					sway /= max(length(sway), 1.0);
+					const float coherence = length(sway);
+					sway *= 1.5 - 0.5 * coherence * coherence;
+
+					// The phase rises along the travel time's own gradient, no steeper than the waves' speed allows, and
+					// levels off across a ridge where fronts meet
+					const float2 phaseGradient = gradient * min(slowness / max(gradientLength, 1e-6), 1.0);
+
 					float sine, cosine;
 					sincos(ShoreField::kTwoPi * wave.phase, sine, cosine);
 					const float across = -(pinch * sine + lean * cosine) * limit / k;
-					const float stretch = 1.0 - (pinch * cosine - lean * sine) * limit;
+					const float stretch = 1.0 - length(sway) * (pinch * cosine - lean * sine) * limit;
 					wave.elevation = amplitude * cosine * wave.weight;
-					wave.offset = float3(wave.seaward * across, amplitude * cosine) * wave.weight;
-					wave.slope = wave.seaward * (-amplitude * k * sine / stretch) * wave.weight;
+					wave.offset = float3(sway * across, amplitude * cosine) * wave.weight;
+					wave.slope = phaseGradient * (-amplitude * ShoreField::kTwoPi * sine / (body.period * stretch)) * wave.weight;
 				}
 			}
 		}

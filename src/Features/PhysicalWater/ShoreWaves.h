@@ -55,7 +55,7 @@ public:
 	/** @brief The field has been solved this frame and the water reads it. */
 	bool IsActive() const { return active; }
 
-	/** @brief For the water: xy = the window's south-west corner, world texels; z unused; w = 1 while active. */
+	/** @brief For the water: xy = the window's south-west corner, world texels; z = the period the travel times are measured with, seconds; w = 1 while active. */
 	float4 GetWindow() const;
 	/** @brief The field: x = travel time to the shore, seconds; y = depth, metres; z = water level, metres; w = 1 where sampled. */
 	ID3D11ShaderResourceView* GetFieldSRV() const;

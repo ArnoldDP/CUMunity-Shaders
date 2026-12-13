@@ -46,7 +46,7 @@ namespace PhysicalWater
 		float RiverSpeed;        // game units per second of a river at full flow strength
 		uint LightFlags;         // kLightCaustics | kLightShafts: how the sunlight inside the water is drawn
 		// The shore waves' field around the camera (ShoreWaves.hlsli): xy = its window's south-west corner, world texels;
-		// w = 1 while it runs
+		// z = the period its travel times are measured with, seconds; w = 1 while it runs
 		float4 ShoreWindow;
 	};
 
