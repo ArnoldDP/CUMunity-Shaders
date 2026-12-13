@@ -676,6 +676,7 @@ void InteriorSun::PreShadowMaps()
 	if (windowShadersChanged.load(std::memory_order_relaxed) && windowShadersChanged.exchange(false, std::memory_order_acquire))
 		ClearShaderCache();
 	renderThread = true;
+	drawsIntoSunCascades.store(false, std::memory_order_relaxed);
 	if (windows.receiverBound) {
 		ID3D11ShaderResourceView* none[kCascadeCount]{};
 		BindReceivers(none);
@@ -699,6 +700,7 @@ void InteriorSun::PreShadowMaps()
 			return;
 		}
 		windows.shadowPhase = true;
+		drawsIntoSunCascades.store(true, std::memory_order_relaxed);
 		for (auto& cascade : windows.cascades)
 			cascade.written = false;
 	} catch (const std::exception& e) {

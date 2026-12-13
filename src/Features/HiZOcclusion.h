@@ -126,7 +126,6 @@ struct HiZOcclusion : OverlayFeature
 		bool enableHiZCulling = true;
 		bool sunShadowCulling = false;  // shadow mask and sun cascade passes
 		bool staggeredSunShadows = true;
-		bool lampShadowReuse = false;
 
 		// debug section, not saved
 		bool enableHiZViewer = false;

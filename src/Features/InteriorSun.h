@@ -55,6 +55,7 @@ public:
 	Settings settings;
 
 	std::atomic<bool> isInteriorWithSun = false;
+	std::atomic<bool> drawsIntoSunCascades = false;
 
 	/** @brief Hook that intercepts world space queries to enable/disable interior sun based on cell flags. */
 	struct GetWorldSpace
@@ -128,6 +129,8 @@ public:
 	static bool IsInteriorWithSun(const RE::TESObjectCELL* cell);
 	/** @brief Returns whether this feature is loaded and the current cell has interior sun enabled. */
 	bool IsActiveInteriorSun() const { return loaded && isInteriorWithSun.load(); }
+	/** @brief Returns whether window shadows rewrite the sun cascades this frame, so nothing may reuse an earlier cascade. */
+	bool DrawsIntoSunCascades() const { return loaded && drawsIntoSunCascades.load(std::memory_order_relaxed); }
 	/** @brief Surface directional-light multiplier for the current cell. */
 	float GetDirectionalIntensity() const { return settings.GetDirectionalIntensity(IsActiveInteriorSun()); }
 	/** @brief Directional scattering multiplier for the current cell. */
