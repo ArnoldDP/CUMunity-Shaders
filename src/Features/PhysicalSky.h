@@ -45,7 +45,7 @@ struct PhysicalSky final : public Feature
 	void LoadSettings(json& o_json) override;
 	void SaveSettings(json& o_json) override;
 
-	/** @brief Whether Physical Sky is loaded, enabled, and not owned by Effects 11 (unless handed back through the Scene Manager). */
+	/** @brief Whether Physical Sky can run with the current lighting mode and cell settings. */
 	bool IsActive() const;
 	/** @brief Whether Physical Sky rendered this frame. */
 	bool IsRendering() const { return loaded && cbData.enabled; }
@@ -262,7 +262,7 @@ struct PhysicalSky final : public Feature
 
 		// GENERAL
 		uint enabled;  //
-		float pad;
+		uint directionalLightEnabled;
 		float vanillaMix;
 
 		// WORLD
@@ -322,7 +322,7 @@ struct PhysicalSky final : public Feature
 		uint dirLightDiskIndex;              // body whose disc phase the clouds show
 		float4 dirLightDisc;                 // world direction to that body, and its glow weight fading out and back in across a swap
 		float4 diskBillboardScale;
-		float4 moonDisc[2];  // Masser, Secunda; rgb = light hue at luminance 1 replacing the glare hue (0 keeps the glare), w = gain from Lunar Illuminance
+		float4 moonDiscRadiance[2];  // Masser, Secunda; w = 0: rgb is radiance per texture colour, 1: rgb is mean * solid angle / light Y for the glare tint, -1: vanilla
 	} cbData;
 	STATIC_ASSERT_ALIGNAS_16(CbData);
 
@@ -433,6 +433,8 @@ struct PhysicalSky final : public Feature
 		bool operator==(const ShadowVolumeKey&) const = default;
 	};
 	ShadowVolumeKey shadowVolumeKey{};
+	float3 shadowVolumeMarchIncrement{};                         ///< Per-step voxel increment of the last march; the resample derives its sub-voxel offsets from it
+	constexpr static float kShadowVolumeMaxDriftVoxels = 0.25f;  ///< Sun-direction drift, in voxels along a ray, that forces a fresh march
 	bool shadowVolumeMarchedLastFrame = false;
 	eastl::unique_ptr<Texture2D> texCloudShadowMean = nullptr;
 

@@ -27,11 +27,11 @@ void ENBSunSprite::Execute()
 	if (!textureMain.SRV || !textureMain.RTV || !textureHDRTemp2 || !EnsureMaskResources() || !RenderMask())
 		return;
 
-	effectManager.CopyTexture(textureMain.SRV, textureHDRTemp2->rtv.get(), false);
+	effectManager.CopyTexture(REX::W32::AsReal(textureMain.SRV), textureHDRTemp2->rtv.get(), false);
 	SetShaderResourceVariable("TextureMask", textureMask.srv.get());
 	SetShaderResourceVariable("TextureOriginal", textureHDRTemp2->srv.get());
 
-	ExecuteTechniquesOnto(GetSelectedTechnique(), textureHDRTemp2->srv.get(), textureMain.RTV, additiveBlendState.get());
+	ExecuteTechniquesOnto(GetSelectedTechnique(), textureHDRTemp2->srv.get(), REX::W32::AsReal(textureMain.RTV), additiveBlendState.get());
 
 	auto context = globals::d3d::context;
 	context->OMSetBlendState(effectManager.blendState.get(), nullptr, 0xFFFFFFFF);

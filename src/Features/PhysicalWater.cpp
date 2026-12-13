@@ -1348,7 +1348,7 @@ void PhysicalWater::ApplyDrawState()
 	if (!drawActive || stagesBound)
 		return;
 	auto context = globals::d3d::context;
-	if (globals::game::shadowState->GetRuntimeData().topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST || !IsDrawShaderValid()) {
+	if (globals::game::shadowState->GetRuntimeData().topology != REX::W32::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST || !IsDrawShaderValid()) {
 		drawStats.rejected++;
 		drawActive = false;
 		return;
@@ -1428,7 +1428,7 @@ void PhysicalWater::EndWaterDraw()
 	context->DSSetConstantBuffers(kDomainFeatureDataSlot, 1, nullBuffers);
 	context->DSSetShaderResources(kDomainSnowMapSlot, 1, nullViews);
 	context->DSSetSamplers(0, 1, &nullSampler);
-	context->IASetPrimitiveTopology(globals::game::shadowState->GetRuntimeData().topology);
+	context->IASetPrimitiveTopology(static_cast<D3D11_PRIMITIVE_TOPOLOGY>(globals::game::shadowState->GetRuntimeData().topology));
 	if (wireframeRasterizer) {
 		context->RSSetState(savedRasterizer.get());
 		savedRasterizer = nullptr;

@@ -11,6 +11,7 @@
 #include "Features/TerrainShadows.h"
 #include "Globals.h"
 #include "State.h"
+#include "TerrainHeightMap.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
@@ -397,7 +398,7 @@ void RadianceCascades::SetupResources()
 	passCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<PassCB>(), "RadianceCascades::PassCB");
 
 	D3D11_TEXTURE2D_DESC mainDesc{};
-	globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].texture->GetDesc(&mainDesc);
+	REX::W32::AsReal(globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].texture)->GetDesc(&mainDesc);
 	outputSize[0] = std::max(1u, mainDesc.Width / 2);
 	outputSize[1] = std::max(1u, mainDesc.Height / 2);
 
@@ -652,7 +653,7 @@ bool RadianceCascades::DrawTracedAO(PassCB& cb)
 	ID3D11ShaderResourceView* nullSRVs[3] = {};
 	ID3D11UnorderedAccessView* nullUAVs[kAOMaxMips] = {};
 	{
-		ID3D11ShaderResourceView* srvs[] = { Util::GetCurrentSceneDepthSRV(), rts[NORMALROUGHNESS].SRV };
+		ID3D11ShaderResourceView* srvs[] = { Util::GetCurrentSceneDepthSRV(), REX::W32::AsReal(rts[NORMALROUGHNESS].SRV) };
 		ID3D11UnorderedAccessView* uavs[kAOMaxMips] = {};
 		for (uint mip = 0; mip < ao.MipCount; ++mip)
 			uavs[mip] = uavAOPackedMips[mip].get();
@@ -664,7 +665,7 @@ bool RadianceCascades::DrawTracedAO(PassCB& cb)
 		context->CSSetUnorderedAccessViews(0, kAOMaxMips, nullUAVs, nullptr);
 	}
 	{
-		ID3D11ShaderResourceView* srvs[] = { texAOPacked->srv.get(), rts[NORMALROUGHNESS].SRV, aoOccluderTable.get() };
+		ID3D11ShaderResourceView* srvs[] = { texAOPacked->srv.get(), REX::W32::AsReal(rts[NORMALROUGHNESS].SRV), aoOccluderTable.get() };
 		ID3D11UnorderedAccessView* uavs[] = { texAORaw->uav.get() };
 		context->CSSetShaderResources(0, 3, srvs);
 		context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
@@ -692,7 +693,7 @@ bool RadianceCascades::DrawTracedAO(PassCB& cb)
 	ID3D11Buffer* passBuffers[] = { passCB->CB() };
 	context->CSSetConstantBuffers(1, 1, passBuffers);
 	{
-		ID3D11ShaderResourceView* srvs[] = { texAOPacked->srv.get(), texAOFiltered->srv.get(), texAO[current ^ 1]->srv.get(), rts[RE::RENDER_TARGETS::kMOTION_VECTOR].SRV };
+		ID3D11ShaderResourceView* srvs[] = { texAOPacked->srv.get(), texAOFiltered->srv.get(), texAO[current ^ 1]->srv.get(), REX::W32::AsReal(rts[RE::RENDER_TARGETS::kMOTION_VECTOR].SRV) };
 		ID3D11UnorderedAccessView* uavs[] = { texAO[current]->uav.get() };
 		ID3D11ShaderResourceView* nullTemporalSRVs[4] = {};
 		context->CSSetShaderResources(0, 4, srvs);
@@ -840,9 +841,8 @@ bool RadianceCascades::FarLayerActive() const
 
 bool RadianceCascades::TerrainHeightmapReady() const
 {
-	auto& terrainShadows = globals::features::terrainShadows;
-	return !Util::IsInterior() && terrainShadows.loaded && terrainShadows.IsHeightMapReady() &&
-	       terrainShadows.texHeightMap && terrainShadows.texHeightMap->srv;
+	return !Util::IsInterior() && globals::features::terrainShadows.loaded && globals::terrainHeightMap &&
+	       globals::terrainHeightMap->IsReady() && globals::terrainHeightMap->GetSRV();
 }
 
 void RadianceCascades::ClearShaderCache()
@@ -1040,12 +1040,12 @@ void RadianceCascades::Draw()
 	cb.FarEnabled = farActive ? 1u : 0u;
 	cb.FarBounce = settings.FarBounce;
 	cb.FarSky = settings.FarSky;
-	auto& terrainShadows = globals::features::terrainShadows;
 	const bool terrainActive = farActive && TerrainHeightmapReady();
 	cb.TerrainBound = terrainActive ? 1u : 0u;
 	if (terrainActive) {
-		cb.TerrainHeightRange[0] = terrainShadows.cachedHeightmap->pos0.z;
-		cb.TerrainHeightRange[1] = terrainShadows.cachedHeightmap->pos1.z;
+		const float2 posRange = globals::terrainHeightMap->GetPosRange();
+		cb.TerrainHeightRange[0] = posRange.x;
+		cb.TerrainHeightRange[1] = posRange.y;
 	}
 	cb.MeasureAlbedo = farActive && settings.FarMeasureAlbedo && AlbedoMapReady() ? 1u : 0u;
 	const void* albedoWorld = nullptr;
@@ -1129,12 +1129,12 @@ void RadianceCascades::Draw()
 		cb.EnvFlags = envFlags;
 		ID3D11ShaderResourceView* srvs[] = {
 			Util::GetCurrentSceneDepthSRV(),
-			rts[NORMALROUGHNESS].SRV,
-			rts[globals::deferred->forwardRenderTargets[0]].SRV,
-			rts[ALBEDO].SRV,
-			rts[MASKS].SRV,
+			REX::W32::AsReal(rts[NORMALROUGHNESS].SRV),
+			REX::W32::AsReal(rts[globals::deferred->forwardRenderTargets[0]].SRV),
+			REX::W32::AsReal(rts[ALBEDO].SRV),
+			REX::W32::AsReal(rts[MASKS].SRV),
 			prevIrradianceAO->srv.get(),
-			rts[RE::RENDER_TARGETS::kMOTION_VECTOR].SRV,
+			REX::W32::AsReal(rts[RE::RENDER_TARGETS::kMOTION_VECTOR].SRV),
 			prepSkylighting ? skylighting.texProbeArray->srv.get() : nullptr,
 			prevDepthNormal->srv.get(),
 		};
@@ -1158,7 +1158,7 @@ void RadianceCascades::Draw()
 			// Albedo map: splat this frame's surfaces into their world cells, then fold them into the running averages.
 			const UINT zero[4] = {};
 			context->ClearUnorderedAccessViewUint(texAlbedoSplat->uav.get(), zero);
-			ID3D11ShaderResourceView* splatSRVs[] = { depthNormal->srv.get(), rts[ALBEDO].SRV };
+			ID3D11ShaderResourceView* splatSRVs[] = { depthNormal->srv.get(), REX::W32::AsReal(rts[ALBEDO].SRV) };
 			ID3D11UnorderedAccessView* splatUAVs[] = { texAlbedoSplat->uav.get() };
 			context->CSSetShaderResources(0, 2, splatSRVs);
 			context->CSSetUnorderedAccessViews(0, 1, splatUAVs, nullptr);
@@ -1192,7 +1192,7 @@ void RadianceCascades::Draw()
 			skylighting.texProbeArray->srv.get(),
 			skylighting.texShadowVisibility->srv.get(),
 			texAlbedoMap[albedoMapCurrent]->srv.get(),
-			terrainActive ? terrainShadows.texHeightMap->srv.get() : nullptr,
+			terrainActive ? globals::terrainHeightMap->GetSRV() : nullptr,
 		};
 		ID3D11UnorderedAccessView* uavs[] = { texFar->uav.get() };
 		context->CSSetShaderResources(0, 4, srvs);
@@ -1268,6 +1268,10 @@ void RadianceCascades::Draw()
 			unbind();
 			write ^= 1;
 		}
+		if (settings.CascadeCount > 1) {
+			probeSources.cascade1 = texCascade[write]->srv.get();
+			probeSources.cascade1Share = texCascadeShare[write]->srv.get();
+		}
 		context->CSSetShaderResources(61, 1, nullPair);
 		context->CSSetShaderResources(76, 2, nullPair);
 		globals::profiler->EndPass();
@@ -1286,7 +1290,7 @@ void RadianceCascades::Draw()
 			depthNormal->srv.get(),
 			texCascade[write ^ 1]->srv.get(),
 			prevIrradianceAO->srv.get(),
-			rts[RE::RENDER_TARGETS::kMOTION_VECTOR].SRV,
+			REX::W32::AsReal(rts[RE::RENDER_TARGETS::kMOTION_VECTOR].SRV),
 			prevDepthNormal->srv.get(),
 			texDepthSlope->srv.get(),
 			nullptr,
@@ -1325,7 +1329,7 @@ void RadianceCascades::Draw()
 		globals::profiler->BeginPass(kPassPack);
 		cb.DetailAO = tracedAO ? 1u : 0u;
 		passCB->Update(&cb, sizeof(cb));
-		ID3D11ShaderResourceView* srvs[] = { Util::GetCurrentSceneDepthSRV(), depthNormal->srv.get(), irradianceAO->srv.get(), rts[NORMALROUGHNESS].SRV, texMoment[current]->srv.get(), ambientActive ? texAmbient[current]->srv.get() : nullptr, tracedAO ? texAO[current]->srv.get() : nullptr };
+		ID3D11ShaderResourceView* srvs[] = { Util::GetCurrentSceneDepthSRV(), depthNormal->srv.get(), irradianceAO->srv.get(), REX::W32::AsReal(rts[NORMALROUGHNESS].SRV), texMoment[current]->srv.get(), ambientActive ? texAmbient[current]->srv.get() : nullptr, tracedAO ? texAO[current]->srv.get() : nullptr };
 		ID3D11UnorderedAccessView* uavs[] = { texPacked->uav.get(), ambientActive ? texPackedAmbient->uav.get() : nullptr };
 		context->CSSetShaderResources(0, 7, srvs);
 		context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);

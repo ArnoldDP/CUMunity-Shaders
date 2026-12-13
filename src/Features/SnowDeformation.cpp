@@ -8,8 +8,8 @@
 #include "State.h"
 #include "Utils/ActorUtils.h"
 #include "Utils/D3D.h"
-#include "Utils/Game.h"
 #include "Utils/DebugSection.h"
+#include "Utils/Game.h"
 #include "Utils/UI.h"
 #include "Utils/VersionedRelocation.h"
 
@@ -2749,18 +2749,46 @@ void SnowDeformation::BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_ki
 
 bool SnowDeformation::BeginDecalDraw(RE::BSRenderPass* a_pass)
 {
+	if (!a_pass || !a_pass->geometry)
+		return false;
+	auto* geometry = a_pass->geometry;
 	auto property = a_pass->shaderProperty;
 	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 	if (!property || !property->flags.any(Flag::kDecal, Flag::kDynamicDecal) || IsReflectionPass())
 		return false;
+
+	bool registered = false;
 	{
 		std::scoped_lock lock(decalLock);
-		if (!decalGeometries.contains(a_pass->geometry))
+		registered = decalGeometries.contains(geometry);
+	}
+
+	// Dynamic Bloodpool Framework pools are skinned decals named Decal:/DecalExt: under DynamicDecal.
+	const auto* poolRoot = registered ? nullptr : geometry->parent;
+	if (!registered) {
+		const auto* shapeName = geometry->name.c_str();
+		const auto* rootName = poolRoot ? poolRoot->name.c_str() : nullptr;
+		if (!shapeName || !rootName || std::string_view(rootName) != "DynamicDecal")
+			return false;
+		const std::string_view shape(shapeName);
+		if (!shape.starts_with("Decal:") && !shape.starts_with("DecalExt:"))
 			return false;
 	}
-	const auto& bound = a_pass->geometry->worldBound;
+
+	const auto& bound = geometry->worldBound;
 	if (!(OverlapsActivity(bound) || InBlanketRange(bound)))
 		return false;
+
+	if (poolRoot) {
+		// Only route pools close to native landscape height.
+		constexpr float kLandTolerance = 6.0f;
+		const auto& position = poolRoot->world.translate;
+		auto tes = globals::game::tes;
+		float landZ = 0.0f;
+		if (!tes || !IsFinite(position) || !tes->GetLandHeight(position, landZ) ||
+			!std::isfinite(landZ) || std::abs(position.z - landZ) > kLandTolerance)
+			return false;
+	}
 
 	ID3D11VertexShader* vertexShader = nullptr;
 	globals::d3d::context->VSGetShader(&vertexShader, nullptr, nullptr);
@@ -2863,7 +2891,7 @@ void SnowDeformation::ApplyDrawState()
 		return;
 
 	auto context = globals::d3d::context;
-	if (globals::game::shadowState->GetRuntimeData().topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST || !IsDrawVertexShaderValid()) {
+	if (globals::game::shadowState->GetRuntimeData().topology != REX::W32::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST || !IsDrawVertexShaderValid()) {
 		debug.layoutRejects++;
 		if (activeKind == DrawKind::Depth)
 			prepassRejected.insert(activeGeometry);
@@ -2917,7 +2945,7 @@ void SnowDeformation::EndLandscapeDraw()
 	context->DSSetConstantBuffers(0, 1, nullBuffers);
 	context->HSSetSamplers(0, 1, &nullSampler);
 	context->DSSetSamplers(0, 1, &nullSampler);
-	context->IASetPrimitiveTopology(globals::game::shadowState->GetRuntimeData().topology);
+	context->IASetPrimitiveTopology(static_cast<D3D11_PRIMITIVE_TOPOLOGY>(globals::game::shadowState->GetRuntimeData().topology));
 }
 
 void SnowDeformation::UpdateFieldOnce()

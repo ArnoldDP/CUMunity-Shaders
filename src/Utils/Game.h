@@ -253,6 +253,12 @@ namespace Util
 	bool IsPlacedFireCandidate(RE::TESBoundObject* a_base);
 
 	/**
+	 * @brief Resolves the worldspace supplying LAND data through parent inheritance.
+	 * @return The LAND owner, or nullptr for a null input.
+	 */
+	RE::TESWorldSpace* GetLandDataWorldspace(RE::TESWorldSpace* worldSpace);
+
+	/**
 	 * @brief Converts a 2D world position to cell coordinates.
 	 *
 	 * @param worldPos The world position as a 2D point.

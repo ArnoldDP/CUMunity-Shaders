@@ -86,8 +86,11 @@ public:
 	LARGE_INTEGER frameStartTime;
 	bool frameTimingActive = false;
 
-	/** @brief Per-draw-call hook: updates feature state, constant buffers, and overlay. */
-	void Draw();
+	/**
+	 * @brief Per-draw-call hook: updates feature state, constant buffers, and overlay.
+	 * @param a_isCompute True when the engine is setting up a compute dispatch rather than a draw.
+	 */
+	void Draw(bool a_isCompute);
 	/** @brief Accumulates per-shader-type draw call counts and frame timing for the performance overlay. */
 	void Debug();
 	/** @brief Per-frame reset: advances timer, caches menu state, resets descriptors and frame counters. */
@@ -473,12 +476,14 @@ public:
 	};
 
 	bool inWorld = false;
+	bool worldRenderedThisFrame = false;
 	bool activeReflections = false;
 
 	// Cached menu open states, updated once per frame in Reset().
 	// Avoids repeated IsMenuOpen calls (each constructs a BSFixedString).
 	bool isMainMenuOpen = false;
 	bool isLoadingMenuOpen = false;
+	bool wasLoadingMenuOpen = false;  // isLoadingMenuOpen as Reset last dispatched it, so a change marks a scene transition
 	bool isMapMenuOpen = false;
 	bool isStatsMenuOpen = false;
 	bool flatWorldMapLoaded = false;  ///< FlatMapMarkersSSE is loaded, which flat world map mods (e.g. FWMF) rely on
@@ -544,6 +549,9 @@ public:
 		// water left, game units; y = 1 for the churn where a falls lands, 0 for falling water; zw unused.
 		float4 WaterfallData;
 
+		float MaterialEmissiveMultiplier = 1.0f;
+		float MaterialPadding[3]{};
+
 		bool operator==(const PermutationCB& other) const
 		{
 			return VertexShaderDescriptor == other.VertexShaderDescriptor &&
@@ -551,7 +559,8 @@ public:
 			       ExtraShaderDescriptor == other.ExtraShaderDescriptor &&
 			       ExtraFeatureDescriptor == other.ExtraFeatureDescriptor &&
 			       EffectRadius == other.EffectRadius && BaseTextureIsWorking == other.BaseTextureIsWorking && RenderToUI == other.RenderToUI &&
-			       GrassCanopyHeight == other.GrassCanopyHeight && WaterfallData == other.WaterfallData;
+			       GrassCanopyHeight == other.GrassCanopyHeight && WaterfallData == other.WaterfallData &&
+			       MaterialEmissiveMultiplier == other.MaterialEmissiveMultiplier;
 		}
 	};
 	STATIC_ASSERT_ALIGNAS_16(PermutationCB);

@@ -558,6 +558,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+#	if defined(ENVCUBE)
 	float3 propertyColor = 0.0;
 
 	float2 uv = FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition(input.Position.xy * SharedData::BufferDim.zw);
@@ -567,20 +568,20 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	positionWS.xyz = positionWS.xyz / positionWS.w;
 
 	float3 dirLightColor = GetDirLightColor(positionWS.xyz);
-#	if defined(PHYSICAL_SKY) && defined(RAIN)
+#		if defined(PHYSICAL_SKY) && defined(RAIN)
 	dirLightColor = ColorManagement::SceneColor::ScaleAndAddLinear(dirLightColor, 1.0, Lightning::Incident(positionWS.xyz + FrameBuffer::CameraPosAdjust.xyz) * (1.0 / 3.14159265));
-#	endif
+#		endif
 	float3 ambientColor = max(0, SharedData::GetAmbient(float3(0, 0, 1)));
-#	if defined(IBL)
+#		if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL) {
 		ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, float3(0, 0, -1), positionWS.xyz);
 	}
-#	endif
+#		endif
 
 	propertyColor += dirLightColor;
 	propertyColor += ambientColor;
 
-#	if defined(LIGHT_LIMIT_FIX)
+#		if defined(LIGHT_LIMIT_FIX)
 	uint lightOffset, lightCount;
 	if (GetLightCluster(positionWS.xyz, lightOffset, lightCount)) {
 		[loop] for (uint i = 0; i < lightCount; i++)
@@ -593,6 +594,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			propertyColor += light.color.xyz * GetPointLightIntensity(light, positionWS.xyz, lightDirection);
 		}
 	}
+#		endif
+#	else
+	float3 propertyColor = ColorScale;
 #	endif
 
 	psout.Color.xyz = propertyColor * baseColor.xyz;

@@ -54,7 +54,7 @@ float SunVisibility(int3 cellID)
 
 	[branch] if (TerrainBound != 0)
 	{
-		const float3 topMS = (float3(base.xy + 1.0, dtid.z * div + div)) / kSkyDims * kSkyVolumeSize - kSkyVolumeSize * 0.5 + SharedData::skylightingSettings.PosOffset.xyz;
+		const float3 topMS = (float3(base.xy + 1.0, base.z + 1.0 + div * 0.5)) / kSkyDims * kSkyVolumeSize - kSkyVolumeSize * 0.5 + SharedData::skylightingSettings.PosOffset.xyz;
 		const float3 topWS = topMS + FrameBuffer::CameraPosAdjust.xyz;
 		if (topWS.z < TerrainHeightAt(topWS.xy) - kSkyVolumeSize.z / FarDims.z) {
 			[unroll] for (uint f = 0; f < 6; ++f)
@@ -104,7 +104,7 @@ float SunVisibility(int3 cellID)
 	// albedo * light * cos) and then converted, so the bounce lands on the same scale as the lit
 	// scene the near layer samples.
 	const float3 sunLight = SunLight();
-	const float3 cellMS = (centre + 0.5) / kSkyDims * kSkyVolumeSize - kSkyVolumeSize * 0.5 + SharedData::skylightingSettings.PosOffset.xyz;
+	const float3 cellMS = centre / kSkyDims * kSkyVolumeSize - kSkyVolumeSize * 0.5 + SharedData::skylightingSettings.PosOffset.xyz;
 	const float3 albedo = BounceAlbedoAt(cellMS);
 
 	static const float3 kFaces[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };

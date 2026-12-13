@@ -1,0 +1,43 @@
+{
+	"variants": {
+		"ScreenSpaceShadows/RaymarchCS.hlsl": [
+			{ "defines": ["SAMPLE_COUNT=8"] },
+			{ "defines": ["SAMPLE_COUNT=8", "TERRAIN_BLENDING"] }
+		],
+		"VolumetricShadows/DownsampleShadowCS.hlsl": [
+			{ "defines": ["DOWNSAMPLE_SHADOW_MIP0"] },
+			{ "defines": ["DOWNSAMPLE_SHADOW_MIP1"] }
+		],
+		"VolumetricShadows/BlurShadowCS.hlsl": [
+			{ "defines": ["BLUR_HORIZONTAL"] },
+			{ "defines": ["BLUR_VERTICAL"] }
+		],
+		"Effects11/SunRaysPS.hlsl": [
+			{ "defines": ["MASK"] },
+			{ "defines": ["MASK", "CLOUD_SHADOWS"] },
+			{ "defines": ["BLUR"] },
+			{ "defines": ["COMPOSITE"] }
+		],
+		"VolumetricLighting/SunRaysPS.hlsl": [
+			{ "defines": ["MASK"] },
+			{ "defines": ["MASK", "CLOUD_SHADOWS", "PHYSICAL_SKY"] },
+			{ "defines": ["BLUR"] },
+			{ "defines": ["COMPOSITE"] },
+			{ "defines": ["COMPOSITE", "PHYSICAL_SKY"] }
+		],
+		"ViewAtmosphere/Composite.cs.hlsl": [
+			{ "defines": ["PHYSICAL_SKY"] },
+			{ "defines": ["EXP_HEIGHT_FOG"] },
+			{ "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "IBL", "DYNAMIC_CUBEMAPS", "HORIZON_FIX"] }
+		],
+		"PostProcessing/DoF/dof.cs.hlsl": [
+			{ "entry": "CS_FarGather", "defines": ["GATHER_RING_COUNT=4"] },
+			{ "entry": "CS_FarGather", "defines": ["GATHER_RING_COUNT=5"] },
+			{ "entry": "CS_NearGather", "defines": ["GATHER_RING_COUNT=4"] },
+			{ "entry": "CS_NearGather", "defines": ["GATHER_RING_COUNT=5"] }
+		]
+	},
+	"skip": {
+		"SnowDeformation/SnowDeformationDecalDS.hlsl": "SD_LAYOUT, SD_FIELDS and SD_WORLD are generated from each decal vertex shader's output signature at runtime"
+	}
+}

@@ -1079,7 +1079,7 @@ void ParticleSim::BindWaterDye()
 	globals::d3d::context->PSSetConstantBuffers(10, 1, &constants);
 	if (dyeActive) {
 		auto& shadowState = globals::game::shadowState->GetRuntimeData();
-		shadowState.PSTexture[kDyeTextureSlot] = dyeTextures[dyeCurrent]->srv.get();
+		shadowState.PSTexture[kDyeTextureSlot] = REX::W32::AsW32(dyeTextures[dyeCurrent]->srv.get());
 		shadowState.PSResourceModifiedBits |= 1u << kDyeTextureSlot;
 	}
 }
@@ -2507,8 +2507,7 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 		return;
 
 	auto smState = globals::game::smState;
-	const auto* accumulatorData = a_accumulator->GetRuntimeData();
-	if (!accumulatorData || accumulatorData->firstPerson || !smState || accumulatorData->activeShadowSceneNode != smState->shadowSceneNode[0])
+	if (a_accumulator->GetRuntimeFlags().firstPerson || !smState || a_accumulator->GetRuntimeData().activeShadowSceneNode != smState->shadowSceneNode[0])
 		return;
 
 	if (lastRenderedFrame == state->frameCount)
@@ -2632,7 +2631,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 	const auto surface = snowDeformation.loaded ? snowDeformation.GetSurfaceView() : SnowDeformation::SurfaceView{};
 
 	D3D11_TEXTURE2D_DESC textureDesc{};
-	mainTarget.texture->GetDesc(&textureDesc);
+	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
 	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(textureDesc.Width), static_cast<float>(textureDesc.Height) });
 
 	if (a_clear) {
@@ -2682,8 +2681,8 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 	if (eventCount > 0) {
 		ID3D11ShaderResourceView* resources[kCSResourceSlots] = {
 			sceneDepth,
-			albedo.SRV,
-			normalRoughness.SRV,
+			REX::W32::AsReal(albedo.SRV),
+			REX::W32::AsReal(normalRoughness.SRV),
 			snowCover.loaded ? snowCover.views[6].get() : nullptr,
 			eventBuffer->srv.get(),
 			skylighting.loaded && skylighting.texProbeArray ? skylighting.texProbeArray->srv.get() : nullptr,
@@ -2713,7 +2712,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
 	context->RSSetViewports(1, &viewport);
 
-	ID3D11RenderTargetView* renderTarget = mainTarget.RTV;
+	ID3D11RenderTargetView* renderTarget = REX::W32::AsReal(mainTarget.RTV);
 	context->OMSetRenderTargets(1, &renderTarget, nullptr);
 	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
 	context->OMSetDepthStencilState(depthStencilState.get(), 0);
@@ -2727,7 +2726,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 	context->VSSetShaderResources(0, 1, &particleSRV);
 	context->VSSetShader(vertexShader, nullptr, 0);
 
-	ID3D11ShaderResourceView* pixelResources[kPSResourceSlots] = { sceneDepth, shadowMask.SRV };
+	ID3D11ShaderResourceView* pixelResources[kPSResourceSlots] = { sceneDepth, REX::W32::AsReal(shadowMask.SRV) };
 	ID3D11SamplerState* pixelSamplers[kPSSamplerSlots] = { sampler };
 	context->PSSetConstantBuffers(0, 1, &frameBuffer);
 	context->PSSetConstantBuffers(5, 2, sharedBuffers);

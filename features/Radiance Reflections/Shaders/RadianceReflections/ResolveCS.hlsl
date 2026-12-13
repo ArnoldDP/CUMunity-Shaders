@@ -28,6 +28,90 @@ float3 HitRadiance(float2 hitUV)
 	return luminance > maxLuminance ? radiance * (maxLuminance / luminance) : radiance;
 }
 
+static const uint kCascade1Spacing = 4;                // Mirrors RadianceCascades kProbeSpacing0 << 1.
+static const float kSliceMeanCosine = 0.65625;         // Mirrors kMeanCosine in RadianceCascades/CascadeCS.hlsl.
+static const float kMaxLobeSharpness = 32.0;
+
+// Mirrors SliceTangent in RadianceCascades/CascadeCS.hlsl.
+float3 SliceTangent(float3 P, float3 N, float3 rayStep)
+{
+	const float3 tangent = P * dot(N, rayStep) - rayStep * dot(N, P);
+	return tangent * ((dot(tangent, rayStep) < 0 ? -1.0 : 1.0) * rsqrt(max(dot(tangent, tangent), 1e-20)));
+}
+
+float3 RcCascadeGain(uint2 pixel, float3 P, float3 N, float3 R, float lambda, float viewZ, float3 rcIrradiance)
+{
+	const float sliceSine = sqrt(1.0 - kSliceMeanCosine * kSliceMeanCosine);
+	float lobeDot[16];
+	float hi = -2.0;
+	float lo = 2.0;
+	[unroll] for (uint j = 0; j < 16; ++j)
+	{
+		const float a = (j + 0.5) / 16.0 * Math::TAU;
+		const float3 rayStep = float3(NDCToViewMul * float2(cos(a), sin(a)) * RcpWorkSize, 0);
+		lobeDot[j] = dot(kSliceMeanCosine * N + sliceSine * SliceTangent(P, N, rayStep), R);
+		hi = max(hi, lobeDot[j]);
+		lo = min(lo, lobeDot[j]);
+	}
+	if (lambda * (hi - lo) < 0.05)
+		return 1.0;
+
+	float lobeSum = 0;
+	[unroll] for (uint i = 0; i < 16; ++i)
+	{
+		lobeDot[i] = exp(lambda * (lobeDot[i] - hi));
+		lobeSum += lobeDot[i];
+	}
+
+	const float2 grid = (pixel + 0.5) / kCascade1Spacing - 0.5;
+	const int2 base = (int2)floor(grid);
+	const float2 f = grid - base;
+	const int2 probes = (int2)((WorkSize + kCascade1Spacing - 1) / kCascade1Spacing);
+	float3 lobe = 0;
+	float3 plain = 0;
+	float lobeShare = 0;
+	float plainShare = 0;
+	float probeSum = 0;
+	[unroll] for (uint k = 0; k < 4; ++k)
+	{
+		const int2 p = clamp(base + int2(k & 1, k >> 1), 0, probes - 1);
+		float w = ((k & 1) ? f.x : 1 - f.x) * ((k >> 1) ? f.y : 1 - f.y);
+		const uint2 probePixel = (uint2)clamp((p + 0.5) * kCascade1Spacing, 0.5, (float2)WorkSize - 0.5);
+		const float probeZ = Depth[probePixel];
+		const float3 probeN = NormalRough[probePixel].xyz;
+		const float3 probeP = UVToViewPosition((probePixel + 0.5) * RcpWorkSize, probeZ);
+		const float facing = saturate(dot(probeN, N));
+		w *= exp(-abs(dot(probeP - P, N)) / max(viewZ * 0.05, 1.0)) * (facing * facing + 0.02);
+		[branch] if (w > 1e-4)
+		{
+			[unroll] for (uint d = 0; d < 16; ++d)
+			{
+				const uint2 local = uint2((d & 1) | ((d >> 1) & 2), ((d >> 1) & 1) | ((d >> 2) & 2));
+				const int3 texel = int3(p * 4 + local, 0);
+				const float3 L = max(RcCascade1.Load(texel).rgb, 0);
+				const float share = saturate(RcCascade1Share.Load(texel));
+				lobe += (w * lobeDot[d]) * L;
+				plain += w * L;
+				lobeShare += (w * lobeDot[d]) * share;
+				plainShare += w * share;
+			}
+			probeSum += w;
+		}
+	}
+	if (probeSum <= 1e-4)
+		return 1.0;
+	lobe /= probeSum * lobeSum;
+	plain /= probeSum * 16.0;
+	lobeShare /= probeSum * lobeSum;
+	plainShare /= probeSum * 16.0;
+	static const float kShareFloor = 0.05;
+	const float3 offscreen = max(rcIrradiance / (2.0 * RcStrength) - plain, 0) / (plainShare + kShareFloor);
+	lobe += (lobeShare + kShareFloor) * offscreen;
+	plain += (plainShare + kShareFloor) * offscreen;
+	const float epsilon = 0.05 * dot(plain, float3(0.2126, 0.7152, 0.0722)) + 1e-4;
+	return clamp((lobe + epsilon) / (plain + epsilon), 0.0, 4.0);
+}
+
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	if (any(dtid.xy >= WorkSize))
 		return;
@@ -56,8 +140,14 @@ float3 HitRadiance(float2 hitUV)
 	if (roughness >= RoughnessCutoff) {
 		const float4 probe = ProbeReflection(P, N, probeDir, false);
 		float4 result = float4(probe.rgb, 1 - probe.a);
-		[branch] if (ProbeFlags & kProbeRcLight)
-			result = lerp(result, RcRoughReflection(uv), saturate((roughness - RoughnessCutoff) * 4.0));
+		const float rcShare = saturate((roughness - RoughnessCutoff) * 4.0);
+		[branch] if ((ProbeFlags & kProbeRcLight) && rcShare > 0)
+		{
+			float4 rc = RcRoughReflection(uv);
+			[branch] if (ProbeFlags & kProbeRcCascade)
+				rc.rgb *= RcCascadeGain(dtid.xy, P, N, probeDir, min(0.5 / max(alpha2 * NdotV, 1e-4), kMaxLobeSharpness), viewZ, rc.rgb);
+			result = lerp(result, rc, rcShare);
+		}
 		OutReflection[dtid.xy] = float4(result.rgb * Strength, result.a);
 		OutHitDist[dtid.xy] = 0;
 		return;

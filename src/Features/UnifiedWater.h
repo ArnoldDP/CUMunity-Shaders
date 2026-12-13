@@ -42,16 +42,16 @@ struct UnifiedWater : OverlayFeature
 	};
 
 	/** @brief Hook that intercepts terrain block attachment to inject unified water meshes. */
-	struct BGSTerrainBlock_Attach
+	struct BGSTerrainChunk_Attach
 	{
-		static void thunk(RE::BGSTerrainBlock* block);
+		static void thunk(RE::BGSTerrainChunk* block);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
 	/** @brief Hook that intercepts terrain block detachment to clean up unified water meshes. */
-	struct BGSTerrainBlock_Detach
+	struct BGSTerrainChunk_Detach
 	{
-		static void thunk(RE::BGSTerrainBlock* block);
+		static void thunk(RE::BGSTerrainChunk* block);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
@@ -138,7 +138,7 @@ struct UnifiedWater : OverlayFeature
 	ID3D11ShaderResourceView* GetFlowmapSRV() const
 	{
 		RE::NiPointer<RE::NiSourceTexture> texture;
-		return flowmap && flowmap->TryGetFlowmap(texture) && texture && texture->rendererTexture ? texture->rendererTexture->resourceView : nullptr;
+		return flowmap && flowmap->TryGetFlowmap(texture) && texture && texture->rendererTexture ? REX::W32::AsReal(texture->rendererTexture->resourceView) : nullptr;
 	}
 
 	/** @brief How world cells map onto the flow map: a world position in cells plus the offset, divided by the size, is a flow map coordinate (the vertical one is flipped).

@@ -70,7 +70,7 @@ struct PhysicalWater : Feature
 	/** @brief Waves after which a water body's shore clock starts over. Mirrors ShoreWaves::kWaveIndexPeriod. */
 	static constexpr double kShorePhaseLoop = 4096.0;
 	/** @brief Pixel shader slot of the flow simulation's cover for the Lighting and Effect shaders, which fade the rapids meshes it takes over; free in both. */
-	static constexpr uint32_t kMeshCoverSlot = 58;
+	static constexpr uint32_t kMeshCoverSlot = 29;
 	/**
 	 * @brief Largest share of a cascade's waves a water body may carry beyond the simulated sea's. A short fetch puts
 	 * more energy in the shortest waves than a long one, so a lake's ripples are rougher than the sea's.

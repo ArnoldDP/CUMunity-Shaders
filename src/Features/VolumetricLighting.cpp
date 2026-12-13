@@ -399,6 +399,7 @@ void VolumetricLighting::ApplyGodRaySettings()
 		if (uniformStrength > 1e-4f)
 			godRayBufferData.GodRayGain = strength / uniformStrength - 1.0f;
 	}
+	renderData.intensity *= globals::features::interiorSun.GetVolumetricIntensity();
 
 	if (shaftDefinition != 0.0f) {
 		const float target = shaftDefinition > 0.0f ? MaxForwardScattering : 0.0f;
@@ -860,7 +861,7 @@ void VolumetricLighting::DrawSunRays()
 	auto& main = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
 
 	D3D11_TEXTURE2D_DESC mainTexDesc{};
-	main.texture->GetDesc(&mainTexDesc);
+	REX::W32::AsReal(main.texture)->GetDesc(&mainTexDesc);
 	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(mainTexDesc.Width), static_cast<float>(mainTexDesc.Height) });
 	const uint32_t halfTexWidth = (mainTexDesc.Width + 1) / 2;
 	const uint32_t halfTexHeight = (mainTexDesc.Height + 1) / 2;
@@ -936,7 +937,7 @@ void VolumetricLighting::DrawSunRays()
 
 	data.stepCount = compositeSteps[quality];
 	data.useNoise = 0;
-	drawPass(sunRaysCompositePS.get(), main.RTV, sunRaysTexB->srv.get(), viewport, sunRaysBlendState.get(), "VolumetricLighting::SunRays Composite");
+	drawPass(sunRaysCompositePS.get(), REX::W32::AsReal(main.RTV), sunRaysTexB->srv.get(), viewport, sunRaysBlendState.get(), "VolumetricLighting::SunRays Composite");
 
 	ID3D11ShaderResourceView* nullSRV = nullptr;
 	context->PSSetShaderResources(0, 1, &nullSRV);

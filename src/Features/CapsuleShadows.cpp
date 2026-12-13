@@ -451,7 +451,7 @@ void CapsuleShadows::Draw()
 		return;
 
 	D3D11_TEXTURE2D_DESC mainDesc{};
-	main.texture->GetDesc(&mainDesc);
+	REX::W32::AsReal(main.texture)->GetDesc(&mainDesc);
 	if (!EnsureTexture(std::max((mainDesc.Width + 1) / 2, 1u), std::max((mainDesc.Height + 1) / 2, 1u)))
 		return;
 
@@ -466,7 +466,7 @@ void CapsuleShadows::Draw()
 
 	ID3D11Buffer* frameBuffer = frameConstants->CB();
 	ID3D11Buffer* sharedBuffers[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
-	ID3D11ShaderResourceView* resources[4] = { sceneDepth, normalRoughness.SRV, capsuleBuffer->srv.get(), actorBuffer->srv.get() };
+	ID3D11ShaderResourceView* resources[4] = { sceneDepth, REX::W32::AsReal(normalRoughness.SRV), capsuleBuffer->srv.get(), actorBuffer->srv.get() };
 	ID3D11UnorderedAccessView* output = occlusionTexture->uav.get();
 
 	context->CSSetConstantBuffers(0, 1, &frameBuffer);

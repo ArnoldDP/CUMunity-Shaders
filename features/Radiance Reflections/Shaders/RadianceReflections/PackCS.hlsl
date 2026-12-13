@@ -1,10 +1,12 @@
 // Upsamples the half-resolution reflection to full resolution for the deferred composite
 // (RrTexture there): rgb premultiplied traced radiance, a cubemap weight (see TraceCS).
 //
-// A 3x3 neighbourhood of work pixels is filtered with weights from distance, distance from the
-// full-resolution pixel's plane and normal similarity. The filter's width follows the surface's roughness relative to the cutoff and how
-// far the reflection travelled (ContactSpread): mirrors and contact points stay sharp.
+// A 3x3 neighbourhood of work pixels is filtered with weights from distance, the full-resolution
+// pixel's distance from each work pixel's plane, and the similarity of their normals to its own.
+// The filter's width follows the surface's roughness relative to the cutoff and how far the
+// reflection travelled (ContactSpread): mirrors and contact points stay sharp.
 
+#include "Common/GBuffer.hlsli"
 #include "RadianceReflections/Common.hlsli"
 
 Texture2D<float> FullDepth : register(t0);
@@ -12,6 +14,7 @@ Texture2D<float> Depth : register(t1);
 Texture2D<float4> Reflection : register(t2);
 Texture2D<float4> NormalRough : register(t3);
 Texture2D<float> HitDist : register(t4);
+Texture2D<float4> FullNormalRoughness : register(t5);
 
 RWTexture2D<float4> OutPacked : register(u0);
 
@@ -36,6 +39,7 @@ RWTexture2D<float4> OutPacked : register(u0);
 	const float sigma = 0.6 + saturate(centreNR.w / max(RoughnessCutoff, 1e-3)) * lerp(0.25, 1.0, spread);
 	const float rcpTwoSigma2 = 0.5 / (sigma * sigma);
 	const float3 P = UVToViewPosition(fullUV, viewZ);
+	const float3 N = normalize(GBuffer::DecodeNormal(FullNormalRoughness[dtid.xy].xy));
 	const float planeScale = 1.0 / max(viewZ * 0.02, 1.0);
 
 	float4 acc = 0;
@@ -46,9 +50,9 @@ RWTexture2D<float4> OutPacked : register(u0);
 		const int2 p = clamp(centre + int2(x, y), 0, (int2)WorkSize - 1);
 		const float2 d = (float2)p - grid;
 		float w = exp(-dot(d, d) * rcpTwoSigma2);
-		w *= exp(-abs(dot(UVToViewPosition((p + 0.5) * RcpWorkSize, Depth[p]) - P, centreNR.xyz)) * planeScale);
 		const float4 pnr = NormalRough[p];
-		const float nd = saturate(dot(pnr.xyz, centreNR.xyz));
+		w *= exp(-abs(dot(UVToViewPosition((p + 0.5) * RcpWorkSize, Depth[p]) - P, pnr.xyz)) * planeScale);
+		const float nd = saturate(dot(pnr.xyz, N));
 		w *= nd * nd * nd * nd * (pnr.w >= kSkipRoughness ? 0.0 : 1.0);
 		w += 1e-5;
 		acc += w * Reflection[p];

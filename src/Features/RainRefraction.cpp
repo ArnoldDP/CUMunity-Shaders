@@ -301,7 +301,7 @@ bool RainRefraction::IsMainTargetBound() const
 
 	winrt::com_ptr<ID3D11RenderTargetView> boundTarget;
 	globals::d3d::context->OMGetRenderTargets(1, boundTarget.put(), nullptr);
-	return boundTarget && boundTarget.get() == renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kMAIN].RTV;
+	return boundTarget && boundTarget.get() == REX::W32::AsReal(renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kMAIN].RTV);
 }
 
 bool RainRefraction::EnsureBackgroundResources(uint32_t a_width, uint32_t a_height)
@@ -393,7 +393,7 @@ void RainRefraction::CaptureBackground()
 		return;
 
 	D3D11_TEXTURE2D_DESC mainDesc{};
-	main.texture->GetDesc(&mainDesc);
+	REX::W32::AsReal(main.texture)->GetDesc(&mainDesc);
 	if (!EnsureBackgroundResources(std::max((mainDesc.Width + 1) / 2, 1u), std::max((mainDesc.Height + 1) / 2, 1u)))
 		return;
 
@@ -443,7 +443,7 @@ void RainRefraction::CaptureBackground()
 	context->PSSetShaderResources(kBackgroundSlot, 1, &nullSRV);
 	context->OMSetRenderTargets(0, nullptr, nullptr);
 
-	ID3D11ShaderResourceView* source = main.SRV;
+	ID3D11ShaderResourceView* source = REX::W32::AsReal(main.SRV);
 	ID3D11UnorderedAccessView* output = backgroundTexture->uav.get();
 	ID3D11SamplerState* sampler = globals::deferred->linearSampler;
 	ID3D11Buffer* buffer = downsampleCB->CB();

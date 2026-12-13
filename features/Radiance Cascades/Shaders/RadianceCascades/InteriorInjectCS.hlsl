@@ -53,23 +53,42 @@ static const uint2 kCellPick[16] = {
 			const float3 cellPos = posWS / kCacheCellSize[level];
 			const uint slab = (uint)clamp(frac(cellPos[axis]) * kCacheSlabs, 0.0, kCacheSlabs - 1.0);
 			const uint key = CacheKey((int3)floor(cellPos));
-			uint slot = CacheHash(key);
+			const uint home = CacheHash(key);
+			bool placed = false;
+			uint index = 0;
+			uint slot = home;
 			[loop] for (uint i = 0; i < kCacheMaxProbe; ++i, slot = (slot + 1) & (kCacheSlots - 1))
 			{
-				const uint index = level * kCacheSlots + slot;
-				uint previous;
-				InterlockedCompareExchange(CacheKeys[index], 0u, key, previous);
-				if (previous == kCacheTombstone)
-					InterlockedCompareExchange(CacheKeys[index], kCacheTombstone, key, previous);
-				if (previous == 0u || previous == kCacheTombstone || previous == key) {
-					const uint bin = index * kCacheFaces + face;
-					InterlockedAdd(CacheAccums[bin].r, fixedL.r);
-					InterlockedAdd(CacheAccums[bin].g, fixedL.g);
-					InterlockedAdd(CacheAccums[bin].b, fixedL.b);
-					InterlockedAdd(CacheAccums[bin].count, 1u);
-					InterlockedOr(CacheBins[bin].state, 1u << (16 + slab));
+				const uint stored = CacheKeys[level * kCacheSlots + slot];
+				if (stored == key) {
+					index = level * kCacheSlots + slot;
+					placed = true;
 					break;
 				}
+				if (stored == 0u)
+					break;
+			}
+			slot = home;
+			[loop] for (uint j = 0; j < kCacheMaxProbe && !placed; ++j, slot = (slot + 1) & (kCacheSlots - 1))
+			{
+				const uint candidate = level * kCacheSlots + slot;
+				uint previous;
+				InterlockedCompareExchange(CacheKeys[candidate], 0u, key, previous);
+				if (previous == kCacheTombstone)
+					InterlockedCompareExchange(CacheKeys[candidate], kCacheTombstone, key, previous);
+				if (previous == 0u || previous == kCacheTombstone || previous == key) {
+					index = candidate;
+					placed = true;
+				}
+			}
+			[branch] if (placed)
+			{
+				const uint bin = index * kCacheFaces + face;
+				InterlockedAdd(CacheAccums[bin].r, fixedL.r);
+				InterlockedAdd(CacheAccums[bin].g, fixedL.g);
+				InterlockedAdd(CacheAccums[bin].b, fixedL.b);
+				InterlockedAdd(CacheAccums[bin].count, 1u);
+				InterlockedOr(CacheBins[bin].state, 1u << (16 + slab));
 			}
 		}
 	}

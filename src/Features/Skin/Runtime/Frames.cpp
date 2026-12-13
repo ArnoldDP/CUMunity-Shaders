@@ -139,7 +139,7 @@ namespace SkinFrames
 
 		ID3D11Resource* Resource(RE::NiSourceTexture* a_texture)
 		{
-			return a_texture && a_texture->rendererTexture ? a_texture->rendererTexture->texture : nullptr;
+			return a_texture && a_texture->rendererTexture ? REX::W32::AsReal(a_texture->rendererTexture->texture) : nullptr;
 		}
 
 		/// Copies one small mip of the normal map out of video memory. Render thread only.

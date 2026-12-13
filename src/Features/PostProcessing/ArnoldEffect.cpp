@@ -53,7 +53,7 @@ void ArnoldEffect::GetEnvFactors(float& a_nightDay, float& a_interior)
 ID3D11ShaderResourceView* ArnoldEffect::GetDepthSRV()
 {
 	auto renderer = globals::game::renderer;
-	return renderer ? renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV : nullptr;
+	return renderer ? REX::W32::AsReal(renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV) : nullptr;
 }
 
 float2 ArnoldEffect::DynamicSize(const D3D11_TEXTURE2D_DESC& a_desc)

@@ -228,7 +228,7 @@ void ScreenSpaceShadows::FilterShadowMask()
 	auto context = globals::d3d::context;
 
 	D3D11_TEXTURE2D_DESC maskDesc{};
-	shadowMask.texture->GetDesc(&maskDesc);
+	REX::W32::AsReal(shadowMask.texture)->GetDesc(&maskDesc);
 
 	D3D11_TEXTURE2D_DESC depthDesc{};
 	{
@@ -260,7 +260,7 @@ void ScreenSpaceShadows::FilterShadowMask()
 	data.ReverseZ = reverseZ;
 	shadowMaskFilterCB->Update(data);
 
-	ID3D11ShaderResourceView* views[2] = { shadowMask.SRV, depthSRV };
+	ID3D11ShaderResourceView* views[2] = { REX::W32::AsReal(shadowMask.SRV), depthSRV };
 	context->CSSetShaderResources(0, 2, views);
 
 	auto uav = filteredShadowMaskTexture->uav.get();
@@ -285,7 +285,7 @@ void ScreenSpaceShadows::FilterShadowMask()
 	context->CSSetShader(nullptr, nullptr, 0);
 
 	D3D11_BOX box{ 0, 0, 0, copyWidth, copyHeight, 1 };
-	context->CopySubresourceRegion(shadowMask.texture, 0, 0, 0, 0, filteredShadowMaskTexture->resource.get(), 0, &box);
+	context->CopySubresourceRegion(REX::W32::AsReal(shadowMask.texture), 0, 0, 0, 0, filteredShadowMaskTexture->resource.get(), 0, &box);
 
 	globals::profiler->EndPass();
 }
@@ -513,8 +513,8 @@ void ScreenSpaceShadows::SetupResources()
 		D3D11_TEXTURE2D_DESC texDesc{};
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
 
-		shadowMask.texture->GetDesc(&texDesc);
-		shadowMask.SRV->GetDesc(&srvDesc);
+		REX::W32::AsReal(shadowMask.texture)->GetDesc(&texDesc);
+		REX::W32::AsReal(shadowMask.SRV)->GetDesc(&srvDesc);
 
 		// Store normal front-facing visibility and the reversed depth-offset
 		// visibility used by back-facing SSS/transmission receivers.
@@ -546,8 +546,8 @@ void ScreenSpaceShadows::SetupResources()
 		D3D11_TEXTURE2D_DESC texDesc{};
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
 
-		shadowMask.texture->GetDesc(&texDesc);
-		shadowMask.SRV->GetDesc(&srvDesc);
+		REX::W32::AsReal(shadowMask.texture)->GetDesc(&texDesc);
+		REX::W32::AsReal(shadowMask.SRV)->GetDesc(&srvDesc);
 
 		UINT formatSupport = 0;
 		if (texDesc.SampleDesc.Count == 1 &&

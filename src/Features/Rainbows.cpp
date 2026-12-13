@@ -331,8 +331,7 @@ void Rainbows::Render(RE::BSShaderAccumulator* a_accumulator)
 		return;
 
 	auto smState = globals::game::smState;
-	const auto* accumulatorData = a_accumulator->GetRuntimeData();
-	if (!accumulatorData || accumulatorData->firstPerson || !smState || accumulatorData->activeShadowSceneNode != smState->shadowSceneNode[0])
+	if (a_accumulator->GetRuntimeFlags().firstPerson || !smState || a_accumulator->GetRuntimeData().activeShadowSceneNode != smState->shadowSceneNode[0])
 		return;
 
 	if (lastRenderedFrame == state->frameCount)
@@ -360,7 +359,7 @@ void Rainbows::Draw()
 		return;
 
 	D3D11_TEXTURE2D_DESC textureDesc{};
-	mainTarget.texture->GetDesc(&textureDesc);
+	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
 	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(textureDesc.Width), static_cast<float>(textureDesc.Height) });
 
 	FrameData frameData{};
@@ -393,7 +392,7 @@ void Rainbows::Draw()
 	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
 	context->RSSetViewports(1, &viewport);
 
-	ID3D11RenderTargetView* renderTarget = mainTarget.RTV;
+	ID3D11RenderTargetView* renderTarget = REX::W32::AsReal(mainTarget.RTV);
 	context->OMSetRenderTargets(1, &renderTarget, nullptr);
 	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
 	context->OMSetDepthStencilState(depthStencilState.get(), 0);

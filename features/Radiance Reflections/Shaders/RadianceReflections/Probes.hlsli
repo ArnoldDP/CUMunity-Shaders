@@ -4,7 +4,7 @@
 // walkway does not reflect open sky. Each probe is an ambient cube, already a wide lobe, which suits
 // the rough and missed directions it serves.
 //
-// Interior layer: the world cache's camera-following clipmap (run indoors and out). Where it runs it
+// Interior layer: the world cache's camera-following clipmap (indoors only). Where it runs it
 // covers every direction, faded out toward the clipmap's edge. The far layer fills what the fade
 // leaves when it carries the sky (FarSky > 0); otherwise the rest stays with the cubemap.
 // Mirrors InteriorRadiance in RadianceCascades/CascadeCS.hlsl, the probe info packing in
@@ -26,11 +26,14 @@ Texture3D<float3> InteriorNZ : register(t9);
 Texture3D<uint4> InteriorInfo : register(t10);  // xyz: reaches +X -X, +Y -Y, +Z -Z as halves; w: validity and relocation
 Texture3D<float3> FarRadiance : register(t11);  // six ambient-cube faces stacked along z
 Texture2D<float4> RcLight : register(t12);      // RC's full-res composite: rgb irradiance / pi (linear), a AO
+Texture2D<float4> RcCascade1 : register(t14);   // RC's merged cascade 1 (RadianceCascades::ProbeSources::cascade1)
+Texture2D<float> RcCascade1Share : register(t15);
 SamplerState samplerLinearWrap : register(s2);
 
 static const uint kProbeInterior = 1;
 static const uint kProbeFar = 2;
 static const uint kProbeRcLight = 4;
+static const uint kProbeRcCascade = 8;
 
 static const uint kInteriorProbeDim = 32;                                     // Mirrors kProbeDim in RadianceCascades/Interior.hlsli.
 static const float kInteriorProbeSpacing = 64.0;                              // Mirrors kProbeSpacing there.

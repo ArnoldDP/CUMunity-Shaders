@@ -60,7 +60,7 @@ namespace SoftBody
 		}
 
 		// what the GPU buffer is: whether we can copy into it (DEFAULT) or write it from the CPU (DYNAMIC)
-		std::string Buffer(RE::ID3D11Buffer* a_buf)
+		std::string Buffer(REX::W32::ID3D11Buffer* a_buf)
 		{
 			if (!a_buf) return "none";
 			D3D11_BUFFER_DESC d{};
@@ -1020,7 +1020,7 @@ namespace SoftBody
 			auto* now = reinterpret_cast<ID3D11Buffer*>(a_slot->vertexBuffer);
 			if (now == a_to || !a_to) return;
 			a_to->AddRef();
-			a_slot->vertexBuffer = reinterpret_cast<RE::ID3D11Buffer*>(a_to);
+			a_slot->vertexBuffer = reinterpret_cast<REX::W32::ID3D11Buffer*>(a_to);
 			if (now) now->Release();
 		}
 

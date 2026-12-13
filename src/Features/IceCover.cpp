@@ -59,8 +59,8 @@ namespace
 	constexpr float FloorHalfDepth = 8.0f;
 	// a walker this far under the sheet steps up onto it, deeper is wading under the ice
 	constexpr float FloorStep = 16.0f;
-	constexpr uint8_t KeyframedMotion = 4;  // hkpMotion::MotionType
-	constexpr size_t BoxShapeSize = 0x28;   // bhkBoxShape
+	constexpr uint8_t KeyframedMotion = 4;           // hkpMotion::MotionType
+	constexpr size_t BoxShapeSize = 0x28;            // bhkBoxShape
 	constexpr RE::FormID LakeCrackSound = 0x011B9A;  // AMBrIceLakeCrackingSD, Dawnguard.esm
 	constexpr RE::FormID CrumbleSound = 0x03DDBC;    // AMBrDungeonIceCrumbleSD
 	constexpr std::array TexturePaths{ "textures\\dlc01\\landscape\\icelakesnowcracks.dds", "textures\\dlc01\\landscape\\icelakesurface.dds", "textures\\dlc01\\landscape\\icelakesurface_n.dds" };
@@ -201,14 +201,14 @@ namespace
 	// bhkRigidBodyCinfo, its hkpRigidBodyCinfo starts at 0x30 and the body ctor copies the filter and shape into it
 	struct alignas(16) RigidBodyCinfo
 	{
-		uint32_t collisionFilterInfo;     // 00
-		uint32_t pad04;                   // 04
-		RE::hkReferencedObject* shape;    // 08
-		std::byte unk10[0x40];            // 10
-		RE::hkVector4 position;           // 50
-		std::byte unk60[0x9C];            // 60
-		uint8_t motionType;               // FC
-		std::byte unkFD[0x13];            // FD
+		uint32_t collisionFilterInfo;   // 00
+		uint32_t pad04;                 // 04
+		RE::hkReferencedObject* shape;  // 08
+		std::byte unk10[0x40];          // 10
+		RE::hkVector4 position;         // 50
+		std::byte unk60[0x9C];          // 60
+		uint8_t motionType;             // FC
+		std::byte unkFD[0x13];          // FD
 	};
 	static_assert(offsetof(RigidBodyCinfo, position) == 0x50);
 	static_assert(offsetof(RigidBodyCinfo, motionType) == 0xFC);
@@ -227,7 +227,7 @@ namespace
 	// keyframed, so moving it under a walker each frame stays cheap
 	RE::bhkRigidBody* CreateFloorBody(RE::bhkShape& a_shape, const RE::hkVector4& a_position)
 	{
-		static REL::Relocation<RigidBodyCinfo*(RigidBodyCinfo*)> cinfoCtor{ RELOCATION_ID(76222, 78042) };  // bhkRigidBodyCinfo::bhkRigidBodyCinfo
+		static REL::Relocation<RigidBodyCinfo*(RigidBodyCinfo*)> cinfoCtor{ RELOCATION_ID(76222, 78042) };                      // bhkRigidBodyCinfo::bhkRigidBodyCinfo
 		static REL::Relocation<RE::bhkRigidBody*(RE::bhkRigidBody*, RigidBodyCinfo*)> bodyCtor{ RELOCATION_ID(19457, 19880) };  // bhkRigidBody::bhkRigidBody
 		RigidBodyCinfo cinfo;
 		cinfoCtor(&cinfo);
@@ -552,7 +552,7 @@ void IceCover::Bake()
 	auto context = globals::d3d::context;
 	ID3D11ShaderResourceView* nullSrv = nullptr;
 	context->PSSetShaderResources(DETAIL_SLOT, 1, &nullSrv);
-	std::array<ID3D11ShaderResourceView*, 3> sources{ textures[0]->rendererTexture->resourceView, textures[1]->rendererTexture->resourceView, textures[2]->rendererTexture->resourceView };
+	std::array<ID3D11ShaderResourceView*, 3> sources{ REX::W32::AsReal(textures[0]->rendererTexture->resourceView), REX::W32::AsReal(textures[1]->rendererTexture->resourceView), REX::W32::AsReal(textures[2]->rendererTexture->resourceView) };
 	context->CSSetShaderResources(0, static_cast<UINT>(sources.size()), sources.data());
 	if (pass.kernel == kFlood) {
 		bakeParams->Update(BakeParams{ pass.step });

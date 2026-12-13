@@ -533,8 +533,7 @@ void HeatHaze::Render(RE::BSShaderAccumulator* a_accumulator)
 		return;
 
 	auto smState = globals::game::smState;
-	const auto* accumulatorData = a_accumulator->GetRuntimeData();
-	if (!accumulatorData || accumulatorData->firstPerson || !smState || accumulatorData->activeShadowSceneNode != smState->shadowSceneNode[0])
+	if (a_accumulator->GetRuntimeFlags().firstPerson || !smState || a_accumulator->GetRuntimeData().activeShadowSceneNode != smState->shadowSceneNode[0])
 		return;
 
 	if (lastRenderedFrame == state->frameCount)
@@ -562,7 +561,7 @@ void HeatHaze::Draw()
 		return;
 
 	D3D11_TEXTURE2D_DESC textureDesc{};
-	mainTarget.texture->GetDesc(&textureDesc);
+	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
 	if (!EnsureSceneCopy(textureDesc))
 		return;
 
@@ -586,15 +585,15 @@ void HeatHaze::Draw()
 	context->OMSetRenderTargets(0, nullptr, nullptr);
 	if (partialCopy) {
 		for (const auto& box : copyBoxes)
-			context->CopySubresourceRegion(sceneCopy->resource.get(), 0, box.left, box.top, 0, mainTarget.texture, 0, &box);
+			context->CopySubresourceRegion(sceneCopy->resource.get(), 0, box.left, box.top, 0, REX::W32::AsReal(mainTarget.texture), 0, &box);
 	} else {
-		context->CopyResource(sceneCopy->resource.get(), mainTarget.texture);
+		context->CopyResource(sceneCopy->resource.get(), REX::W32::AsReal(mainTarget.texture));
 	}
 
 	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
 	context->RSSetViewports(1, &viewport);
 
-	ID3D11RenderTargetView* renderTarget = mainTarget.RTV;
+	ID3D11RenderTargetView* renderTarget = REX::W32::AsReal(mainTarget.RTV);
 	context->OMSetRenderTargets(1, &renderTarget, nullptr);
 	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
 	context->OMSetDepthStencilState(depthStencilState.get(), 0);

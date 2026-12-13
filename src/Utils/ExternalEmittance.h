@@ -4,6 +4,9 @@
 
 namespace ExternalEmittance
 {
+	void RecordOwnEmit(const RE::BSShaderProperty& a_property, RE::BSGeometry* a_geometry);
+	bool UsesOwnEmit(const RE::BSRenderPass& a_pass);
+
 	/**
 	 * @brief Check whether the external emittance flag should be suppressed for a render pass.
 	 *

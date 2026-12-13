@@ -617,7 +617,7 @@ LightLimitFix::LightData LightLimitFix::ProcessLight(RE::BSLight* bsLight, RE::N
 
 	if (runtimeData->flags.none(LightFlags::Initialised)) {
 		const auto userData = niLight->GetUserData();
-		logger::debug("[LLF] FormID: 0x{:08X} | Light*: {:p} | Name: {} - light uninitialised", userData ? userData->formID : 0, static_cast<void*>(niLight), niLight->name);
+		logger::debug("[LLF] FormID: 0x{:08X} | Light*: {:p} | Name: {} - light uninitialised", userData ? userData->formID : 0, static_cast<void*>(niLight), niLight->name.c_str());
 		runtimeData->flags.set(LightFlags::Initialised);
 	}
 
@@ -763,7 +763,9 @@ void LightLimitFix::UpdateLights()
 				if (IsValidLight(bsLight)) {
 					auto light = ProcessLight(bsLight, niLight);
 
-					light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow);
+					light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow, LightFlags::NoWater);
+					if (!bsLight->affectWater)
+						light.lightFlags.set(LightFlags::NoWater);
 					// A shadow light's lodDimmer is zeroed past the shadow distance, which would drop demoted lights; use the light LOD fade instead.
 					if (bsLight->IsShadowLight() && IsLocalShadowCacheActive()) {
 						const float radius = niLight->GetLightRuntimeData().radius.x;
@@ -1303,6 +1305,9 @@ void LightLimitFix::AddParticleLightsToBuffer(eastl::vector<LightData>& a_lights
 template <int N>
 void LightLimitFix::Hooks::BSBatchRenderer_RenderPassImmediately<N>::thunk(RE::BSRenderPass* a_pass, uint32_t a_technique, bool a_alphaTest, uint32_t a_renderFlags)
 {
+	// These hooks carry Feature::ShouldSkipRenderPass; on AE, alpha-group passes reach it only when RenderPass4 is installed
+	if (Feature::ShouldSkipRenderPassForFeatures(a_pass))
+		return;
 	if (globals::features::lightLimitFix.CheckParticleLights(a_pass, a_technique))
 		func(a_pass, a_technique, a_alphaTest, a_renderFlags);
 }
@@ -1468,19 +1473,34 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 			caster->light = light;
 		}
 
+		const bool newLight = caster->niLight != niLight;
+		const float flickerAmplitude = newLight ? GetFlickerAmplitude(niLight) : caster->flickerAmplitude;
+		RE::NiPoint3 origin = niLight->world.translate;
+		bool pinned = false;
+		if (flickerAmplitude > 0.0f && niLight->parent) {
+			const auto& parentWorld = niLight->parent->world;
+			const float reach = flickerAmplitude * LOCAL_SHADOW_FLICKER_REACH * parentWorld.scale + 1.0f;
+			if (parentWorld.translate.GetSquaredDistance(origin) <= reach * reach) {
+				origin = parentWorld.translate;
+				pinned = true;
+			}
+		}
+
 		const float teleportDistance = std::max(LOCAL_SHADOW_TELEPORT_DISTANCE, niLight->GetLightRuntimeData().radius.x * LOCAL_SHADOW_TELEPORT_RADIUS_FRACTION);
 		const bool teleported = caster->lastRenderedFrame != 0 &&
-		                        caster->renderedPosition.GetSquaredDistance(niLight->world.translate) > teleportDistance * teleportDistance;
-		if (caster->niLight != niLight || teleported) {
+		                        caster->renderedPosition.GetSquaredDistance(origin) > teleportDistance * teleportDistance;
+		if (newLight || teleported) {
 			const int32_t slice = caster->slice;
 			*caster = LocalShadowCaster{};
 			caster->light = light;
 			caster->slice = slice;
 		}
 		caster->niLight = niLight;
+		caster->flickerAmplitude = flickerAmplitude;
+		caster->pinned = pinned;
 
 		caster->lastSeenFrame = frame;
-		caster->position = niLight->world.translate;
+		caster->position = origin;
 		caster->rotation = niLight->world.rotate;
 		caster->radius = niLight->GetLightRuntimeData().radius.x;
 		caster->hidden = niLight->GetFlags().any(RE::NiAVObject::Flag::kHidden);
@@ -1580,8 +1600,7 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 		if (moved) {
 			caster.score = LOCAL_SHADOW_MOVED_SCORE + importance;
 		} else if (caster.dynamic) {
-			const float sticky = staleness <= 1.0f ? LOCAL_SHADOW_ACTOR_STICKY_BONUS : 0.0f;
-			caster.score = LOCAL_SHADOW_ACTOR_SCORE + caster.actorImportance * (1.0f + LOCAL_SHADOW_ACTOR_STALENESS_WEIGHT * staleness + sticky);
+			caster.score = LOCAL_SHADOW_ACTOR_SCORE + caster.actorImportance * (1.0f + LOCAL_SHADOW_ACTOR_STALENESS_WEIGHT * staleness);
 		} else {
 			const float urgency = LOCAL_SHADOW_AGE_URGENCY * staleness * (LOCAL_SHADOW_STATIC_IMPORTANCE_BASE + importance);
 			caster.score = LOCAL_SHADOW_ACTOR_SCORE * urgency / (urgency + LOCAL_SHADOW_ACTOR_SCORE);
@@ -1670,6 +1689,31 @@ bool LightLimitFix::FilterLocalShadowCaster(RE::BSShadowLight* a_light, const RE
 			return true;
 	}
 	return false;
+}
+
+RE::NiLight* LightLimitFix::PinLocalShadowOrigin(RE::BSShadowLight* a_light, RE::NiPoint3& a_saved)
+{
+	if (!localShadowSelecting || !a_light)
+		return nullptr;
+	auto* caster = FindLocalShadowCaster(a_light);
+	auto* niLight = a_light->light.get();
+	if (!caster || !caster->pinned || !niLight || niLight != caster->niLight)
+		return nullptr;
+	a_saved = niLight->world.translate;
+	niLight->world.translate = caster->position;
+	return niLight;
+}
+
+float LightLimitFix::GetFlickerAmplitude(RE::NiLight* a_niLight)
+{
+	const auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(a_niLight);
+	if (runtimeData->flags.none(LightFlags::Initialised) || !runtimeData->lighFormId)
+		return 0.0f;
+	const auto* ligh = RE::TESForm::LookupByID<RE::TESObjectLIGH>(runtimeData->lighFormId);
+	if (!ligh || !ligh->data.flags.any(RE::TES_LIGHT_FLAGS::kFlicker, RE::TES_LIGHT_FLAGS::kFlickerSlow, RE::TES_LIGHT_FLAGS::kPulse, RE::TES_LIGHT_FLAGS::kPulseSlow))
+		return 0.0f;
+	const float amplitude = ligh->data.flickerMovementAmplitude;
+	return std::isfinite(amplitude) && amplitude > 0.0f ? amplitude : 0.0f;
 }
 
 void LightLimitFix::ReleaseLocalShadowResources()
@@ -1892,7 +1936,7 @@ void LightLimitFix::CopyLocalShadowMaps()
 	if (!depthStencil.texture || !depthStencil.depthSRV)
 		return;
 
-	EnsureLocalShadowResources(depthStencil.texture);
+	EnsureLocalShadowResources(REX::W32::AsReal(depthStencil.texture));
 	if (!localShadowCache || !localShadowBuffer || (!localShadowDirectCopy && (!localShadowCopyCS || !localShadowCopyCB)))
 		return;
 
@@ -1972,10 +2016,10 @@ void LightLimitFix::CopyLocalShadowMaps()
 		globals::profiler->BeginPass("LightLimitFix::LocalShadowCopy");
 		if (localShadowDirectCopy) {
 			context->CopySubresourceRegion(localShadowCache->resource.get(), D3D11CalcSubresource(0, static_cast<UINT>(caster->slice), 1), 0, 0, 0,
-				depthStencil.texture, D3D11CalcSubresource(0, engineSlice, localShadowEngineMipLevels), nullptr);
+				REX::W32::AsReal(depthStencil.texture), D3D11CalcSubresource(0, engineSlice, localShadowEngineMipLevels), nullptr);
 		} else {
 			if (!computeBound) {
-				ID3D11ShaderResourceView* srv = depthStencil.depthSRV;
+				ID3D11ShaderResourceView* srv = REX::W32::AsReal(depthStencil.depthSRV);
 				ID3D11UnorderedAccessView* uav = localShadowCache->uav.get();
 				ID3D11Buffer* buffer = localShadowCopyCB->CB();
 				context->CSSetShaderResources(0, 1, &srv);
@@ -2120,14 +2164,24 @@ void LightLimitFix::Hooks::Main_RenderFirstPersonView::thunk(bool a1, bool a2)
 
 bool LightLimitFix::Hooks::BSShadowParabolicLight_UpdateCamera::thunk(RE::BSShadowLight* This, const RE::NiCamera* a_camera)
 {
+	auto& lightLimitFix = globals::features::lightLimitFix;
+	RE::NiPoint3 saved;
+	auto* pinned = lightLimitFix.PinLocalShadowOrigin(This, saved);
 	const bool result = func(This, a_camera);
-	return globals::features::lightLimitFix.FilterLocalShadowCaster(This, a_camera, result);
+	if (pinned)
+		pinned->world.translate = saved;
+	return lightLimitFix.FilterLocalShadowCaster(This, a_camera, result);
 }
 
 bool LightLimitFix::Hooks::BSShadowFrustumLight_UpdateCamera::thunk(RE::BSShadowLight* This, const RE::NiCamera* a_camera)
 {
+	auto& lightLimitFix = globals::features::lightLimitFix;
+	RE::NiPoint3 saved;
+	auto* pinned = lightLimitFix.PinLocalShadowOrigin(This, saved);
 	const bool result = func(This, a_camera);
-	return globals::features::lightLimitFix.FilterLocalShadowCaster(This, a_camera, result);
+	if (pinned)
+		pinned->world.translate = saved;
+	return lightLimitFix.FilterLocalShadowCaster(This, a_camera, result);
 }
 
 void LightLimitFix::Hooks::Install()
@@ -2148,7 +2202,7 @@ void LightLimitFix::Hooks::Install()
 		if (const auto persistentPassCall = FindPersistentPassListDrawCall(); persistentPassCall && SKSE::GetTrampoline().free_size() >= 14)
 			stl::write_thunk_call<RenderPass4>(persistentPassCall);
 		else
-			logger::warn("[LLF] Persistent pass list hook not installed; particle lights inside alpha groups will not be detected");
+			logger::warn("[LLF] Persistent pass list hook not installed; particle lights inside alpha groups will not be detected, and features cannot skip those passes");
 	}
 	stl::detour_thunk<BSGeometry_Destroy>(REL::RelocationID(69535, 70936));
 

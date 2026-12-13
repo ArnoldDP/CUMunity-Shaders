@@ -148,7 +148,9 @@ float SlopeAxis(float centre, float before, float after)
 	Reprojection history = (Reprojection)0;
 	[branch] if (HistoryWeight > 0)
 	{
-		const float2 prevUV = uv + MotionVectors.SampleLevel(samplerPointClamp, uv * FullUVScale, 0);
+		uint2 motionSize;
+		MotionVectors.GetDimensions(motionSize.x, motionSize.y);
+		const float2 prevUV = uv + MotionVectors.Load(int3(min((uint2)pixel * 2 + 1, motionSize - 1), 0));
 		history = Reproject(prevUV * WorkSize - 0.5, viewZ, stillZ, nWS, tolerance, slope, true);
 
 		// Reflected point seen through the reflecting plane from last frame's camera, which sits at the origin of prevWS.

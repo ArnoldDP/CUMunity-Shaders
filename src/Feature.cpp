@@ -28,6 +28,7 @@
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
 #include "Features/LandscapeSeams.h"
+#include "Features/LightBleedFix.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/NightEye.h"
@@ -65,6 +66,7 @@
 #include "Features/EyeShading.h"
 #include "Features/WaterEffects.h"
 #include "Features/WetnessEffects.h"
+#include "Features/WindFeature.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "Utils/Format.h"
@@ -264,6 +266,8 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::rainRefraction,
 		&globals::features::unifiedWater,
 		&globals::features::horizonFix,
+		&globals::features::lightBleedFix,
+		&globals::features::wind,
 		&globals::features::exponentialHeightFog,
 		&globals::features::hdrDisplay,
 		&globals::features::physicalSky,
@@ -286,6 +290,53 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 	};
 
 	return features;
+}
+
+namespace
+{
+	/** @brief The features a hook predicate selects, in feature-list order; built once, since opt-in flags are fixed. */
+	template <typename Pred>
+	std::vector<Feature*> FilterFeatureList(Pred&& a_pred)
+	{
+		std::vector<Feature*> filtered;
+		for (auto* feature : Feature::GetFeatureList())
+			if (a_pred(feature))
+				filtered.push_back(feature);
+		return filtered;
+	}
+}
+
+void Feature::ApplyPreShadowMapsHooks()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPreShadowMapsHook(); });
+	for (auto* feature : features)
+		if (feature->loaded)
+			feature->PreShadowMaps();
+}
+
+void Feature::ApplyPostShadowMapsHooks()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPostShadowMapsHook(); });
+	for (auto* feature : features)
+		if (feature->loaded)
+			feature->PostShadowMaps();
+}
+
+void Feature::ApplyDrawHooks()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsDrawHook(); });
+	for (auto* feature : features)
+		if (feature->loaded)
+			feature->OnDraw();
+}
+
+bool Feature::ShouldSkipRenderPassForFeatures(const RE::BSRenderPass* a_pass)
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsRenderPassSkipHook(); });
+	for (auto* feature : features)
+		if (feature->loaded && feature->ShouldSkipRenderPass(a_pass))
+			return true;
+	return false;
 }
 
 Feature* Feature::FindFeatureByShortName(const std::string& shortName)

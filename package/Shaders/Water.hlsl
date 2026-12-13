@@ -1199,15 +1199,13 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 	float3 R = reflect(viewDirection, WaterParams.y * normal + float3(0, 0, 1 - WaterParams.y));
 #			endif
 
-	// Interiors reflect the probe-lit cubemap alone. One exit: fxc reports an early return ahead of
-	// the probe and trace loops as a possibly uninitialized result.
+	// Interiors reflect the probe-lit cubemap, outdoors the sky-visibility mix of the cubemaps;
+	// screen-space and traced reflections blend over either where they hit.
 	float3 reflectionColor;
-	bool screenSpaceReflections = true;
 #			if defined(DYNAMIC_CUBEMAPS)
 	[branch] if (SharedData::InInterior)
 	{
 		reflectionColor = ProbeLitCubemap(DynamicCubemaps::EnvTexture.SampleLevel(CubeMapSampler, R, cubemapLod).xyz, CubemapAmbientCube(DynamicCubemaps::EnvTexture, R), input.WPosition.xyz, R, 1.0);
-		screenSpaceReflections = false;
 	}
 	else
 	{
@@ -1240,37 +1238,34 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 #			endif
 
 #			if !defined(LOD) && NUM_SPECULAR_LIGHTS == 0
-	[branch] if (screenSpaceReflections)
-	{
-		float pointingDirection = dot(viewDirection, R) * 0.5 + 0.5;
-		float pointingAlignment = dot(reflect(viewDirection, float3(0, 0, 1)), R) * 0.5 + 0.5;
-		float ssrAmount = sqrt(min(pointingAlignment, pointingDirection));
-		float2 ssrUndistortedUv = (FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy) * SSRParams.zw;
-		float2 ssrReflectionUv = ssrUndistortedUv + 0.05 * normal.xy;
+	float pointingDirection = dot(viewDirection, R) * 0.5 + 0.5;
+	float pointingAlignment = dot(reflect(viewDirection, float3(0, 0, 1)), R) * 0.5 + 0.5;
+	float ssrAmount = sqrt(min(pointingAlignment, pointingDirection));
+	float2 ssrUndistortedUv = (FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy) * SSRParams.zw;
+	float2 ssrReflectionUv = ssrUndistortedUv + 0.05 * normal.xy;
 #				if (defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)) || defined(PHYSICAL_WATER)
-		float ssrForeground = 1.0;
-		[branch] if (WaterHasSceneDepth() && all(ssrReflectionUv == saturate(ssrReflectionUv))) {
-			float waterSurfaceDepth = max(mul(FrameBuffer::CameraView, float4(input.WPosition.xyz, 1)).z, 1e-3);
-			float ssrLookupDepth = GetScreenDepthWater(FrameBuffer::DynamicResolutionParams1.xy * (ssrReflectionUv / SSRParams.zw));
-			ssrForeground = saturate((waterSurfaceDepth - ssrLookupDepth) / (0.01 * waterSurfaceDepth));
-		}
-		ssrReflectionUv = lerp(ssrReflectionUv, ssrUndistortedUv, ssrForeground);
-#				endif
-		float2 ssrReflectionUvDR = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(ssrReflectionUv);
-		float4 ssrReflectionColorBlurred = SSRReflectionTex.Sample(SSRReflectionSampler, ssrReflectionUvDR);
-		float4 ssrReflectionColorRaw = RawSSRReflectionTex.Sample(RawSSRReflectionSampler, ssrReflectionUvDR);
-		float4 ssrReflectionColor = lerp(ssrReflectionColorBlurred, ssrReflectionColorRaw, ssrAmount * 0.7);
-		float3 finalSsrReflectionColor = max(0, PreExposure::Decode(ssrReflectionColor.xyz));
-		float ssrFraction = saturate(ssrReflectionColor.w * distanceFactor * ssrAmount);
-		reflectionColor = lerp(reflectionColor, finalSsrReflectionColor, ssrFraction);
-#				if ((defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)) || defined(PHYSICAL_WATER)) && !defined(UNDERWATER)
-		[branch] if (SharedData::waterCustomizationSettings.TracedReflections && WaterHasSceneDepth())
-		{
-			const float4 traced = TraceWaterReflection(input.WPosition.xyz, R, input.HPosition.xy);
-			reflectionColor = lerp(reflectionColor, traced.rgb, traced.a);
-		}
-#				endif
+	float ssrForeground = 1.0;
+	[branch] if (WaterHasSceneDepth() && all(ssrReflectionUv == saturate(ssrReflectionUv))) {
+		float waterSurfaceDepth = max(mul(FrameBuffer::CameraView, float4(input.WPosition.xyz, 1)).z, 1e-3);
+		float ssrLookupDepth = GetScreenDepthWater(FrameBuffer::DynamicResolutionParams1.xy * (ssrReflectionUv / SSRParams.zw));
+		ssrForeground = saturate((waterSurfaceDepth - ssrLookupDepth) / (0.01 * waterSurfaceDepth));
 	}
+	ssrReflectionUv = lerp(ssrReflectionUv, ssrUndistortedUv, ssrForeground);
+#				endif
+	float2 ssrReflectionUvDR = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(ssrReflectionUv);
+	float4 ssrReflectionColorBlurred = SSRReflectionTex.Sample(SSRReflectionSampler, ssrReflectionUvDR);
+	float4 ssrReflectionColorRaw = RawSSRReflectionTex.Sample(RawSSRReflectionSampler, ssrReflectionUvDR);
+	float4 ssrReflectionColor = lerp(ssrReflectionColorBlurred, ssrReflectionColorRaw, ssrAmount * 0.7);
+	float3 finalSsrReflectionColor = max(0, PreExposure::Decode(ssrReflectionColor.xyz));
+	float ssrFraction = saturate(ssrReflectionColor.w * distanceFactor * ssrAmount);
+	reflectionColor = lerp(reflectionColor, finalSsrReflectionColor, ssrFraction);
+#				if ((defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)) || defined(PHYSICAL_WATER)) && !defined(UNDERWATER)
+	[branch] if (SharedData::waterCustomizationSettings.TracedReflections && WaterHasSceneDepth())
+	{
+		const float4 traced = TraceWaterReflection(input.WPosition.xyz, R, input.HPosition.xy);
+		reflectionColor = lerp(reflectionColor, traced.rgb, traced.a);
+	}
+#				endif
 #			endif
 
 	return reflectionColor * SharedData::waterCustomizationSettings.ReflectionAmount;
@@ -1726,7 +1721,7 @@ PS_OUTPUT main(PS_INPUT input)
 			// Water has no engine shadow mask, so only shadow casters with a cached local shadow can light it.
 			const bool localShadow = light.lightFlags & LightLimitFix::LightFlags::LocalShadow;
 			const bool specularBlocked = (light.lightFlags & LightLimitFix::LightFlags::ShadowCaster) && !localShadow;
-			if (LightLimitFix::IsLightIgnored(light) || (specularBlocked && !SharedData::InInterior))
+			if (LightLimitFix::IsLightIgnored(light) || (light.lightFlags & LightLimitFix::LightFlags::NoWater) || (specularBlocked && !SharedData::InInterior))
 				continue;
 
 			float3 lightDirection = light.positionWS.xyz - input.WPosition.xyz;

@@ -58,7 +58,7 @@ Environment LoadEnvironment(float3 positionMS, float3 normalWS)
 		e.skyG = ImageBasedLighting::SkyIBLTexture.Load(int3(1, 0, 0));
 		e.skyB = ImageBasedLighting::SkyIBLTexture.Load(int3(2, 0, 0));
 		if (SharedData::iblSettings.DALCMode < 2)
-			e.iblRatio = ImageBasedLighting::GetIBLRatio();
+			e.iblRatio = ImageBasedLighting::GetCachedIBLRatio();
 	}
 #endif
 	return e;
@@ -82,7 +82,7 @@ float3 EnvironmentRadiance(Environment e, float3 d)
 		float3 sky = 0;
 		if (!SharedData::InInterior)
 			sky = Color::Saturation(max(0, SphericalHarmonics::Unproject(e.skyR, e.skyG, e.skyB, -d)), SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
-		if (SharedData::iblSettings.DALCMode == 3 || (!SharedData::InInterior && SharedData::iblSettings.SkylightingAffectsEnv != 0))
+		if (SharedData::iblSettings.DALCMode == 3)
 			env *= visibility;
 		radiance = env + sky * visibility;
 	}

@@ -344,13 +344,12 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 					envSpecular = ColorManagement::SceneToLinear(envRadiance) * SharedData::iblSettings.DALCAmount;
 					skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkySpecularIBLScale;
 				} else {
-					float3 ratio = ImageBasedLighting::GetIBLRatio();
+					float3 ratio = ImageBasedLighting::GetCachedIBLRatio();
 					envSpecular = ColorManagement::SceneToLinear(envSample * ratio) * SharedData::iblSettings.EnvIBLScale;
 					skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkySpecularIBLScale;
 				}
 #		if defined(SKYLIGHTING)
-				if (!SharedData::InInterior && SharedData::iblSettings.SkylightingAffectsEnv != 0)
-					envSpecular *= skylightingVisibility;
+				envSpecular *= (SharedData::iblSettings.DALCMode == 3) ? skylightingVisibility : 1.0;
 				skySpecular *= skylightingSpecular;
 #		elif defined(INTERIOR)
 				skySpecular = 0;

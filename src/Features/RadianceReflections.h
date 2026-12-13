@@ -83,7 +83,8 @@ private:
 		uint FarDims[3];
 		float FarSky;
 		float InteriorStrength;
-		float _pad1[3];
+		float RcStrength;
+		float _pad1[2];
 	};
 	static_assert(sizeof(PassCB) % 16 == 0, "PassCB must be 16-byte aligned");
 

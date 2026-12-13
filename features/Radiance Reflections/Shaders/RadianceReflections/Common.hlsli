@@ -37,7 +37,8 @@ cbuffer RRPerPass : register(b1)
 	uint3 FarDims;           // far layer cells per axis
 	float FarSky;            // sky weight in the far layer
 	float InteriorStrength;  // multiplier on interior-layer light, as Radiance Cascades applies it
-	float3 _pad1;
+	float RcStrength;        // Radiance Cascades' Indirect Lighting multiplier, already in RcLight
+	float2 _pad1;
 };
 
 SamplerState samplerPointClamp : register(s0);

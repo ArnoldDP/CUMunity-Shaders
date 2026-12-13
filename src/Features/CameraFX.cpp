@@ -2,10 +2,9 @@
 
 #include "Features/Effects11.h"
 #include "Features/HDRDisplay.h"
+#include "Features/ImageSpaceModifiers.h"
 #include "Features/LinearLighting.h"
 #include "Features/PostProcessing.h"
-#include "Features/ImageSpaceModifiers.h"
-#include "Utils/Sun.h"
 #include "Features/ReverseZ.h"
 #include "Features/SkySync.h"
 #include "Features/Upscaling.h"
@@ -16,6 +15,7 @@
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
 #include "Utils/Moon.h"
+#include "Utils/Sun.h"
 #include "Utils/UI.h"
 
 #define I18N_KEY_PREFIX "feature.camera_fx."
@@ -696,9 +696,9 @@ CameraFX::SceneTarget CameraFX::GetSceneTarget() const
 	}
 
 	auto& framebuffer = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kFRAMEBUFFER];
-	if (!ViewsResource(framebuffer.RTV, framebuffer.texture))
+	if (!ViewsResource(REX::W32::AsReal(framebuffer.RTV), REX::W32::AsReal(framebuffer.texture)))
 		return {};
-	return { framebuffer.texture, framebuffer.RTV };
+	return { REX::W32::AsReal(framebuffer.texture), REX::W32::AsReal(framebuffer.RTV) };
 }
 
 ID3D11RenderTargetView* CameraFX::GetLensTarget(const SceneTarget& a_scene, bool& o_uiLayer) const

@@ -392,7 +392,7 @@ void ProceduralLightning::ClearTemporalMask()
 	auto& mask = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kTEMPORAL_AA_MASK];
 	if (mask.RTV) {
 		const FLOAT clearColor[4] = {};
-		globals::d3d::context->ClearRenderTargetView(mask.RTV, clearColor);
+		globals::d3d::context->ClearRenderTargetView(REX::W32::AsReal(mask.RTV), clearColor);
 	}
 }
 
@@ -408,8 +408,7 @@ void ProceduralLightning::Render(RE::BSShaderAccumulator* a_accumulator)
 		return;
 
 	auto smState = globals::game::smState;
-	const auto* accumulatorData = a_accumulator->GetRuntimeData();
-	if (!accumulatorData || accumulatorData->firstPerson || !smState || accumulatorData->activeShadowSceneNode != smState->shadowSceneNode[0])
+	if (a_accumulator->GetRuntimeFlags().firstPerson || !smState || a_accumulator->GetRuntimeData().activeShadowSceneNode != smState->shadowSceneNode[0])
 		return;
 
 	if (lastRenderedFrame == state->frameCount)
@@ -459,12 +458,12 @@ void ProceduralLightning::Draw()
 		return;
 
 	D3D11_TEXTURE2D_DESC textureDesc{};
-	mainTarget.texture->GetDesc(&textureDesc);
+	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
 
 	bool useTemporalMask = temporalMask.RTV && temporalMask.texture;
 	if (useTemporalMask) {
 		D3D11_TEXTURE2D_DESC maskDesc{};
-		temporalMask.texture->GetDesc(&maskDesc);
+		REX::W32::AsReal(temporalMask.texture)->GetDesc(&maskDesc);
 		useTemporalMask = maskDesc.Width == textureDesc.Width && maskDesc.Height == textureDesc.Height;
 	}
 
@@ -476,7 +475,7 @@ void ProceduralLightning::Draw()
 
 	if (temporalMaskDirty) {
 		const FLOAT clearColor[4] = {};
-		context->ClearRenderTargetView(temporalMask.RTV, clearColor);
+		context->ClearRenderTargetView(REX::W32::AsReal(temporalMask.RTV), clearColor);
 	}
 
 	if (segmentsDirty) {
@@ -513,7 +512,7 @@ void ProceduralLightning::Draw()
 	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
 	context->RSSetViewports(1, &viewport);
 
-	ID3D11RenderTargetView* renderTargets[2] = { mainTarget.RTV, useTemporalMask ? temporalMask.RTV : nullptr };
+	ID3D11RenderTargetView* renderTargets[2] = { REX::W32::AsReal(mainTarget.RTV), useTemporalMask ? REX::W32::AsReal(temporalMask.RTV) : nullptr };
 	context->OMSetRenderTargets(useTemporalMask ? 2 : 1, renderTargets, nullptr);
 	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
 	context->OMSetDepthStencilState(depthStencilState.get(), 0);

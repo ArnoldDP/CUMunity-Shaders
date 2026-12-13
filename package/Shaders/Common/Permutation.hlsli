@@ -130,6 +130,9 @@ namespace Permutation
 		// Physical Water's falling water (ExtraFlags::Waterfall): x = absolute world height of the lip, game units;
 		// y = 1 for the churn where a falls lands, 0 for falling water; zw unused
 		float4 WaterfallData;
+
+		float MaterialEmissiveMultiplier;
+		float3 MaterialPadding;
 	};
 
 }

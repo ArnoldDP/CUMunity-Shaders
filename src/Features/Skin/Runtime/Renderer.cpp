@@ -466,7 +466,9 @@ void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 	data.profile = MakeData(Resolve({}, settings.DefaultProfile), false);
 	data.profile.skinParams.w = 0;
 	if (a_pass && a_pass->geometry && !SkinSurfaces::IsRaceMenuOverlay(a_pass->geometry, a_pass->shaderProperty)) {
-		data.skinPerGeometry = GetWetness(a_pass->geometry);
+		// GetWetness walks the parent chain to find the actor; skip statics, which are never skinned.
+		if (a_pass->shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kSkinned))
+			data.skinPerGeometry = GetWetness(a_pass->geometry);
 		// Eyes read the blink and squint weights to move their eyelid shadow.
 		if (settings.EnableSkin && settings.EyelidShadow > 0 && a_pass->shaderProperty && a_pass->shaderProperty->material &&
 			a_pass->shaderProperty->material->GetFeature() == RE::BSShaderMaterial::Feature::kEye) {
@@ -481,9 +483,9 @@ void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 			if (!subsurface || !subsurface->rendererTexture)
 				subsurface = material->rimSoftLightingTexture.get();
 			if (subsurface && subsurface->rendererTexture)
-				pendingSubsurface = subsurface->rendererTexture->resourceView;
+				pendingSubsurface = REX::W32::AsReal(subsurface->rendererTexture->resourceView);
 			else if (const auto black = globals::game::graphicsState->GetRuntimeData().defaultTextureBlack; black && black->rendererTexture)
-				pendingSubsurface = black->rendererTexture->resourceView;
+				pendingSubsurface = REX::W32::AsReal(black->rendererTexture->resourceView);
 			auto& entry = Observe(a_pass->geometry, a_pass->shaderProperty);
 			data.condition = GetCondition(a_pass->geometry);
 			data.condition.w = entry.extremity;

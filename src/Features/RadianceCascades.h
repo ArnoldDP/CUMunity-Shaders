@@ -59,6 +59,8 @@ struct RadianceCascades : public Feature
 		ID3D11ShaderResourceView* farLayer = nullptr;  ///< Exterior far layer, six faces stacked along z.
 		uint farDims[3] = { 0, 0, 0 };
 		float farSky = 0.0f;
+		ID3D11ShaderResourceView* cascade1 = nullptr;       ///< Merged cascade 1, for Radiance Reflections' rough lobes.
+		ID3D11ShaderResourceView* cascade1Share = nullptr;  ///< Cascade 1's open share per direction, which cascade 0 fills with off-screen light.
 	};
 
 	/** @brief The world probes this frame's Draw lit, for features that read them after it (Radiance Reflections). */
@@ -113,12 +115,12 @@ struct RadianceCascades : public Feature
 	{
 		bool Enabled = true;
 		int ExteriorResolution = kExteriorHalf;  ///< ExteriorResolution: half or quarter of Skylighting's grid per axis.
-		int CascadeCount = 4;                    ///< Screen-space cascades; each reaches four times further than the last.
-		float BaseInterval = 32.0f;              ///< Ray length of cascade 0, in half-resolution pixels.
+		int CascadeCount = 6;                    ///< Screen-space cascades; each reaches four times further than the last.
+		float BaseInterval = 4.0f;               ///< Ray length of cascade 0, in half-resolution pixels.
 		int StepCount = 2;                       ///< Depth samples per ray interval.
 		float Thickness = 1.0f;                  ///< Assumed depth of surfaces seen on screen, game units.
 		float Strength = 1.0f;                   ///< Indirect Lighting: multiplier on all gathered light; 1 is one physical bounce.
-		int AOCascades = 3;                      ///< Cascades whose occlusion counts toward AO; more gives broader, darker AO.
+		int AOCascades = 5;                      ///< Cascades whose occlusion counts toward AO; more gives broader, darker AO.
 		float AOPower = 1.0f;
 		int AOSource = kAOTraced;            ///< AOSource; falls back to the cascades when the traced AO cannot run.
 		int AOQuality = kAOQualityMedium;    ///< AOQuality of the traced AO.

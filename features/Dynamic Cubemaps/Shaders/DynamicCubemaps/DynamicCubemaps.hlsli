@@ -72,12 +72,12 @@ namespace DynamicCubemaps
 					envSpecular = ColorManagement::SceneToLinear(envRadiance) * SharedData::iblSettings.DALCAmount;
 					skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkySpecularIBLScale;
 #			if defined(SKYLIGHTING)
-					envSpecular *= (SharedData::iblSettings.SkylightingAffectsEnv != 0) ? skylightingVisibility : 1.0;
+					envSpecular *= (SharedData::iblSettings.DALCMode == 3) ? skylightingVisibility : 1.0;
 					skySpecular *= skylightingSpecular;
 #			endif
 				} else {
 					// Mode 0/1: IBL ratio-based
-					float3 ratio = ImageBasedLighting::GetIBLRatio();
+					float3 ratio = ImageBasedLighting::GetCachedIBLRatio();
 					envSpecular = ColorManagement::SceneToLinear(envSample * ratio) * SharedData::iblSettings.EnvIBLScale;
 					skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkySpecularIBLScale;
 #			if defined(SKYLIGHTING)

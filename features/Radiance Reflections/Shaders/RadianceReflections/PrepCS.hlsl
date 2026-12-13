@@ -5,10 +5,10 @@
 // carry the GI and specular the surfaces show on screen. Where it has no match (first frame,
 // disocclusion, off last frame's screen) the lit diffuse target of this frame stands in.
 //
-// Each work pixel covers 2x2 full-resolution pixels. Their normals are averaged, and the spread
-// between them is folded into roughness (Toksvig): a bumpy patch reflects as a slightly blurrier
-// surface instead of one arbitrarily chosen normal, which is what keeps normal-mapped surfaces
-// from sparkling.
+// Each work pixel covers 2x2 full-resolution pixels. The normals of those on the depth sample's
+// surface are averaged, and the spread between them is folded into roughness (Toksvig): a bumpy
+// patch reflects as a slightly blurrier surface instead of one arbitrarily chosen normal, which is
+// what keeps normal-mapped surfaces from sparkling.
 
 #include "Common/ColorManagement.hlsli"
 #include "Common/GBuffer.hlsli"
@@ -32,40 +32,50 @@ RWTexture2D<float> OutHiZ : register(u3);  // closest standard depth of the 2x2 
 RWTexture2D<float4> OutNormalWS : register(u4);
 
 static const float kMaxSlope = 0.2;
+static const float kSameSurfaceDepth = 0.1;
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	if (any(dtid.xy >= WorkSize))
 		return;
 
 	const float2 fullUV = (dtid.xy + 0.5) * RcpWorkSize * FullUVScale;
-	const float depth = SrcDepth.SampleLevel(samplerPointClamp, fullUV, 0);
-	const float viewZ = SharedData::GetScreenDepth(depth);
-	OutDepth[dtid.xy] = viewZ;
-
 	// The four full-resolution pixels under this work pixel (the dynamic-resolution region maps 2:1).
 	uint2 srcSize, depthSize;
 	SrcNormalRoughness.GetDimensions(srcSize.x, srcSize.y);
 	SrcDepth.GetDimensions(depthSize.x, depthSize.y);
+	const int3 fullPixel = int3(min(dtid.xy * 2 + 1, depthSize - 1), 0);
+	const float depth = SrcDepth.Load(fullPixel);
+	const float viewZ = SharedData::GetScreenDepth(depth);
+	OutDepth[dtid.xy] = viewZ;
+	// Only the pixels on the depth sample's own surface; a silhouette's other side would tilt the normal and widen the lobe.
+	const float sameSurface = max(viewZ * kSameSurfaceDepth, 1.0);
 	float3 normalSum = 0;
 	float glossSum = 0;
+	float count = 0;
 	bool reflective = false;
 	float closest = 1.0;
 	float quadZ[4];
 	[unroll] for (uint k = 0; k < 4; ++k)
 	{
 		const uint2 offset = uint2(k & 1, k >> 1);
-		const float4 nr = SrcNormalRoughness.Load(int3(min(dtid.xy * 2 + offset, srcSize - 1), 0));
-		normalSum += normalize(GBuffer::DecodeNormal(nr.xy));
-		glossSum += nr.z;
-		reflective = reflective || any(SrcReflectance.Load(int3(min(dtid.xy * 2 + offset, srcSize - 1), 0)) > 0.0);
 		const float d = SrcDepth.Load(int3(min(dtid.xy * 2 + offset, depthSize - 1), 0));
 		closest = min(closest, FrameBuffer::ToStandardDepth(d));
 		quadZ[k] = SharedData::GetScreenDepth(d);
+		[branch] if (abs(quadZ[k] - viewZ) <= sameSurface)
+		{
+			const int3 src = int3(min(dtid.xy * 2 + offset, srcSize - 1), 0);
+			const float4 nr = SrcNormalRoughness.Load(src);
+			normalSum += normalize(GBuffer::DecodeNormal(nr.xy));
+			glossSum += nr.z;
+			reflective = reflective || any(SrcReflectance.Load(src) > 0.0);
+			count += 1.0;
+		}
 	}
 	OutHiZ[dtid.xy] = closest;
-	const float len = length(normalSum) * 0.25;
-	const float3 N = normalSum / max(len * 4.0, 1e-4);
-	const float roughness = 1.0 - glossSum * 0.25;
+	const float rcpCount = 1.0 / max(count, 1.0);
+	const float len = length(normalSum) * rcpCount;
+	const float3 N = normalSum * (rcpCount / max(len, 1e-4));
+	const float roughness = 1.0 - glossSum * rcpCount;
 
 	// Toksvig: widen GGX alpha^2 by the normal variance the averaging removed.
 	const float alpha2 = roughness * roughness * roughness * roughness;
@@ -82,7 +92,7 @@ static const float kMaxSlope = 0.2;
 	float3 radiance = ColorManagement::SceneToLinear(PreExposure::Decode(SrcRadiance.SampleLevel(samplerLinearClamp, fullUV, 0).rgb));
 	[branch] if (PrevSceneValid && !sky)
 	{
-		const float2 prevPos = ((dtid.xy + 0.5) * RcpWorkSize + MotionVectors.SampleLevel(samplerPointClamp, fullUV, 0)) * WorkSize - 0.5;
+		const float2 prevPos = ((dtid.xy + 0.5) * RcpWorkSize + MotionVectors.Load(fullPixel)) * WorkSize - 0.5;
 		const float3 prevWS = FrameBuffer::ViewToWorld(UVToViewPosition((dtid.xy + 0.5) * RcpWorkSize, viewZ)) + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
 		const float stillZ = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(prevWS, 1)).w;
 		float2 slope = float2(quadZ[1] - quadZ[0] + quadZ[3] - quadZ[2], quadZ[2] - quadZ[0] + quadZ[3] - quadZ[1]) / max(viewZ, 1e-3);

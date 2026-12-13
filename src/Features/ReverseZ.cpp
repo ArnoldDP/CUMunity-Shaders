@@ -123,7 +123,7 @@ namespace
 			return 0.0f;
 
 		auto& runtimeData = shadowState->GetRuntimeData();
-		if (runtimeData.rasterStateDepthBiasMode == 0 || a_viewport.MinDepth != 0.0f || a_viewport.MaxDepth != runtimeData.viewPort.MaxDepth)
+		if (runtimeData.rasterStateDepthBiasMode == 0 || a_viewport.MinDepth != 0.0f || a_viewport.MaxDepth != runtimeData.viewPort.maxDepth)
 			return 0.0f;
 
 		const float engineMaxDepth = runtimeData.cameraData.getEye().viewDepthRange.y;
@@ -239,7 +239,7 @@ namespace
 	{
 		logger::info("ReverseZ: {} z axis {}", a_tag,
 			a_axis == ZAxis::kCol2 ? "m[2][*] (column-vector)" : a_axis == ZAxis::kRow2 ? "m[*][2] (row-vector)" :
-																								 "UNKNOWN");
+																						  "UNKNOWN");
 		for (int r = 0; r < 4; ++r)
 			logger::info("ReverseZ: {} projMat[{}] = {:.6f} {:.6f} {:.6f} {:.6f}", a_tag, r,
 				a_proj.m[r][0], a_proj.m[r][1], a_proj.m[r][2], a_proj.m[r][3]);
@@ -403,7 +403,7 @@ void ReverseZ::SetupDepthTargets()
 		}
 
 		D3D11_TEXTURE2D_DESC texDesc{};
-		data.texture->GetDesc(&texDesc);
+		REX::W32::AsReal(data.texture)->GetDesc(&texDesc);
 		if (texDesc.Format != DXGI_FORMAT_R24G8_TYPELESS) {
 			logger::warn("ReverseZ: depth target {} has format {}, not converting", static_cast<int>(target), static_cast<int>(texDesc.Format));
 			continue;
@@ -428,7 +428,7 @@ void ReverseZ::SetupDepthTargets()
 			if (!data.views[i])
 				continue;
 			D3D11_DEPTH_STENCIL_VIEW_DESC desc{};
-			data.views[i]->GetDesc(&desc);
+			REX::W32::AsReal(data.views[i])->GetDesc(&desc);
 			desc.Format = ToFloatDepthFormat(desc.Format);
 			viewsOk = SUCCEEDED(device->CreateDepthStencilView(newTexture.get(), &desc, newViews[i].put()));
 		}
@@ -436,19 +436,19 @@ void ReverseZ::SetupDepthTargets()
 			if (!data.readOnlyViews[i])
 				continue;
 			D3D11_DEPTH_STENCIL_VIEW_DESC desc{};
-			data.readOnlyViews[i]->GetDesc(&desc);
+			REX::W32::AsReal(data.readOnlyViews[i])->GetDesc(&desc);
 			desc.Format = ToFloatDepthFormat(desc.Format);
 			viewsOk = SUCCEEDED(device->CreateDepthStencilView(newTexture.get(), &desc, newReadOnlyViews[i].put()));
 		}
 		if (viewsOk && data.depthSRV) {
 			D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
-			data.depthSRV->GetDesc(&desc);
+			REX::W32::AsReal(data.depthSRV)->GetDesc(&desc);
 			desc.Format = ToFloatDepthFormat(desc.Format);
 			viewsOk = SUCCEEDED(device->CreateShaderResourceView(newTexture.get(), &desc, newDepthSRV.put()));
 		}
 		if (viewsOk && data.stencilSRV) {
 			D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
-			data.stencilSRV->GetDesc(&desc);
+			REX::W32::AsReal(data.stencilSRV)->GetDesc(&desc);
 			desc.Format = ToFloatDepthFormat(desc.Format);
 			viewsOk = SUCCEEDED(device->CreateShaderResourceView(newTexture.get(), &desc, newStencilSRV.put()));
 		}
@@ -461,27 +461,27 @@ void ReverseZ::SetupDepthTargets()
 		for (size_t i = 0; i < 8; ++i) {
 			if (data.views[i]) {
 				data.views[i]->Release();
-				data.views[i] = newViews[i].detach();
-				Util::SetResourceName(data.views[i], "ReverseZ::Depth%d DSV%zu", static_cast<int>(target), i);
+				data.views[i] = REX::W32::AsW32(newViews[i].detach());
+				Util::SetResourceName(REX::W32::AsReal(data.views[i]), "ReverseZ::Depth%d DSV%zu", static_cast<int>(target), i);
 			}
 			if (data.readOnlyViews[i]) {
 				data.readOnlyViews[i]->Release();
-				data.readOnlyViews[i] = newReadOnlyViews[i].detach();
-				Util::SetResourceName(data.readOnlyViews[i], "ReverseZ::Depth%d RODSV%zu", static_cast<int>(target), i);
+				data.readOnlyViews[i] = REX::W32::AsW32(newReadOnlyViews[i].detach());
+				Util::SetResourceName(REX::W32::AsReal(data.readOnlyViews[i]), "ReverseZ::Depth%d RODSV%zu", static_cast<int>(target), i);
 			}
 		}
 		if (data.depthSRV) {
 			data.depthSRV->Release();
-			data.depthSRV = newDepthSRV.detach();
-			Util::SetResourceName(data.depthSRV, "ReverseZ::Depth%d SRV", static_cast<int>(target));
+			data.depthSRV = REX::W32::AsW32(newDepthSRV.detach());
+			Util::SetResourceName(REX::W32::AsReal(data.depthSRV), "ReverseZ::Depth%d SRV", static_cast<int>(target));
 		}
 		if (data.stencilSRV) {
 			data.stencilSRV->Release();
-			data.stencilSRV = newStencilSRV.detach();
-			Util::SetResourceName(data.stencilSRV, "ReverseZ::Depth%d StencilSRV", static_cast<int>(target));
+			data.stencilSRV = REX::W32::AsW32(newStencilSRV.detach());
+			Util::SetResourceName(REX::W32::AsReal(data.stencilSRV), "ReverseZ::Depth%d StencilSRV", static_cast<int>(target));
 		}
 		data.texture->Release();
-		data.texture = newTexture.detach();
+		data.texture = REX::W32::AsW32(newTexture.detach());
 
 		convertedTargetMask |= 1u << static_cast<uint32_t>(target);
 		++converted;
@@ -516,8 +516,8 @@ ID3D11DepthStencilView* ReverseZ::ResolveCubemapFaceDepthView(ID3D11RenderTarget
 		return a_depthView;
 	const auto& cubemap = renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS];
 	for (auto* faceView : cubemap.cubeSideRTV) {
-		if (faceView == a_renderTarget) {
-			auto* cubemapDepth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kCUBEMAP_REFLECTIONS].views[0];
+		if (REX::W32::AsReal(faceView) == a_renderTarget) {
+			auto* cubemapDepth = REX::W32::AsReal(renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kCUBEMAP_REFLECTIONS].views[0]);
 			return cubemapDepth ? cubemapDepth : a_depthView;
 		}
 	}
@@ -748,7 +748,8 @@ void ReverseZ::TracePublishedCamera(const RE::NiCamera* a_camera)
 	auto& runtimeData = shadowState->GetRuntimeData();
 	const auto& viewData = *reinterpret_cast<const RE::BSGraphics::ViewData*>(&runtimeData.cameraData);
 	const auto axis = DetectZAxis(viewData.projMat);
-	const char* convention = axis == ZAxis::kUnknown ? "orthographic" : AlreadyReversed(viewData.projMat, axis) ? "reversed" : "standard";
+	const char* convention = axis == ZAxis::kUnknown ? "orthographic" : AlreadyReversed(viewData.projMat, axis) ? "reversed" :
+	                                                                                                              "standard";
 
 	const uint64_t key = reinterpret_cast<uint64_t>(a_camera) ^ (static_cast<uint64_t>(runtimeData.depthStencil & 0xFF) << 56) ^ (static_cast<uint64_t>(axis) << 48);
 	if (!seen.insert(key).second)

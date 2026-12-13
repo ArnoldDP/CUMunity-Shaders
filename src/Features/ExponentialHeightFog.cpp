@@ -4,6 +4,7 @@
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/IBL.h"
+#include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/PhysicalSky.h"
@@ -332,6 +333,7 @@ void ExponentialHeightFog::SaveSettings(json& o_json)
 ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData() const
 {
 	Settings data = settings;
+	data.volumetricDirectionalScatteringIntensity *= globals::features::interiorSun.GetVolumetricIntensity();
 	ClampFollowAndHazeSettings(data);
 	auto& linearLighting = globals::features::linearLighting;
 	linearLighting.SRGBToWorking(&data.inscatteringTint.x);
@@ -998,9 +1000,9 @@ void ExponentialHeightFog::GradeMapWeather(RE::RENDER_TARGET a_target)
 		return;
 
 	D3D11_TEXTURE2D_DESC desc{};
-	target.texture->GetDesc(&desc);
+	REX::W32::AsReal(target.texture)->GetDesc(&desc);
 	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-	target.UAV->GetDesc(&uavDesc);
+	REX::W32::AsReal(target.UAV)->GetDesc(&uavDesc);
 	if (desc.SampleDesc.Count != 1 || desc.ArraySize != 1 || uavDesc.ViewDimension != D3D11_UAV_DIMENSION_TEXTURE2D || uavDesc.Texture2D.MipSlice != 0)
 		return;
 
@@ -1029,10 +1031,10 @@ void ExponentialHeightFog::GradeMapWeather(RE::RENDER_TARGET a_target)
 
 	auto* context = globals::d3d::context;
 	state->BeginPerfEvent("ExponentialHeightFog::MapWeatherGrade");
-	context->CopyResource(mapGradeCopy->resource.get(), target.texture);
+	context->CopyResource(mapGradeCopy->resource.get(), REX::W32::AsReal(target.texture));
 
 	ID3D11ShaderResourceView* srv = mapGradeCopy->srv.get();
-	ID3D11UnorderedAccessView* uav = target.UAV;
+	ID3D11UnorderedAccessView* uav = REX::W32::AsReal(target.UAV);
 	ID3D11Buffer* cb = mapGradeCB->CB();
 	context->CSSetShaderResources(0, 1, &srv);
 	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
