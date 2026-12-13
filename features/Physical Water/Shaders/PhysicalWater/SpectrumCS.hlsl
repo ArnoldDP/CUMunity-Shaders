@@ -30,14 +30,6 @@ float2 Gaussian(uint2 texel, uint cascade)
 	return sqrt(-2.0 * log(u1)) * float2(c, s);
 }
 
-// Stirling series for ln Gamma(z), accurate to about 1e-4 for z >= 1
-float LogGamma(float z)
-{
-	const float zi = rcp(z);
-	const float zi2 = zi * zi;
-	return (z - 0.5) * log(z) - z + 0.91893853 + zi * (1.0 / 12.0 - zi2 * (1.0 / 360.0 - zi2 / 1260.0));
-}
-
 struct SeaState
 {
 	float alpha;      // JONSWAP energy scale
@@ -80,51 +72,74 @@ float DepthAttenuation(float omega)
 	return 1.0;
 }
 
-// Hasselmann directional spreading Q(s) cos^2s(theta/2), widened toward the peak and
-// narrowed by swell. Normalised so its integral over theta in [-pi, pi] is 1.
-float DirectionalSpreading(float omega, float theta, SeaState state)
+// Directional spreading of the waves of one frequency (Horvath 2015): Donelan-Banner sech^2(beta theta), times
+// |cos(theta / 2)|^2s with s = 16 tanh(wp / w) swell^2, which lines the waves up with the wind as swell rises.
+// Donelan, Hamilton and Hui (1985) measured beta from 0.56 to 1.6 times the peak frequency, and Banner (1990)
+// above it; the spread is narrowest just below the peak and widens with frequency on either side.
+struct Spreading
 {
-	const float ratio = omega / state.peakOmega;
-	float s = ratio <= 1.0 ?
-	              6.97 * pow(ratio, 4.06) :
-	              9.77 * pow(ratio, -2.33 - 1.45 * (max(WindSpeed, 0.1) * state.peakOmega / kGravity - 1.17));
-	s += 16.0 * tanh(state.peakOmega / omega) * Swell * Swell;
-	const float logQ = (2.0 * s - 1.0) * 0.69314718 - 1.14472989 + 2.0 * LogGamma(s + 1.0) - LogGamma(2.0 * s + 1.0);
+	float beta;      // sharpness of the sech^2 lobe around the wind direction
+	float swellPow;  // power 2s of the swell factor |cos(theta / 2)|
+	float scale;     // reciprocal of the shape's integral over theta in [-pi, pi]
+};
+
+static const uint kSpreadingSteps = 16;  // midpoint steps of the normalising integral; within 0.1% for every sea state
+
+// Unnormalised spreading at angle theta from the wind
+float SpreadingShape(Spreading spreading, float theta)
+{
+	const float sech = rcp(cosh(spreading.beta * theta));
 	const float c = abs(cos(0.5 * theta));
-	return c > 0.0 ? exp(logQ + 2.0 * s * log(c)) : 0.0;
+	return sech * sech * (c > 0.0 ? exp(spreading.swellPow * log(c)) : float(spreading.swellPow <= 0.0));
 }
 
-// Directional wavenumber spectrum E(k) = S(w) D(w, theta) (dw/dk) / k, m^4
-float WaveSpectrum(float2 waveVector, uint cascade, SeaState state)
+Spreading GetSpreading(float omega, SeaState state)
 {
+	const float ratio = omega / state.peakOmega;
+	Spreading spreading;
+	spreading.beta = ratio < 0.95 ? 2.61 * pow(ratio, 1.3) :
+	                 ratio < 1.6  ? 2.28 * pow(ratio, -1.3) :
+	                                pow(10.0, -0.4 + 0.8393 * pow(ratio, -1.134));
+	spreading.swellPow = 32.0 * tanh(rcp(ratio)) * Swell * Swell;
+
+	// The shape is even in theta, so integrate over [0, pi] and double
+	float integral = 0.0;
+	[unroll] for (uint i = 0; i < kSpreadingSteps; i++)
+		integral += SpreadingShape(spreading, (float(i) + 0.5) * (kPi / kSpreadingSteps));
+	spreading.scale = float(kSpreadingSteps) / (2.0 * kPi * integral);
+	return spreading;
+}
+
+// Directional wavenumber spectrum E(k) = S(w) D(w, theta) (dw/dk) / k, m^4, of the mode at texel (x) and of its
+// mirror -k (y). Both share w and its spreading, and the mirror lies pi - |theta| from the wind.
+float2 WaveSpectrum(uint2 texel, uint cascade)
+{
+	if (any(WaveIndex(texel) == -kN / 2))
+		return 0.0;
+	const float2 waveVector = WaveVector(texel, cascade);
 	const float k = length(waveVector);
 	if (k <= 0.0 || k < Cascades[cascade].KMin || k >= Cascades[cascade].KMax)
 		return 0.0;
 
+	const SeaState state = GetSeaState();
 	const float omega = Dispersion(k);
-	const float theta = atan2(waveVector.x * WindDirection.y - waveVector.y * WindDirection.x, dot(waveVector, WindDirection));
+	const float spectrum = Jonswap(omega, state) * DepthAttenuation(omega) * GroupVelocity(k, omega) / k;
+	const Spreading spreading = GetSpreading(omega, state);
+	const float theta = abs(atan2(waveVector.x * WindDirection.y - waveVector.y * WindDirection.x, dot(waveVector, WindDirection)));
 
-	return Jonswap(omega, state) * DepthAttenuation(omega) * DirectionalSpreading(omega, theta, state) * GroupVelocity(k, omega) / k;
-}
-
-// Mode amplitude with mean |h0|^2 = E(k) dk^2 / 2: a mode and its mirror then carry
-// E(k) dk^2 of surface variance between them
-float2 InitialAmplitude(uint2 texel, uint cascade, SeaState state)
-{
-	if (any(WaveIndex(texel) == -kN / 2))
-		return 0.0;
-	const float deltaK = 2.0 * kPi / Cascades[cascade].Length;
-	const float energy = WaveSpectrum(WaveVector(texel, cascade), cascade, state);
-	return Gaussian(texel, cascade) * (0.5 * sqrt(energy) * deltaK * Amplitude);
+	return spectrum * spreading.scale * float2(SpreadingShape(spreading, theta), SpreadingShape(spreading, kPi - theta));
 }
 
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	const uint2 texel = id.xy;
 	const uint cascade = id.z;
-	const SeaState state = GetSeaState();
 
-	const float2 h0 = InitialAmplitude(texel, cascade, state);
-	const float2 h0Mirror = InitialAmplitude((kN - texel) & (kN - 1), cascade, state);
+	// Mode amplitudes with mean |h0|^2 = E(k) dk^2 / 2: a mode and its mirror then carry
+	// E(k) dk^2 of surface variance between them
+	const float2 energy = WaveSpectrum(texel, cascade);
+	const float scale = 0.5 * (2.0 * kPi / Cascades[cascade].Length) * Amplitude;
+	const float2 h0 = Gaussian(texel, cascade) * (scale * sqrt(energy.x));
+	const float2 h0Mirror = Gaussian((kN - texel) & (kN - 1), cascade) * (scale * sqrt(energy.y));
 
 	SpectrumOut[uint3(texel, cascade)] = float4(h0, h0Mirror.x, -h0Mirror.y);
 }

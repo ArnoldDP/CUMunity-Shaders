@@ -10,7 +10,7 @@
  * @brief Simulates wind-driven waves with an FFT ocean and shades water with a physical model.
  *
  * Every frame the feature evolves an empirical directional wave spectrum (JONSWAP with TMA
- * depth attenuation and Hasselmann spreading), inverse-transforms it into three periodic
+ * depth attenuation and Donelan-Banner spreading), inverse-transforms it into three periodic
  * cascades of surface slopes, displacements and foam, and binds the slopes to water draws.
  * The weather's wind sets the sea state. A smaller water body carries less of it: its preset's
  * fetch, how far the wind blows over it, limits how large its waves grow, so a lake keeps its
