@@ -73,6 +73,9 @@ public:
 		uint InstanceBase;
 		uint RegionMax[3];
 		uint RegionBuild;
+		float SunWindowRows[12][4];
+		uint SunWindows;
+		uint SunWindowPad[3];
 	};
 	static_assert(sizeof(VoxelCB) % 16 == 0);
 
@@ -91,6 +94,8 @@ public:
 	void Gather();
 	// forgets the grid, so the next cell starts over
 	void Reset();
+	// frees the per-cell buffers and forgets the grid; the next build makes them again
+	void Release();
 
 	bool WarmThisFrame() const { return warm; }
 	bool Built() const { return built; }
@@ -293,6 +298,8 @@ private:
 	void TraceSun();
 	void CopyStats();
 	void ReadStats();
+	bool EnsureCellBuffers();
+	void ReleaseCellBuffers();
 
 	eastl::unique_ptr<ConstantBuffer> voxelCB = nullptr;
 	eastl::unique_ptr<Texture3D> brickMap = nullptr;
@@ -368,6 +375,7 @@ private:
 	std::mutex doorLock;
 	std::vector<RE::ObjectRefHandle> doorEvents;
 	bool built = false;
+	bool cellBuffersFailed = false;  // the per-cell buffers could not be made; cleared with the grid
 	bool warm = false;
 	bool conesDirty = false;
 	bool retraceAll = false;
