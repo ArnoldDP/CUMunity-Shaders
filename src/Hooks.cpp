@@ -1216,7 +1216,9 @@ namespace Hooks
 				if (collectStats)
 					hiz.stats.renderModeCalls[renderMode].fetch_add(1, std::memory_order_relaxed);
 
+				// Opening detection reads the whole sun map, so a caster hidden from the camera still has to close its hole
 				const bool allowCulling = pass != 0 && hiz.CullsRenderMode(renderMode) &&
+				                          !(pass == HiZOcclusion::kSunShadowPass && interiorSun.DrawsIntoSunCascades()) &&
 				                          (pass != HiZOcclusion::kCameraPass || HiZOcclusion::IsMainViewRegistration(renderMode, accum)) &&
 				                          !globals::features::skylighting.inOcclusion &&
 				                          !(globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)) &&
