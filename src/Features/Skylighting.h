@@ -116,6 +116,8 @@ public:
 
 	// cached variables
 	bool queuedResetSkylighting = true;
+	uint32_t interiorFrames = 0;
+	static constexpr uint32_t kReleaseInteriorFrames = 60;
 	bool inOcclusion = false;
 	RE::NiPoint3 occlusionEyePosition;
 	// World height of the probe grid's bottom layer, from the snapped grid origin.
@@ -142,6 +144,12 @@ public:
 
 	/** @brief Clears the accumulation frames array to force a full rebuild of skylighting probes. */
 	void ResetSkylighting();
+	/// Creates the probe volumes when missing and queues a rebuild.
+	void EnsureProbeVolumes();
+	/// Frees the probe volumes; nothing samples them inside an interior cell.
+	void ReleaseProbeVolumes();
+	/// Binds the probe volumes and zenith map to the pixel shader slots.
+	void BindProbeVolumes();
 	void CaptureShadowCascadeSRV();
 
 	std::chrono::steady_clock::time_point lastUpdateTimer = std::chrono::steady_clock::now();
