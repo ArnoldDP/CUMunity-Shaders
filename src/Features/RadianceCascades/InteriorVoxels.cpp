@@ -530,9 +530,9 @@ void InteriorVoxels::Build(RE::TESObjectCELL* a_cell)
 		const float hi[3] = { collection.boundsMax.x, collection.boundsMax.y, collection.boundsMax.z };
 		for (int a = 0; a < 3; ++a) {
 			const int first = static_cast<int>(std::floor(lo[a] / kBrickSize));
-			const int last = static_cast<int>(std::floor(hi[a] / kBrickSize));
-			const int span = std::clamp(last - first + 1, 1, static_cast<int>(kMaxBricksPerAxis));
-			origin[a] = (first + last + 1) / 2 - span / 2;
+			const int lastBrick = static_cast<int>(std::floor(hi[a] / kBrickSize));
+			const int span = std::clamp(lastBrick - first + 1, 1, static_cast<int>(kMaxBricksPerAxis));
+			origin[a] = (first + lastBrick + 1) / 2 - span / 2;
 			dims[a] = static_cast<uint>(span);
 		}
 	}
@@ -668,9 +668,9 @@ void InteriorVoxels::RebuildRegion(RE::TESObjectCELL* a_cell, const RE::NiPoint3
 		if (hi[a] < cb.GridOrigin[a] || lo[a] >= gridEnd) {
 			return;
 		}
-		const int last = static_cast<int>(cb.GridDims[a]) - 1;
-		first[a] = std::clamp(static_cast<int>(std::floor((lo[a] - cb.GridOrigin[a]) / kBrickSize)), 0, last);
-		end[a] = std::clamp(static_cast<int>(std::floor((hi[a] - cb.GridOrigin[a]) / kBrickSize)), 0, last) + 1;
+		const int lastCell = static_cast<int>(cb.GridDims[a]) - 1;
+		first[a] = std::clamp(static_cast<int>(std::floor((lo[a] - cb.GridOrigin[a]) / kBrickSize)), 0, lastCell);
+		end[a] = std::clamp(static_cast<int>(std::floor((hi[a] - cb.GridOrigin[a]) / kBrickSize)), 0, lastCell) + 1;
 	}
 	float regionLo[3] = { 0.0f, 0.0f, 0.0f };
 	float regionHi[3] = { 0.0f, 0.0f, 0.0f };
@@ -992,9 +992,9 @@ void InteriorVoxels::QueueJob(uint a_slot, std::vector<Job>& a_jobs, uint& a_gro
 	uint first[3] = { 0, 0, 0 };
 	uint span[3] = { 1, 1, 1 };
 	for (int a = 0; a < 3; ++a) {
-		const int last = static_cast<int>(cb.GridDims[a]) - 1;
-		const int lo = std::clamp(static_cast<int>(std::floor((centre[a] - slot.tracedRadius - cb.GridOrigin[a]) / kBrickSize)), 0, last);
-		const int hi = std::clamp(static_cast<int>(std::floor((centre[a] + slot.tracedRadius - cb.GridOrigin[a]) / kBrickSize)), 0, last);
+		const int lastCell = static_cast<int>(cb.GridDims[a]) - 1;
+		const int lo = std::clamp(static_cast<int>(std::floor((centre[a] - slot.tracedRadius - cb.GridOrigin[a]) / kBrickSize)), 0, lastCell);
+		const int hi = std::clamp(static_cast<int>(std::floor((centre[a] + slot.tracedRadius - cb.GridOrigin[a]) / kBrickSize)), 0, lastCell);
 		first[a] = static_cast<uint>(lo);
 		span[a] = static_cast<uint>(hi - lo + 1);
 	}

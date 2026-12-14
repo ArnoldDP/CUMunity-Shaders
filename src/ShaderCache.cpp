@@ -1589,7 +1589,8 @@ namespace SIE
 			}
 			if (Util::ShaderCompileFlags::SkipsOptimization(
 					shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Lighting,
-					shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Effect, debugCompile,
+					shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Effect,
+					shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Water, debugCompile,
 					(flags & D3DCOMPILE_PARTIAL_PRECISION) != 0, (flags & D3DCOMPILE_AVOID_FLOW_CONTROL) != 0)) {
 				flags = (flags & ~D3DCOMPILE_OPTIMIZATION_LEVEL3) | D3DCOMPILE_SKIP_OPTIMIZATION;
 			}

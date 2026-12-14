@@ -1132,7 +1132,9 @@ PS_OUTPUT main(PS_INPUT input)
 		const ViewAtmosphere::Medium medium = ViewMedium::SampleViewMedium(input.WorldPosition.xyz, screenUV, SampBaseSampler);
 #		endif
 #		if defined(ADDBLEND)
+#			if !defined(EFFECTS11)
 		blendedColor = Color::AdditiveEffect(blendedColor, isFire, isLightSprite);
+#			endif
 		blendedColor = ColorManagement::SceneColor::ScaleByLinear(blendedColor, medium.transmittance);
 #		elif defined(MULTBLEND) || defined(MULTBLEND_DECAL)
 		blendedColor = lerp(1.0.xxx, lightColor, medium.transmittance);
