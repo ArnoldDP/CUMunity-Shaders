@@ -237,12 +237,110 @@ float SeedPuff(float2 uv, float seedValue, float axisView, float spin, float aaW
 	return coverage;
 }
 
+static const uint WingOutlineCount = 24;
+static const float2 WingOutline[96] = {
+	float2(0, 0), float2(0.034, 0.094), float2(0.141, 0.282), float2(0.252, 0.428), float2(0.351, 0.526), float2(0.591, 0.706),
+	float2(0.736, 0.783), float2(0.83, 0.813), float2(0.907, 0.792), float2(0.933, 0.646), float2(0.877, 0.501), float2(0.834, 0.295),
+	float2(0.834, 0.227), float2(0.796, 0.09), float2(0.903, -0.047), float2(0.95, -0.15), float2(0.92, -0.287), float2(0.847, -0.415),
+	float2(0.753, -0.509), float2(0.676, -0.565), float2(0.539, -0.595), float2(0.471, -0.548), float2(0.321, -0.381), float2(0.034, -0.103),
+	float2(0, 0), float2(0.013, 0.042), float2(0.157, 0.28), float2(0.339, 0.5), float2(0.467, 0.628), float2(0.594, 0.721),
+	float2(0.687, 0.768), float2(0.789, 0.793), float2(0.891, 0.793), float2(0.95, 0.751), float2(0.942, 0.666), float2(0.861, 0.505),
+	float2(0.84, 0.293), float2(0.819, 0.191), float2(0.746, 0.076), float2(0.831, 0.034), float2(0.912, -0.072), float2(0.933, -0.165),
+	float2(0.882, -0.36), float2(0.806, -0.462), float2(0.649, -0.564), float2(0.454, -0.513), float2(0.267, -0.344), float2(0.034, -0.102),
+	float2(0, 0), float2(0.221, 0.351), float2(0.442, 0.651), float2(0.534, 0.742), float2(0.703, 0.82), float2(0.82, 0.82),
+	float2(0.872, 0.755), float2(0.878, 0.625), float2(0.826, 0.364), float2(0.833, 0.143), float2(0.807, -0.052), float2(0.891, -0.104),
+	float2(0.898, -0.234), float2(0.846, -0.482), float2(0.709, -0.703), float2(0.709, -0.794), float2(0.781, -0.937), float2(0.95, -1.1),
+	float2(0.93, -1.21), float2(0.566, -0.846), float2(0.508, -0.755), float2(0.267, -0.482), float2(0.169, -0.299), float2(0, -0.039),
+	float2(0, 0), float2(0.026, 0.131), float2(0.105, 0.288), float2(0.288, 0.498), float2(0.563, 0.839), float2(0.721, 0.943),
+	float2(0.799, 0.963), float2(0.898, 0.943), float2(0.904, 0.668), float2(0.95, 0.446), float2(0.93, 0.38), float2(0.924, 0.17),
+	float2(0.891, 0.092), float2(0.76, 0.085), float2(0.747, 0.066), float2(0.878, -0.033), float2(0.911, -0.203), float2(0.871, -0.413),
+	float2(0.767, -0.563), float2(0.649, -0.603), float2(0.426, -0.544), float2(0.321, -0.459), float2(0.19, -0.38), float2(0.118, -0.288)
+};
+static const float4 WingMarks[4] = {
+	float4(0.796, 0.09, 0.907, 0.792),
+	float4(0.746, 0.076, 0.95, 0.751),
+	float4(0.807, -0.052, 0.82, 0.82),
+	float4(0.747, 0.066, 0.898, 0.943)
+};
+static const uint WingLeadEdges[4] = { 8, 9, 5, 7 };
+
+float WingDistance(float2 p, uint species, out float lead)
+{
+	uint first = species * WingOutlineCount;
+	float nearest = dot(p, p);
+	float leadNearest = 1e9;
+	float side = -1.0;
+	float2 previous = WingOutline[first + WingOutlineCount - 1];
+	for (uint i = 0; i < WingOutlineCount; i++) {
+		float2 current = WingOutline[first + i];
+		float2 span = previous - current;
+		float2 offset = p - current;
+		float2 toEdge = offset - span * saturate(dot(offset, span) / dot(span, span));
+		float distanceSq = dot(toEdge, toEdge);
+		nearest = min(nearest, distanceSq);
+		if (i >= 1 && i <= WingLeadEdges[species])
+			leadNearest = min(leadNearest, distanceSq);
+		bool3 crossing = bool3(p.y >= current.y, p.y < previous.y, span.x * offset.y > span.y * offset.x);
+		if (all(crossing) || !any(crossing))
+			side = -side;
+		previous = current;
+	}
+	lead = sqrt(leadNearest);
+	return side * sqrt(nearest);
+}
+
+float3 WingColor(float2 p, float edge, float lead, uint species, float seed)
+{
+	float2 notch = WingMarks[species].xy;
+	float2 tip = WingMarks[species].zw;
+	bool foreWing = p.y * notch.x > p.x * notch.y;
+	float reach = length(p);
+	float vein = (1.0 - smoothstep(0.004, 0.01, abs(frac(atan2(p.y, p.x) * 4.5) - 0.5) / 4.5 * reach)) * smoothstep(0.1, 0.3, reach);
+	float rimCell = frac(atan2(p.y - 0.05, p.x - 0.45) * 8.0) - 0.5;
+	float rimDots = (1.0 - smoothstep(0.012, 0.02, length(float2(rimCell * 0.1, edge - 0.04)))) * smoothstep(0.5, 0.65, reach);
+	float tipDistance = length(p - tip);
+	float seam = (1.0 - smoothstep(0.006, 0.014, abs(p.y * notch.x - p.x * notch.y) / length(notch))) * step(p.x, notch.x);
+
+	if (species == ParticleSim::WingMonarch) {
+		float3 color = lerp(float3(0.95, 0.5, 0.1), float3(0.85, 0.27, 0.04), smoothstep(0.2, 0.9, reach));
+		float border = 1.0 - smoothstep(0.06, 0.1, edge);
+		float apex = foreWing ? 1.0 - smoothstep(0.32, 0.45, tipDistance) : 0.0;
+		float apexSpots = (1.0 - smoothstep(0.02, 0.035, length(float2(rimCell * 0.12, edge - 0.15)))) * apex;
+		color = lerp(color, 0.015, max(max(border, max(vein * 0.85, seam)), apex * 0.92));
+		color = lerp(color, float3(0.95, 0.6, 0.25), apexSpots);
+		return lerp(color, float3(0.95, 0.93, 0.88), rimDots);
+	}
+	if (species == ParticleSim::WingMorpho) {
+		float3 color = lerp(float3(0.3, 0.82, 0.95), float3(0.08, 0.55, 0.9), smoothstep(0.2, 0.95, reach)) * (1.0 - 0.15 * vein - 0.4 * seam);
+		float width = foreWing ? lerp(0.03, 0.16, 1.0 - smoothstep(0.2, 0.5, tipDistance)) : 0.035;
+		color = lerp(color, float3(0.03, 0.02, 0.02), 1.0 - smoothstep(width * 0.5, width, edge));
+		return lerp(color, float3(0.95, 0.93, 0.88), rimDots * (foreWing ? 1.0 - smoothstep(0.3, 0.36, tipDistance) : 0.0));
+	}
+	if (species == ParticleSim::WingLuna) {
+		float3 color = lerp(float3(0.85, 0.92, 0.62), float3(0.62, 0.8, 0.45), smoothstep(0.1, 0.7, reach)) * (1.0 - 0.1 * vein - 0.2 * seam);
+		color = lerp(color, float3(0.78, 0.72, 0.42), 1.0 - smoothstep(0.008, 0.02, edge));
+		if (foreWing)
+			color = lerp(color, float3(0.42, 0.22, 0.25), 1.0 - smoothstep(0.025, 0.05, lead));
+		float eye = length(p - (foreWing ? float2(0.384, 0.267) : float2(0.527, -0.384)));
+		color = lerp(color, float3(0.3, 0.14, 0.12), 1.0 - smoothstep(0.04, 0.052, eye));
+		return lerp(color, float3(0.92, 0.86, 0.5), 1.0 - smoothstep(0.02, 0.03, eye));
+	}
+	float mottle = Random::perlinNoise(float3(p * 3.0, seed * 37.0));
+	float lines = 1.0 - smoothstep(0.0, 0.15, abs(sin(p.x * 13.0 + p.y * 2.0 + mottle * 1.5)));
+	float3 color = lerp(float3(0.45, 0.37, 0.29), float3(0.4, 0.38, 0.36), smoothstep(0.4, 0.9, mottle * 0.5 + 0.5));
+	color *= (1.0 - 0.45 * lines) * (1.0 - 0.2 * vein - 0.35 * seam) * (0.9 + 0.2 * mottle);
+	return lerp(color, float3(0.62, 0.55, 0.45), 1.0 - smoothstep(0.008, 0.025, edge));
+}
+
 float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 {
 	bool needle = (input.Type & ParticleSim::FlagNeedle) != 0;
 	bool fluff = (input.Type & ParticleSim::FlagFluff) != 0;
 	bool firefly = (input.Type & ParticleSim::FlagFirefly) != 0;
 	bool gnat = (input.Type & ParticleSim::FlagGnat) != 0;
+	bool winged = (input.Type & ParticleSim::FlagWinged) != 0;
+	bool dragonfly = (input.Type & ParticleSim::FlagDragonfly) != 0;
+	bool bird = (input.Type & ParticleSim::FlagBird) != 0;
 	bool sliver = needle && !fluff;
 	bool seedPuff = fluff && (input.Type & ParticleSim::FlagPollen) == 0;
 	float2 uv = input.TexCoord;
@@ -254,7 +352,42 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 	float seedFibre = 0.0;
 	float fireflyCore = 0.0;
 	float fireflySpill = 0.0;
-	if (firefly) {
+	float insectDark = 0.0;
+	float wingFilm = 0.0;
+	float3 insectColor = 1.0;
+	if (bird) {
+		float span = abs(uv.y) / max(input.SphereCoord.x, 0.3);
+		float halfChord = 0.3 * sqrt(saturate(1.0 - span * span)) * (1.0 - 0.35 * span);
+		float wing = span < 1.0 ? halfChord - abs(uv.x - (0.12 - 0.3 * span * sqrt(span))) : -1.0;
+		float body = (1.0 - length(float2((uv.x - 0.05) / 0.6, uv.y / 0.1))) * 0.1;
+		float tail = (uv.x > -0.8 && uv.x < -0.3) ? 0.05 + 0.11 * saturate((-0.3 - uv.x) / 0.45) - abs(uv.y) : -1.0;
+		coverage = saturate(max(max(wing, body), tail) / aaWidth + 0.5);
+	} else if (winged) {
+		uint species = ParticleSim::WingSpecies(input.Type, input.Seed);
+		float2 bodyAxis = ParticleSim::WingBodyAxis(species);
+		float2 wingUV = float2(abs(uv.y) / lerp(0.12, 1.0, input.SphereCoord.x) - 0.02, uv.x * bodyAxis.x + bodyAxis.y);
+		float lead;
+		float edge = WingDistance(wingUV, species, lead);
+		float wings = saturate((edge + 0.008) / aaWidth + 0.5);
+		float bodyWidth = species >= ParticleSim::WingLuna ? 0.075 : 0.055;
+		float trunk = (1.0 - length(float2(abs(uv.y) / bodyWidth, (wingUV.y + 0.13) / 0.34))) * bodyWidth;
+		float head = (1.0 - length(float2(abs(uv.y), wingUV.y - 0.25) / 0.055)) * 0.055;
+		float body = saturate(max(trunk, head) / aaWidth + 0.5);
+		coverage = max(wings, body);
+		float3 bodyColor = species == ParticleSim::WingLuna ? float3(0.85, 0.82, 0.72) : (species == ParticleSim::WingBrownMoth ? float3(0.5, 0.42, 0.33) : float3(0.03, 0.025, 0.02));
+		insectColor = Color::Albedo(ColorManagement::DiffuseToWorking(lerp(WingColor(wingUV, max(edge, 0.0), lead, species, input.Seed), bodyColor, body)));
+		insectDark = max(body, 1.0 - saturate(Color::RGBToLuminance(insectColor) * 6.0));
+		blotch = 0.6;
+	} else if (dragonfly) {
+		float abdomen = saturate((0.035 + 0.03 * smoothstep(0.1, 0.5, uv.x) - abs(uv.y)) / aaWidth + 0.5) * step(-0.95, uv.x) * step(uv.x, 0.72);
+		float head = saturate((0.09 - length(uv - float2(0.78, 0.0))) / aaWidth + 0.5);
+		float body = max(abdomen, head);
+		float foreWing = 1.0 - length(float2((uv.x - 0.45 - 0.08 * abs(uv.y)) / 0.11, uv.y / 0.95));
+		float hindWing = 1.0 - length(float2((uv.x - 0.2 + 0.1 * abs(uv.y)) / 0.12, uv.y / 0.88));
+		float wings = saturate(max(foreWing, hindWing) * 0.11 / aaWidth + 0.5);
+		wingFilm = wings * (1.0 - body);
+		coverage = max(body, wings * 0.3);
+	} else if (firefly) {
 		float streak = input.SphereCoord.x;
 		float2 head = float2(uv.x * (1.0 + streak), uv.y);
 		float radiusSquared = dot(head, head);
@@ -359,6 +492,7 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 
 	float3 albedo = input.Color.rgb * (1.0 - 0.22 * vein) * lerp(0.85, 1.1, blotch);
 	albedo *= lerp(1.0, float3(0.12, 0.058, 0.018), seedBody);
+	albedo = lerp(albedo * insectColor, float3(0.7, 0.72, 0.75), wingFilm);
 	float lightFacing = dot(normal, lightDirection);
 	float diffuse = saturate(lightFacing) * 0.85 + 0.15;
 	float transmission = saturate(-lightFacing) * (needle ? 0.12 : (fluff ? 1.0 - seedBody : 0.45)) * (1.0 - 0.6 * vein);
@@ -370,6 +504,18 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 		transmission = 0.0;
 		float flutter = 0.5 + 0.5 * sin(ParticleSim::Time * 47.0 + input.Seed * 91.0);
 		wingGlint = pow(saturate(dot(viewDirection, lightDirection)), 6.0) * (0.35 + 0.65 * flutter);
+	}
+	if (winged) {
+		diffuse = 0.65;
+		transmission *= 1.0 - insectDark;
+	}
+	if (bird)
+		transmission = 0.0;
+	if (dragonfly) {
+		diffuse = 0.65;
+		transmission = 0.0;
+		float shimmer = 0.5 + 0.5 * sin(ParticleSim::Time * 61.0 + input.Seed * 91.0);
+		wingGlint = wingFilm * (0.15 + pow(saturate(dot(viewDirection, lightDirection)), 4.0)) * (0.4 + 0.6 * shimmer);
 	}
 	float3 transmitted = albedo * saturate(albedo * 2.2);
 

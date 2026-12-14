@@ -122,7 +122,7 @@ namespace SharedData
 		float LocalShadowFilterRadius;
 		float LocalShadowTexelSize;
 		uint ContactShadowSubSamples;
-		float pad1;
+		uint ContactShadowBackFaces;
 	};
 
 	struct WetnessEffectsSettings
@@ -529,7 +529,6 @@ namespace SharedData
 		uint3 pad;
 	};
 
-
 	struct SkinData
 	{
 		float4 skinParams;
@@ -820,7 +819,7 @@ namespace SharedData
 		uint LandSize;
 		uint FarIce;
 		float SeaHeight;
-		float pad;
+		float IceAltitude;
 
 		uint4 ValidBlocks[2];
 

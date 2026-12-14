@@ -49,7 +49,8 @@ float AlphaCoverage(uint levels)
 	return kept / (float)(sx * sy);
 }
 
-[numthreads(64, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+[numthreads(64, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
 	const uint id = (gid.y * GroupsX + gid.x) * 64 + gi;
 	if (Stage == 0) {
 		if (id != 0) {

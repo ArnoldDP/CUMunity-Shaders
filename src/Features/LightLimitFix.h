@@ -44,11 +44,12 @@ struct LightLimitFix : OverlayFeature
 	eastl::vector<ResolvedParticleLight> currentParticleLights;
 	std::shared_mutex particleLightsMutex;
 
-	bool CheckParticleLights(RE::BSRenderPass* a_pass, uint32_t a_technique);
 	bool IsParticleLightEmitter(RE::BSGeometry* a_geometry);
 
-	/** @brief Queues or culls a candidate particle light pass. Kept out of line so other passes skip its vector register saves. */
-	[[msvc::noinline]] bool CheckParticleLightPass(RE::BSRenderPass* a_pass);
+	/** @brief Inspect particle lights before their geometry draws. */
+	bool WantsRenderPassSkipHook() const override { return true; }
+	/** @brief Queue particle lights and skip only their culled source passes. */
+	bool ShouldSkipRenderPass(const RE::BSRenderPass* a_pass) override;
 
 public:
 	virtual inline std::string GetName() override { return "Light Limit Fix"; }
@@ -212,6 +213,8 @@ public:
 		float intervalEma = 1.0f;
 		/** @brief LIGH flicker/pulse movement amplitude; the shadow renders from the parent node the light jitters around. */
 		float flickerAmplitude = 0.0f;
+		/** @brief LIGH form flickerAmplitude was read from; 0 until the light is initialised. */
+		RE::FormID flickerLighFormId = 0;
 		bool pinned = false;
 		bool hidden = false;
 		bool dynamic = false;
@@ -270,7 +273,7 @@ public:
 		float LocalShadowFilterRadius;
 		float LocalShadowTexelSize;
 		uint ContactShadowSubSamples;
-		float pad1;
+		uint ContactShadowBackFaces;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
 
@@ -502,6 +505,7 @@ public:
 		float ContactShadowDepthThickness = 16.0f;
 		float ContactShadowStrength = 1.0f;
 		uint ContactShadowSubSamples = 1;
+		bool ContactShadowBackFaces = true;
 		bool EnableLocalShadows = false;
 		uint LocalShadowSlots = 16;
 		uint LocalShadowResolution = 0;
@@ -564,18 +568,6 @@ public:
 		using ValidLight1 = ValidLight<1>;
 		using ValidLight2 = ValidLight<2>;
 		using ValidLight3 = ValidLight<3>;
-
-		template <int N>
-		struct BSBatchRenderer_RenderPassImmediately
-		{
-			static void thunk(RE::BSRenderPass* a_pass, uint32_t a_technique, bool a_alphaTest, uint32_t a_renderFlags);
-			static inline REL::Relocation<decltype(thunk)> func;
-		};
-
-		using RenderPass1 = BSBatchRenderer_RenderPassImmediately<1>;
-		using RenderPass2 = BSBatchRenderer_RenderPassImmediately<2>;
-		using RenderPass3 = BSBatchRenderer_RenderPassImmediately<3>;
-		using RenderPass4 = BSBatchRenderer_RenderPassImmediately<4>;
 
 		struct BSGeometry_Destroy
 		{
@@ -668,9 +660,9 @@ private:
 	static constexpr float ScaledUnitsSq = Scale * MetresToUnitsSq;
 	static constexpr float FadeZoneBase = 4.5f * Scale * MetresToUnits;
 
-	static constexpr float SourceRadiusScale = 0.015f;
-	static constexpr float MinSourceRadius = 1.5f;
-	static constexpr float MaxSourceRadius = 30.0f;
+	static constexpr float SourceRadiusScale = 0.05f;
+	static constexpr float MinSourceRadius = 4.0f;
+	static constexpr float MaxSourceRadius = 64.0f;
 	static constexpr float MaxLightSourceSize = 4.0f;
 
 	float GetSourceRadius(float a_lightRadius) const;
@@ -679,6 +671,8 @@ private:
 
 	static inline float SmoothStep(float edge0, float edge1, float x);
 
+	// Keep vector register saves off the common non-particle path.
+	[[msvc::noinline]] bool ShouldCullParticleLight(const RE::BSRenderPass* a_pass);
 	VertexColorCacheEntry GetParticleLightConfig(RE::BSGeometry* a_geometry, RE::BSShaderProperty* a_shaderProperty);
-	bool QueueParticleLight(RE::BSRenderPass* a_pass, VertexColorCacheEntry& a_reference);
+	bool QueueParticleLight(const RE::BSRenderPass* a_pass, VertexColorCacheEntry& a_reference);
 };

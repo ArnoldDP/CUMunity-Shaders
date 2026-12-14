@@ -1282,9 +1282,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(EMAT)
 	float terrainMipLevel = 0;
 	float terrainShadowMipLevel = 0;
-	float cachedDirectionalTerrainParallaxShadow = 1.0;
-	bool hasCachedDirectionalTerrainParallaxShadow = false;
-	bool hasCachedTerrainShadowBaseHeight = false;
 	bool hasTerrainParallaxShadow = false;
 #		endif
 #	else
@@ -1575,15 +1572,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			viewPosition.z < ExtendedMaterials::ParallaxCheapDistance &&
 			ExtendedMaterials::TerrainHasAnyDisplacement() &&
 			ExtendedMaterials::TerrainMaxWeightedHeightScale(input, displacementParams) > 0.01;
-		// sh0 feeds point-light terrain shadows (hasTerrainParallaxShadow), not only POM.
-		if ((terrainHasDisplacement || hasTerrainParallaxShadow) && parallaxShadowsEnabled && terrainDirectionalShadowQuality > 0.0) {
-			hasCachedTerrainShadowBaseHeight = COMPUTE_TERRAIN_SHADOW_BASE(sh0);
-			if (terrainHasDisplacement && hasCachedTerrainShadowBaseHeight) {
-				float3 dirLightDirectionTS = mul(DirLightDirection, tbn).xyz;
-				cachedDirectionalTerrainParallaxShadow = EVAL_TERRAIN_DIR_SHADOW(sh0, dirLightDirectionTS);
-				hasCachedDirectionalTerrainParallaxShadow = true;
-			}
-		}
 	}
 #		endif  // EMAT
 #	endif      // LANDSCAPE
@@ -2905,13 +2893,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		else
 		snowFactor = SnowCover::ApplySnow(material, snowNormal, disp, adjustedWorldPos, snowEnvironment, snowOcclusion, snowWaterDist, length(viewPosition.xyz), rooftopLift, snowBuried);
 #		endif
-#		if defined(MODELSPACENORMALS) && !defined(SKINNED)
-		float2 snowFactorGrad = float2(ddx_fine(snowFactor), ddy_fine(snowFactor));
-#		endif
 		if (snowFactor > 0) {
 #		if defined(MODELSPACENORMALS) && !defined(SKINNED)
-			float3 sd = FrameBuffer::ViewToWorld(-float3(snowFactorGrad, 0), false);
-			worldNormal = normalize(lerp(worldNormal, snowNormal, snowFactor * SnowCover::NormalBlendStrength) + sd);
+			float3 snowShadingNormal = normalize(ReorientNormal(normalize(worldNormal), snowNormal));
+			worldNormal = normalize(lerp(worldNormal, snowShadingNormal, snowFactor * SnowCover::NormalBlendStrength));
 #		elif defined(TREE_ANIM)
 			worldNormal = normalize(lerp(worldNormal, treeSnowNormal, snowFactor * SnowCover::NormalBlendStrength));
 #		else
@@ -3037,6 +3022,21 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (skinEnabled && (skinWetness > 0.0f)) {
 		wetnessState.glossinessSpecular = saturate(max(wetnessState.glossinessSpecular, skinWetness));
 		wetnessState.roughness = WetnessEffects::GetSurfaceWetnessRoughness(wetnessState.glossinessSpecular);
+	}
+#		endif
+
+#		if defined(CS_SKIN) && !defined(SKIN) && !defined(EYE)
+	[branch] if (Skin::skinGearParams.w > 0.0)
+	{
+		float gearSoak = saturate(Skin::GetWetness(input.WorldPosition.z + FrameBuffer::CameraPosAdjust.z, worldNormal.xyz).y);
+		[branch] if (gearSoak > 0.0)
+		{
+			float gearPatch = 0.7 * saturate(Random::perlinNoise(input.ModelPosition.xyz * Skin::skinGearParams.z) * 0.5 + 0.5);
+			gearSoak = smoothstep(gearPatch, gearPatch + 0.3, gearSoak);
+			wetnessState.glossinessAlbedo = max(wetnessState.glossinessAlbedo, gearSoak * Skin::skinGearParams.x);
+			wetnessState.glossinessSpecular = max(wetnessState.glossinessSpecular, gearSoak * Skin::skinGearParams.y);
+			wetnessState.roughness = WetnessEffects::GetSurfaceWetnessRoughness(wetnessState.glossinessSpecular);
+		}
 	}
 #		endif
 
@@ -3205,21 +3205,25 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+#	if defined(EMAT) && defined(LANDSCAPE)
+	// The terrain parallax shadow base height (sh0) is read only by the directional shadow below and by
+	// point-light shadows (hasTerrainParallaxShadow), so it is sampled here, once the directional light's
+	// visibility is known: back-facing, already shadowed and reflection pixels skip the directional march.
+	bool hasTerrainShadowBase = false;
+	const bool needsTerrainDirectionalShadow = inWorld && LANDSCAPE_PARALLAX_ENABLED && dirLightAngle > 0.0 && dirDetailedShadow > 0.0;
+	[branch] if (LANDSCAPE_PARALLAX_ENABLED && parallaxShadowsEnabled && terrainDirectionalShadowQuality > 0.0 && (needsTerrainDirectionalShadow || hasTerrainParallaxShadow))
+	{
+		hasTerrainShadowBase = COMPUTE_TERRAIN_SHADOW_BASE(sh0);
+	}
+#	endif
+
 #	if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 	[branch] if (inWorld && parallaxShadowsEnabled && windowVisibility > 0)
 	{
 		float3 dirLightDirectionTS = mul(refractedDirLightDirection, tbn).xyz;
 #		if defined(LANDSCAPE)
-		if (LANDSCAPE_PARALLAX_ENABLED && dirLightAngle > 0.0) {
-			if (hasCachedDirectionalTerrainParallaxShadow) {
-				dirDetailedShadow *= cachedDirectionalTerrainParallaxShadow;
-			} else {
-				float sh0;
-				bool hasShadowBase = COMPUTE_TERRAIN_SHADOW_BASE(sh0);
-				if (hasShadowBase)
-					dirDetailedShadow *= EVAL_TERRAIN_DIR_SHADOW(sh0, dirLightDirectionTS);
-			}
-		}
+		[branch] if (needsTerrainDirectionalShadow && hasTerrainShadowBase)
+			dirDetailedShadow *= EVAL_TERRAIN_DIR_SHADOW(sh0, dirLightDirectionTS);
 #		elif defined(PARALLAX)
 		[branch] if (SharedData::extendedMaterialSettings.EnableParallax)
 			dirDetailedShadow *= ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, dirLightDirectionTS, sh0, TexParallaxSampler, SampParallaxSampler, 0, parallaxShadowQuality, screenNoise, displacementParams, applyMeshTV, meshOffset, 16u);
@@ -3439,6 +3443,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if defined(DEFERRED) && defined(LLF_CONTACT_SHADOWS)
 	float contactShadowStrengthScale = 0.0;
 	const uint contactShadowSteps = LightLimitFix::GetContactShadowSteps(viewPosition.z, contactShadowStrengthScale);
+	const float contactShadowBackground = Color::RGBToLuminance(dirLightColor) * saturate(dirLightAngle) * dirDetailedShadow + Color::RGBToLuminance(Color::Ambient(max(0, mul(DirectionalAmbient, float4(worldNormal.xyz, 1.0)))));
 #			endif
 
 	[loop] for (uint lightIndex = 0; lightIndex < totalLightCount; lightIndex++)
@@ -3503,10 +3508,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float lightAngle = dot(shadowGateNormal, normalizedLightDirection.xyz);
 
 #			if defined(DEFERRED) && defined(LLF_CONTACT_SHADOWS)
-		[branch] if (contactShadowSteps > 0 && shadowComponent > 0.0 && lightAngle > 0.0 && !(light.lightFlags & LightLimitFix::LightFlags::Simple))
+		const float contactShadowWeight = LightLimitFix::GetContactShadowLightWeight(Color::RGBToLuminance(lightColor) * lightAngle, contactShadowBackground);
+		[branch] if (contactShadowSteps > 0 && contactShadowWeight > 0.0 && shadowComponent > 0.0 && lightAngle > 0.0 && !(light.lightFlags & LightLimitFix::LightFlags::Simple))
 		{
 			float3 lightVectorVS = mul((float3x3)FrameBuffer::CameraView, lightDirection);
-			float contactShadow = LightLimitFix::ContactShadows(LinearSampler, visibleViewPosition, screenNoise, lightVectorVS, lightDist, contactShadowSteps, contactShadowStrengthScale);
+			float contactShadow = LightLimitFix::ContactShadows(LinearSampler, visibleViewPosition, screenNoise, lightVectorVS, lightDist, contactShadowSteps, contactShadowStrengthScale * contactShadowWeight);
 			shadowComponent *= contactShadow;
 			lightShadow *= contactShadow;
 		}

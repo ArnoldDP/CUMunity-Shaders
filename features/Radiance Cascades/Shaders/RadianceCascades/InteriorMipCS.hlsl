@@ -37,7 +37,8 @@ float4 ChildSample(uint parent, uint3 child, uint s)
 	return sample;
 }
 
-[numthreads(kCellFaces * kColumns, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+[numthreads(kCellFaces * kColumns, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
 	const uint parent = gid.x;
 	const uint s = gi / kColumns;
 	const uint column = gi % kColumns;

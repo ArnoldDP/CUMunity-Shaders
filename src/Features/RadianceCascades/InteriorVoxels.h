@@ -3,6 +3,10 @@
 #include "Buffer.h"
 #include "Features/LightLimitFix.h"
 
+// C4324: Slot holds the 16-byte-aligned LightData, which pads it.
+#pragma warning(push)
+#pragma warning(disable: 4324)
+
 // interior cell voxelised once its references are loaded, lit every frame; sizes mirror Voxels.hlsli
 class InteriorVoxels : public RE::BSTEventSink<RE::TESOpenCloseEvent>
 {
@@ -27,11 +31,11 @@ public:
 	static constexpr uint kMipWords = 9;
 	static constexpr uint kMaxBlocks = (kMaxBricksPerAxis / kBlockBricks) * (kMaxBricksPerAxis / kBlockBricks) * (kMaxBricksPerAxis / kBlockBricks);
 	static constexpr float kRetraceDistance = kVoxelSize * 0.5f;  // a light that moved less than half a voxel reaches the same voxels; flicker stays under it
-	static constexpr uint kSpreadRounds = 4;                      // rounds along the surfaces after the gather
-	static constexpr uint kHitSlices = 4;                         // frames each recording pass is spread over
-	static constexpr float kSunRetraceCos = 0.99985f;             // the sun traced again once it has moved a degree
-	static constexpr float kAlbedo = 0.2f;                        // RadianceCascades::Settings::FarBounce default, until the diffuse textures are read
-	static constexpr uint kStatSlots = 8;                         // Voxels.hlsli kStat*: four totals, then reach, visible, lit cells per slot
+	static constexpr uint kSpreadRounds = 4;      // rounds along the surfaces after the gather
+	static constexpr uint kHitSlices = 4;         // frames each recording pass is spread over
+	static constexpr float kSunRetraceCos = 0.99985f;  // the sun traced again once it has moved a degree
+	static constexpr float kAlbedo = 0.2f;  // RadianceCascades::Settings::FarBounce default, until the diffuse textures are read
+	static constexpr uint kStatSlots = 8;  // Voxels.hlsli kStat*: four totals, then reach, visible, lit cells per slot
 	static constexpr uint kStatCount = kStatSlots + 3 * kMaxLights;
 	static constexpr uint kStatTotals = 4;
 	static constexpr uint kStatStaging = 3;
@@ -64,7 +68,7 @@ public:
 		uint HitSlice;
 		uint HitWrite;
 		float SunDirection[3];
-		uint SunDirectionPad;
+		uint FixedCones;
 		uint RegionMin[3];
 		uint InstanceBase;
 		uint RegionMax[3];
@@ -369,6 +373,7 @@ private:
 	bool retraceAll = false;
 	bool sidesDirty = true;  // the grid changed
 	bool sidesOldLeaks = false;
+	bool sidesFixedCones = false;
 	HitStage hitStage = HitStage::kCount;
 	uint hitSlice = 0;
 	bool sunDirty = true;
@@ -377,3 +382,5 @@ private:
 	RE::NiPoint3 sunTraced{};
 	uint shadowSlices = 0;
 };
+
+#pragma warning(pop)

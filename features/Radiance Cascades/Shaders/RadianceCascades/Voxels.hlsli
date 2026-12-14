@@ -25,25 +25,25 @@ cbuffer RCVoxels : register(b2)
 	uint InstanceCount;
 	uint TriangleCount;
 	uint GroupsX;
-	uint LightCount;    // light slots uploaded
-	uint Warm;          // 1 on the frame the grid was built
-	float Albedo;       // assumed until the diffuse textures are read
-	uint JobCount;      // lights whose visibility is traced this frame
-	uint CellCount;     // bricks * cells, for the per-cell passes
+	uint LightCount;  // light slots uploaded
+	uint Warm;        // 1 on the frame the grid was built
+	float Albedo;     // assumed until the diffuse textures are read
+	uint JobCount;    // lights whose visibility is traced this frame
+	uint CellCount;   // bricks * cells, for the per-cell passes
 	uint TextureIndex;  // albedo stage 0: the texture being averaged
 	uint TextureFlags;  // bit 0 pbr, bit 1 glow map
 	uint NoSpotCone;    // dev flag tmp::noSpotCone
 	uint Stats;         // 1 while the debug section is open: the light pass counts into VoxelStats
 	float3 CameraPosition;
-	float BounceScale;    // RadianceCascades MultiBounce
-	uint3 BlockDims;      // blocks of 4^3 bricks per axis
-	uint OldLeaks;        // dev flag tmp::oldLeaks: the cones and the screen blend as they were before the leak fixes
-	uint VoxelDirect;     // dev flag tmp::voxelDirect: the cascades read each pixel's own cell light (direct, bounce, emit) in place of its gather
-	uint SunOn;           // 1 in a cell Interior Sun lights
-	uint HitSlice;        // recordHits: slice of the sides this frame
-	uint HitWrite;        // recordHits: 0 counts, 1 writes
+	float BounceScale;  // RadianceCascades MultiBounce
+	uint3 BlockDims;    // blocks of 4^3 bricks per axis
+	uint OldLeaks;      // dev flag tmp::oldLeaks: the cones and the screen blend as they were before the leak fixes
+	uint VoxelDirect;   // dev flag tmp::voxelDirect: the cascades read each pixel's own cell light (direct, bounce, emit) in place of its gather
+	uint SunOn;         // 1 in a cell Interior Sun lights
+	uint HitSlice;      // recordHits: slice of the sides this frame
+	uint HitWrite;      // recordHits: 0 counts, 1 writes
 	float3 SunDirection;  // toward the sun, as the sun pass traced it
-	uint _padSunDirection;
+	uint FixedCones;      // dev flag tmp::fixedCones: every cell's gather cones along the same six lines
 	uint3 RegionMin;    // voxelize: lowest brick the stages write, 0 on a full build
 	uint InstanceBase;  // voxelize: index of this upload's first instance in the instance tables
 	uint3 RegionMax;    // voxelize: brick past the highest the stages write, GridDims on a full build

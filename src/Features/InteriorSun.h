@@ -55,6 +55,8 @@ public:
 	Settings settings;
 
 	std::atomic<bool> isInteriorWithSun = false;
+	std::atomic<bool> drawsIntoSunCascades = false;
+	std::atomic<bool> cullsToWindowShafts = false;
 
 	/** @brief Hook that intercepts world space queries to enable/disable interior sun based on cell flags. */
 	struct GetWorldSpace
@@ -128,6 +130,17 @@ public:
 	static bool IsInteriorWithSun(const RE::TESObjectCELL* cell);
 	/** @brief Returns whether this feature is loaded and the current cell has interior sun enabled. */
 	bool IsActiveInteriorSun() const { return loaded && isInteriorWithSun.load(); }
+	/** @brief Returns whether window shadows rewrite the sun cascades this frame, so nothing may reuse an earlier cascade. */
+	bool DrawsIntoSunCascades() const { return loaded && drawsIntoSunCascades.load(std::memory_order_relaxed); }
+	/** @brief Returns whether the cascades only hold depth behind mapped window panes, so casters away from every pane's light shaft can be skipped. */
+	bool CullsToWindowShafts() const { return loaded && !settings.DetectOpenings && cullsToWindowShafts.load(std::memory_order_relaxed); }
+	/**
+	 * @brief Tests a sun shadow caster against the light shafts of the mapped window panes.
+	 * @param camera The cascade camera the caster is being registered for.
+	 * @param object The caster being registered.
+	 * @return True when the caster's bound misses every pane's shaft along the sun direction.
+	 */
+	bool IsOutsideWindowShafts(const RE::NiCamera* camera, RE::NiAVObject* object) const;
 	/** @brief Surface directional-light multiplier for the current cell. */
 	float GetDirectionalIntensity() const { return settings.GetDirectionalIntensity(IsActiveInteriorSun()); }
 	/** @brief Directional scattering multiplier for the current cell. */
@@ -143,6 +156,7 @@ private:
 	};
 	void LoadWindowTextures();
 	void ExtendOpeningDepth(RE::TESObjectCELL* cell, RE::BSShadowDirectionalLight& light);
+	void StabilizeCascades(RE::BSShadowDirectionalLight& light);
 	void InstallWindowGlowHooks();
 
 	enum class CellFlagExt : uint16_t
@@ -156,6 +170,15 @@ private:
 
 	RE::TESObjectCELL* currentCell = nullptr;
 	RE::NiPointer<RE::BSPortalGraph> currentPortalGraph = nullptr;
+
+	struct StableCascade
+	{
+		float angle = 0.0f;
+		float halfX = 0.0f;
+		float halfY = 0.0f;
+		bool valid = false;
+	};
+	std::array<StableCascade, 4> stableCascades{};
 
 	bool arraysCleared = true;
 	RE::BSTArray<RE::NiPointer<RE::NiAVObject>> currentCellRoomsAndPortals = {};

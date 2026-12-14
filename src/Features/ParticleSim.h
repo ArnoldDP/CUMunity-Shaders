@@ -40,6 +40,10 @@ struct ParticleSim : Feature
 		Firefly,
 		Pollen,
 		Gnat,
+		Butterfly,
+		Moth,
+		Dragonfly,
+		Bird,
 		Count
 	};
 
@@ -94,6 +98,10 @@ struct ParticleSim : Feature
 		float ForceIntensity = 1.0f;
 		float PollenIntensity = 1.0f;
 		float InsectIntensity = 1.0f;
+		float ButterflyIntensity = 1.0f;
+		float MothIntensity = 1.0f;
+		float DragonflyIntensity = 1.0f;
+		float BirdIntensity = 1.0f;
 		bool BloodInWater = true;
 		bool UndeadBleed = false;
 		float ParticleSize = 1.0f;
@@ -325,6 +333,10 @@ private:
 		uint32_t pollenLastSecond = 0;
 		uint32_t gnatsThisSecond = 0;
 		uint32_t gnatsLastSecond = 0;
+		uint32_t wingedThisSecond = 0;
+		uint32_t wingedLastSecond = 0;
+		uint32_t mothLights = 0;
+		uint32_t birdFlocks = 0;
 		uint32_t driftThisSecond = 0;
 		uint32_t driftLastSecond = 0;
 		float driftWind = 0.0f;
@@ -419,6 +431,13 @@ private:
 	float pollenBudget = 0.0f;
 	float driftBudget = 0.0f;
 	float gnatBudget = 0.0f;
+	float butterflyBudget = 0.0f;
+	float mothBudget = 0.0f;
+	float dragonflyBudget = 0.0f;
+	std::vector<RE::NiPoint3> mothLights;
+	void BuildMothEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_windStrength);
+	float birdBudget = 0.0f;
+	void BuildBirdEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw);
 	std::vector<SpawnEvent> frameEvents;
 	std::unordered_map<RE::FormID, WadeTravel> wadeTravel;
 	std::unordered_map<RE::FormID, ActorBreath> actorBreath;

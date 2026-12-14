@@ -21,7 +21,7 @@ StructuredBuffer<uint> Occupancy : register(t1);
 StructuredBuffer<uint> CellInfo : register(t2);
 StructuredBuffer<LightLimitFix::Light> Lights : register(t3);  // by slot
 StructuredBuffer<Job> Jobs : register(t4);
-StructuredBuffer<uint> SlotKeys : register(t5);   // the key each slot holds this frame, 0 when free
+StructuredBuffer<uint> SlotKeys : register(t5);  // the key each slot holds this frame, 0 when free
 Texture2DArray<float> ShadowMaps : register(t6);  // the engine's shadow maps, drawn earlier this frame
 
 RWStructuredBuffer<uint> BrickLights : register(u0);     // per brick, kBrickLights keys
@@ -30,13 +30,13 @@ RWStructuredBuffer<uint> VoxelTotals : register(u2);     // debug counters since
 
 // the sun pass: one group per brick, one thread per cell
 StructuredBuffer<uint> BrickCoords : register(t7);
-RWStructuredBuffer<uint> CellSun : register(u3);     // per cell, the sun's share reaching each side, a byte each
+RWStructuredBuffer<uint> CellSun : register(u3);  // per cell, the sun's share reaching each side, a byte each
 StructuredBuffer<uint> CellInstance : register(t8);  // instance + 1 of the mesh covering the cell
 
 static const uint kMaxShadowSteps = 256;
 static const int kFixtureReach = 2;  // voxels searched around a light sitting inside its lantern or sconce
 static const uint kNoMap = 0xFFFFFFFFu;
-static const uint kMapSamples = 4;     // per axis over the lit face
+static const uint kMapSamples = 4;  // per axis over the lit face
 static const float kFacingMin = 0.05;  // a face this edge-on to a light takes no part in the cell's share
 
 groupshared uint gEntry;
@@ -280,7 +280,8 @@ uint Claim(uint brick, Job job)
 	return kBrickLights;
 }
 
-[numthreads(kBrickCells, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+[numthreads(kBrickCells, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
 	const uint group = gid.y * GroupsX + gid.x;
 	const Job job = Jobs[FindJob(group)];
 	const uint local = group - job.groupStart;
@@ -382,7 +383,8 @@ float SunShare(float3 from, float3 dir)
 }
 
 // each surface side facing the sun walks toward it from the open voxel in front of it; traced on the build and when the sun moves
-[numthreads(kBrickCells, 1, 1)] void sun(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+[numthreads(kBrickCells, 1, 1)] void sun(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
 	const uint brick = gid.x;
 	const uint cell = brick * kBrickCells + gi;
 	const uint info = CellInfo[cell];

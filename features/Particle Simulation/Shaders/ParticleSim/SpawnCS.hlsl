@@ -290,9 +290,12 @@ void PlanFootstep(ParticleSim::SpawnEvent footstep)
 
 	bool chaff = (footstep.LeafKind & 0xFFu) == ParticleSim::LeafKindGrass;
 	uint plannedKind = footstep.LeafKind & 0xFFu;
-	bool firefly = plannedKind == ParticleSim::LeafKindFirefly || plannedKind == ParticleSim::LeafKindPollen || plannedKind == ParticleSim::LeafKindGnat;
+	bool firefly = plannedKind == ParticleSim::LeafKindFirefly || plannedKind == ParticleSim::LeafKindPollen || plannedKind == ParticleSim::LeafKindGnat ||
+	               plannedKind == ParticleSim::LeafKindButterfly || plannedKind == ParticleSim::LeafKindMoth || plannedKind == ParticleSim::LeafKindDragonfly || plannedKind == ParticleSim::LeafKindBird;
 	float wetCut = chaff ? lerp(1.0, 0.0, smoothstep(0.15, 0.6, wetness)) : lerp(1.0, 0.6, smoothstep(0.3, 0.9, wetness));
 	float leafScale = firefly ? 1.0 - snowWeight : (surface == ParticleSim::SurfaceWater ? 0.0 : (1.0 - snowWeight) * wetCut);
+	if (plannedKind == ParticleSim::LeafKindMoth || plannedKind == ParticleSim::LeafKindBird)
+		leafScale = 1.0;
 #if defined(SKYLIGHTING)
 	if ((footstep.LeafEventFlags & ParticleSim::LeafEventAmbient) && !chaff && !firefly)
 		leafScale *= lerp(0.7, 1.0, saturate((1.0 - skyOcclusion) * 2.0));
@@ -487,6 +490,94 @@ void SpawnLeaf(ParticleSim::SpawnEvent footstep, uint localIndex)
 		gnat.Opacity = 1.0;
 		gnat.Extra = float4(centre, swarmRadius);
 		Particles[slot] = gnat;
+		return;
+	}
+	if (kind == ParticleSim::LeafKindBird) {
+		float2 heading = footstep.Forward;
+		float2 side = float2(-heading.y, heading.x);
+
+		ParticleSim::Particle bird = (ParticleSim::Particle)0;
+		bird.Lifetime = lerp(36.0, 48.0, ParticleSim::Hash(footstep.Seed, 91u));
+		bird.Color = Color::Albedo(ColorManagement::DiffuseToWorking(float3(0.05, 0.045, 0.04) * lerp(0.7, 1.3, r7)));
+		bird.Size = lerp(26.0, 34.0, r8) * (ParticleSim::Hash(footstep.Seed, 92u) < 0.3 ? 1.5 : 1.0);
+		bird.Type = ParticleSim::TypeLeaf | ParticleSim::FlagBird;
+		bird.GroundZ = gsLeafPlane.z;
+		bird.Opacity = 1.0;
+		if (footstep.Clearance > 0.5) {
+			float radius = lerp(250.0, 700.0, r2);
+			float turn = ParticleSim::Hash(footstep.Seed, 93u) < 0.5 ? -1.0 : 1.0;
+			float3 centre = footstep.Position + float3(0.0, 0.0, lerp(-200.0, 200.0, r3));
+			bird.Position = centre + float3(radial * radius, 0.0);
+			bird.Growth = turn * lerp(300.0, 420.0, r4) / radius;
+			bird.Velocity = float3(float2(-radial.y, radial.x) * bird.Growth * radius, 0.0);
+			bird.Extra = float4(centre, radius);
+		} else {
+			float row = float((localIndex + 1u) / 2u);
+			float wing = (localIndex & 1u) ? 1.0 : -1.0;
+			float spacing = lerp(70.0, 110.0, ParticleSim::Hash(footstep.Seed, 94u));
+			float2 offset = (side * wing * 0.75 - heading) * row * spacing + (float2(r2, r3) - 0.5) * spacing * 0.6;
+			bird.Position = footstep.Position + float3(offset, (r5 - 0.5) * 60.0);
+			bird.Velocity = float3(heading * lerp(420.0, 560.0, ParticleSim::Hash(footstep.Seed, 95u)), 0.0);
+		}
+		Particles[slot] = bird;
+		return;
+	}
+	if (kind == ParticleSim::LeafKindButterfly) {
+		float3 butterflyPosition = footstep.Position + float3(radial * sqrt(r2) * 70.0, 0.0);
+		float butterflyGround = max(gsLeafPlane.z + dot(gsLeafPlane.xy, butterflyPosition.xy), footstep.WaterZ);
+		float hover = lerp(12.0, max(footstep.Clearance, 12.0), r3);
+		butterflyPosition.z = butterflyGround + hover;
+
+		ParticleSim::Particle butterfly = (ParticleSim::Particle)0;
+		butterfly.Position = butterflyPosition;
+		butterfly.Velocity = float3(radial * lerp(15.0, 35.0, r4), 0.0);
+		butterfly.Lifetime = min(lerp(16.0, 28.0, r6), ParticleSim::LeafMaxAge() - 0.5);
+		butterfly.Color = lerp(0.85, 1.1, r5);
+		butterfly.Size = lerp(3.5, 5.0, r8);
+		butterfly.Type = ParticleSim::TypeLeaf | ParticleSim::FlagWinged;
+		butterfly.GroundZ = gsLeafPlane.z;
+		butterfly.Growth = hover;
+		butterfly.Opacity = 1.0;
+		butterfly.Extra = float4(gsLeafPlane.xy, footstep.WaterZ, 0.0);
+		Particles[slot] = butterfly;
+		return;
+	}
+	if (kind == ParticleSim::LeafKindMoth) {
+		float orbit = lerp(14.0, 40.0, r2);
+		float spin = r5 < 0.5 ? -1.0 : 1.0;
+
+		ParticleSim::Particle moth = (ParticleSim::Particle)0;
+		moth.Position = footstep.Position + float3(radial * orbit, lerp(-10.0, 14.0, r3));
+		moth.Velocity = float3(float2(-radial.y, radial.x) * lerp(25.0, 45.0, r4) * spin, 0.0);
+		moth.Lifetime = min(lerp(14.0, 24.0, r6), ParticleSim::LeafMaxAge() - 0.5);
+		moth.Color = lerp(0.85, 1.1, r7);
+		moth.Size = lerp(3.8, 5.2, r8);
+		moth.Type = ParticleSim::TypeLeaf | ParticleSim::FlagWinged | ParticleSim::FlagMoth;
+		moth.GroundZ = gsLeafPlane.z;
+		moth.Growth = spin;
+		moth.Opacity = 1.0;
+		moth.Extra = float4(footstep.Position, orbit);
+		Particles[slot] = moth;
+		return;
+	}
+	if (kind == ParticleSim::LeafKindDragonfly) {
+		float3 centre = footstep.Position;
+		centre.z = max(gsLeafPlane.z + dot(gsLeafPlane.xy, centre.xy), footstep.WaterZ) + footstep.Clearance;
+		float range = lerp(40.0, 100.0, ParticleSim::Hash(footstep.Seed, 77u));
+		float3 bodyColor = r7 < 0.55 ? float3(0.1, 0.35, 0.75) : float3(0.85, 0.4, 0.08);
+
+		ParticleSim::Particle dragonfly = (ParticleSim::Particle)0;
+		dragonfly.Position = centre + float3(radial * sqrt(r2) * range * 0.5, lerp(-6.0, 6.0, r3));
+		dragonfly.Velocity = float3(radial * 20.0, 0.0);
+		dragonfly.Lifetime = min(lerp(18.0, 30.0, r6), ParticleSim::LeafMaxAge() - 0.5);
+		dragonfly.Color = Color::Albedo(ColorManagement::DiffuseToWorking(bodyColor * lerp(0.85, 1.15, r5)));
+		dragonfly.Size = lerp(3.0, 3.8, r8);
+		dragonfly.Type = ParticleSim::TypeLeaf | ParticleSim::FlagDragonfly;
+		dragonfly.GroundZ = gsLeafPlane.z;
+		dragonfly.Growth = angle;
+		dragonfly.Opacity = 1.0;
+		dragonfly.Extra = float4(centre, range);
+		Particles[slot] = dragonfly;
 		return;
 	}
 	if (kind == ParticleSim::LeafKindFirefly) {

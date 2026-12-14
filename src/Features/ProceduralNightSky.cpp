@@ -468,16 +468,19 @@ void ProceduralNightSky::SetupResources()
 
 	GetAuroraVS();
 	GetAuroraPS();
+	GetAuroraEvaluatePS();
 }
 
 void ProceduralNightSky::ClearShaderCache()
 {
 	auroraVS = nullptr;
 	auroraPS = nullptr;
+	auroraEvaluatePS = nullptr;
 	shaderCompileFailed = false;
 
 	GetAuroraVS();
 	GetAuroraPS();
+	GetAuroraEvaluatePS();
 }
 
 ID3D11VertexShader* ProceduralNightSky::GetAuroraVS()
@@ -503,6 +506,49 @@ ID3D11PixelShader* ProceduralNightSky::GetAuroraPS()
 		shaderCompileFailed = !auroraPS;
 	}
 	return auroraPS.get();
+}
+
+ID3D11PixelShader* ProceduralNightSky::GetAuroraEvaluatePS()
+{
+	if (!auroraEvaluatePS && !shaderCompileFailed) {
+		std::vector<std::pair<const char*, const char*>> defines = { { "AURORA_EVALUATE", nullptr } };
+		if (globals::features::terrainBlending.loaded)
+			defines.push_back({ "TERRAIN_BLENDING", nullptr });
+		auroraEvaluatePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\ProceduralNightSky\\AuroraPS.hlsl", defines, "ps_5_0")));
+		shaderCompileFailed = !auroraEvaluatePS;
+	}
+	return auroraEvaluatePS.get();
+}
+
+Texture2D* ProceduralNightSky::GetAuroraTexture(uint32_t a_screenWidth, uint32_t a_screenHeight)
+{
+	const uint32_t width = std::max((a_screenWidth + 1) / 2, 1u);
+	const uint32_t height = std::max((a_screenHeight + 1) / 2, 1u);
+	if (auroraTexture && auroraTexture->desc.Width == width && auroraTexture->desc.Height == height)
+		return auroraTexture.get();
+
+	D3D11_TEXTURE2D_DESC desc{};
+	desc.Width = width;
+	desc.Height = height;
+	desc.MipLevels = 1;
+	desc.ArraySize = 1;
+	desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	desc.SampleDesc.Count = 1;
+	desc.Usage = D3D11_USAGE_DEFAULT;
+	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+	auroraTexture = eastl::make_unique<Texture2D>(desc, "ProceduralNightSky::Aurora");
+
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+	srvDesc.Format = desc.Format;
+	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+	srvDesc.Texture2D.MipLevels = 1;
+	auroraTexture->CreateSRV(srvDesc);
+
+	D3D11_RENDER_TARGET_VIEW_DESC rtvDesc{};
+	rtvDesc.Format = desc.Format;
+	rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+	auroraTexture->CreateRTV(rtvDesc);
+	return auroraTexture.get();
 }
 
 void ProceduralNightSky::PostPostLoad()
@@ -622,7 +668,9 @@ void ProceduralNightSky::DrawAurora()
 
 	auto vertexShader = GetAuroraVS();
 	auto pixelShader = GetAuroraPS();
-	if (!vertexShader || !pixelShader)
+	auto evaluateShader = GetAuroraEvaluatePS();
+	auto graphicsState = globals::game::graphicsState;
+	if (!vertexShader || !pixelShader || !evaluateShader || !graphicsState)
 		return;
 
 	auto mainTarget = renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]];
@@ -633,18 +681,14 @@ void ProceduralNightSky::DrawAurora()
 	D3D11_TEXTURE2D_DESC textureDesc{};
 	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
 
+	auto aurora = GetAuroraTexture(graphicsState->screenWidth, graphicsState->screenHeight);
+
 	Effects11Util::D3D11FullStateBackup backup;
 	backup.Save(context);
 
 	auto profiler = globals::profiler;
 	profiler->BeginPass("ProceduralNightSky::Aurora");
 
-	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(textureDesc.Width), static_cast<float>(textureDesc.Height) });
-	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
-	context->RSSetViewports(1, &viewport);
-
-	context->OMSetRenderTargets(1, REX::W32::AsReal(&mainTarget.RTV), nullptr);
-	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
 	context->OMSetDepthStencilState(depthStencilState.get(), 0);
 	context->RSSetState(rasterizerState.get());
 	context->IASetInputLayout(nullptr);
@@ -655,11 +699,26 @@ void ProceduralNightSky::DrawAurora()
 	context->VSSetShader(vertexShader, nullptr, 0);
 	context->PSSetConstantBuffers(5, 2, sharedBuffers);
 	context->PSSetConstantBuffers(12, 1, &perFrame);
-	context->PSSetShaderResources(0, 1, &sceneDepth);
 	ID3D11SamplerState* sampler = linearSampler.get();
 	context->PSSetSamplers(0, 1, &sampler);
-	context->PSSetShader(pixelShader, nullptr, 0);
 
+	const D3D11_VIEWPORT evaluateViewport{ 0.0f, 0.0f, static_cast<float>(aurora->desc.Width), static_cast<float>(aurora->desc.Height), 0.0f, 1.0f };
+	context->RSSetViewports(1, &evaluateViewport);
+	ID3D11RenderTargetView* auroraRTV = aurora->rtv.get();
+	context->OMSetRenderTargets(1, &auroraRTV, nullptr);
+	context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+	context->PSSetShaderResources(0, 1, &sceneDepth);
+	context->PSSetShader(evaluateShader, nullptr, 0);
+	context->Draw(3, 0);
+
+	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(textureDesc.Width), static_cast<float>(textureDesc.Height) });
+	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
+	context->RSSetViewports(1, &viewport);
+	context->OMSetRenderTargets(1, REX::W32::AsReal(&mainTarget.RTV), nullptr);
+	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
+	ID3D11ShaderResourceView* compositeViews[2] = { sceneDepth, aurora->srv.get() };
+	context->PSSetShaderResources(0, 2, compositeViews);
+	context->PSSetShader(pixelShader, nullptr, 0);
 	context->Draw(3, 0);
 
 	profiler->EndPass();

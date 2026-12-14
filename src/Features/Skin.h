@@ -105,6 +105,11 @@ struct Skin : Feature
 		float StartSweat = 0.75f;
 		float FullSweat = 0.15f;
 		float4 WetParams{ 512.0f, 0.7f, 10.0f, 4.0f };
+		bool GearWetness = true;      ///< Clothing, armour and hair soak in rain and water, then dry.
+		float GearSoakTime = 30.0f;   ///< Seconds of steady rain until gear is soaked.
+		float GearDryTime = 120.0f;   ///< Seconds soaked gear takes to dry.
+		float GearDarkening = 1.5f;   ///< How much soaked gear darkens.
+		float GearGloss = 0.55f;      ///< Sheen of the water film on soaked gear.
 		/// Mod folder that receives material files saved by the editor; empty means the game's Data folder.
 		std::string MaterialOutputFolder;
 		float EyelidShadow = 0.6f;    ///< How much the lids darken the eyeball towards its upper and lower edge.
@@ -137,9 +142,10 @@ struct Skin : Feature
 		float4 debugParams;    ///< x: debug view (1 face weights, 2 wrinkle normal change, 3 crease amount, 4 mesh position, 5 shape correction); y: expression blood flow strength, heads only.
 		float4 condition;      ///< The actor's skin condition: x flush, y pallor, z frostbite, each 0-1.
 		float4 wrinkleParams;  ///< Heads: x wrinkle strength, 0 without a wrinkle map; y crease strength; z crease density. Bodies with a body map: x shape correction strength; w detail tiles per mesh unit and UV tile.
+		float4 gearParams;     ///< Darkening, gloss, patch noise scale, enabled.
 	};
 	static_assert(sizeof(SkinData) == 144);
-	static_assert(sizeof(PerGeometryData) == 336);
+	static_assert(sizeof(PerGeometryData) == 352);
 
 	/// Facial animation reduced to one weight per wrinkle layer, each 0-1, in `SkinWrinkles` layer order.
 	struct FaceWeights
@@ -211,6 +217,22 @@ private:
 		float externalSweat = 0.0f;
 		float externalWet = 0.0f;
 		uint32_t frameCount = 0;
+		float4 gearOutput{ 0, 0, 0, 0 };
+		double clock = 0.0;
+		float soak = 0.0f;
+		float gearWater = 0.0f;
+		float gearDepth = 0.0f;
+		float skyTimer = 0.0f;
+		bool openSky = false;
+		bool skyKnown = false;
+	};
+	struct GearWeather
+	{
+		uint32_t frame = UINT32_MAX;
+		uint32_t picks = 0;
+		float rain = 0.0f;
+		float wetness = 0.0f;
+		double clock = 0.0;
 	};
 	struct Editor
 	{
@@ -275,6 +297,7 @@ private:
 	std::unordered_map<std::string, bool> conventionResources;
 	static constexpr std::array<std::string_view, 2> ConventionSuffixes{ "_rfaos.dds", "_wet.dds" };
 	std::unordered_map<uint32_t, ActorWetnessCacheEntry> actorWetnessMap;
+	GearWeather gearWeather;
 	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, SkinMaterials::TextureCount> pendingViews;
 	ID3D11ShaderResourceView* pendingSubsurface = nullptr;
 	ID3D11ShaderResourceView* pendingWrinkles = nullptr;
@@ -350,7 +373,8 @@ private:
 	void DrawEditorDialogs();
 	void DrawGlobalSettings();
 	float GetWaterHeight(const RE::TESObjectREFR* a_ref, const RE::NiPoint3& a_pos);
-	float4 GetWetness(RE::BSGeometry* a_geometry);
+	float4 GetWetness(RE::BSGeometry* a_geometry, bool a_gear = false);
+	void UpdateGearWetness(RE::Actor* a_actor, ActorWetnessCacheEntry& a_entry, bool a_inWater, float a_depth, float a_positionZ);
 	/// Reads the owning actor's final expression, modifier and phoneme values; cached per actor per frame.
 	FaceWeights GetFaceWeights(RE::BSGeometry* a_geometry);
 	struct FaceWeightsCacheEntry

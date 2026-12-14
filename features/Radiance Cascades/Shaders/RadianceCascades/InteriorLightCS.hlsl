@@ -11,11 +11,11 @@ StructuredBuffer<uint> CellInfo : register(t1);
 StructuredBuffer<LightLimitFix::Light> Lights : register(t2);  // by slot
 StructuredBuffer<uint> SlotKeys : register(t3);
 StructuredBuffer<uint> BrickLights : register(t4);
-StructuredBuffer<uint> CellVisibility : register(t5);   // per cell, kVisibilityWords words: each brick light's arriving share, four bits
-StructuredBuffer<uint> CellAlbedo : register(t6);       // RGB9E5
-StructuredBuffer<LightCone> Cones : register(t7);       // by slot
-StructuredBuffer<uint> CellBounce : register(t8);       // last frame's gather, RGB9E5
-StructuredBuffer<uint> CellInstance : register(t9);     // instance + 1 of the mesh covering the cell
+StructuredBuffer<uint> CellVisibility : register(t5);  // per cell, kVisibilityWords words: each brick light's arriving share, four bits
+StructuredBuffer<uint> CellAlbedo : register(t6);  // RGB9E5
+StructuredBuffer<LightCone> Cones : register(t7);  // by slot
+StructuredBuffer<uint> CellBounce : register(t8);     // last frame's gather, RGB9E5
+StructuredBuffer<uint> CellInstance : register(t9);   // instance + 1 of the mesh covering the cell
 StructuredBuffer<float4> InstanceEmit : register(t10);  // rgb the material's emit colour, w its glow map's index into TextureAlbedo
 StructuredBuffer<float4> TextureAlbedo : register(t11);
 StructuredBuffer<uint> CellSun : register(t12);  // per cell, the sun's share reaching each side, a byte each
@@ -25,7 +25,8 @@ RWStructuredBuffer<uint> VoxelStats : register(u1);    // debug counters, bound 
 
 groupshared uint gSlot[kBrickLights];  // slot + 1, 0 for an entry whose light is gone
 
-[numthreads(kBrickCells, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+[numthreads(kBrickCells, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
 	const uint brick = gid.x;
 	const float3 brickMin = GridOrigin + (float3)UnpackBrick(BrickCoords[brick]) * kBrickSize;
 	if (gi < kBrickLights) {

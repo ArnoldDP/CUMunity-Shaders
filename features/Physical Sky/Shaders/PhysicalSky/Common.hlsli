@@ -713,8 +713,10 @@ Texture2D<float4> TexSkyTail : register(t66);
 	{
 		if (ViewAtmosphere::Enabled())
 			return color;
-		const float4 apSample = SampleAp(viewDir, pxCoord, dist, sampSv);
-		color = color * apSample.w + apSample.xyz;
+		if (!SharedData::InMapMenu) {
+			const float4 apSample = SampleAp(viewDir, pxCoord, dist, sampSv);
+			color = color * apSample.w + apSample.xyz;
+		}
 
 		if (!SharedData::PostWaterComposite)
 			return CompositeVolumetricClouds(color, pxCoord);
@@ -726,8 +728,10 @@ Texture2D<float4> TexSkyTail : register(t66);
 	{
 		if (ViewAtmosphere::Enabled())
 			return color;
-		const float4 apSample = SampleAp(skyCoord, dist, GetApShadow(uint2(screenPos)), sampSv);
-		color = color * apSample.w + apSample.xyz;
+		if (!SharedData::InMapMenu) {
+			const float4 apSample = SampleAp(skyCoord, dist, GetApShadow(uint2(screenPos)), sampSv);
+			color = color * apSample.w + apSample.xyz;
+		}
 
 		if (!SharedData::PostWaterComposite)
 			return CompositeVolumetricCloudsUv(color, screenUv, sampSv);

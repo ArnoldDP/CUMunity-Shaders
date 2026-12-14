@@ -9,17 +9,27 @@ RWStructuredBuffer<ParticleSim::Particle> Particles : register(u0);
 
 Texture2D<float> ZenithDepth : register(t1);
 
+bool ZenithOccluderDepth(float3 positionMS, out float occluderDepth)
+{
+	float gap;
+	uint2 dims;
+	const bool captured = Skylighting::SampleZenith(ZenithDepth, positionMS, gap, dims);
+	occluderDepth = Skylighting::ZenithProject(positionMS).z - gap;
+	return captured;
+}
+
 bool SolidRoofAt(float3 position, out float roofZ, out float2 roofSlope)
 {
 	roofZ = 0.0;
 	roofSlope = 0.0;
 	const float reach = 12.0;
 	float3 relative = position - FrameBuffer::CameraPosAdjust.xyz;
-	float depth, centre, east, west, north, south, unused;
-	if (!Skylighting::SampleZenith(ZenithDepth, relative, depth, centre) || !Skylighting::SampleZenith(ZenithDepth, relative + float3(reach, 0.0, 0.0), unused, east) ||
-		!Skylighting::SampleZenith(ZenithDepth, relative - float3(reach, 0.0, 0.0), unused, west) || !Skylighting::SampleZenith(ZenithDepth, relative + float3(0.0, reach, 0.0), unused, north) ||
-		!Skylighting::SampleZenith(ZenithDepth, relative - float3(0.0, reach, 0.0), unused, south))
+	float centre, east, west, north, south;
+	if (!ZenithOccluderDepth(relative, centre) || !ZenithOccluderDepth(relative + float3(reach, 0.0, 0.0), east) ||
+		!ZenithOccluderDepth(relative - float3(reach, 0.0, 0.0), west) || !ZenithOccluderDepth(relative + float3(0.0, reach, 0.0), north) ||
+		!ZenithOccluderDepth(relative - float3(0.0, reach, 0.0), south))
 		return false;
+	float depth = Skylighting::ZenithProject(relative).z;
 	float depthPerUnit = (Skylighting::ZenithProject(relative + float3(0.0, 0.0, 64.0)).z - depth) / 64.0;
 	if (abs(depthPerUnit) < 1e-7)
 		return false;
@@ -56,6 +66,84 @@ void SimulateGnat(inout ParticleSim::Particle particle, uint index, float3 force
 		particle.Velocity *= 70.0 / speed;
 	particle.Position += particle.Velocity * deltaTime;
 	particle.Extra.xyz += force * 0.05;
+}
+
+void SimulateBird(inout ParticleSim::Particle particle, uint index)
+{
+	float deltaTime = ParticleSim::DeltaTime;
+	float phase = ParticleSim::Hash(index, asuint(particle.GroundZ)) * 6.28318530718;
+	if (particle.Extra.w > 0.0) {
+		float2 offset = particle.Position.xy - particle.Extra.xy;
+		float angle = atan2(offset.y, offset.x) + particle.Growth * deltaTime;
+		float2 direction;
+		sincos(angle, direction.y, direction.x);
+		particle.Position = float3(particle.Extra.xy + direction * particle.Extra.w, particle.Extra.z + sin(particle.Age * 0.35 + phase) * 60.0);
+		particle.Velocity = float3(float2(-direction.y, direction.x) * particle.Growth * particle.Extra.w, 0.0);
+	} else {
+		particle.Position += particle.Velocity * deltaTime;
+		particle.Position.z += sin(particle.Age * 1.3 + phase) * 6.0 * deltaTime;
+	}
+}
+
+void SimulateButterfly(inout ParticleSim::Particle particle, uint index, float3 force)
+{
+	float deltaTime = ParticleSim::DeltaTime;
+	float seed = ParticleSim::Hash(index, asuint(particle.GroundZ));
+	float phase = seed * 6.28318530718;
+	float time = particle.Age;
+	float heading = phase + time * 0.25 + (sin(time * 0.7 + phase * 1.7) + 0.6 * sin(time * 1.9 + phase * 4.1)) * 1.4;
+	float speed = 28.0 + 14.0 * sin(time * 0.9 + phase * 2.3);
+	bool water;
+	float ground = ParticleSim::LeafSurfaceZ(particle, water);
+	float hoverZ = ground + particle.Growth + sin(time * 0.6 + phase) * 10.0;
+	float beat = sin(time * ParticleSim::ButterflyWingBeat + seed * 114.0);
+	float climb = clamp((hoverZ - particle.Position.z) * 1.2, -30.0, 30.0);
+	float3 target = float3(float2(cos(heading), sin(heading)) * speed + ParticleSim::Wind * ParticleSim::LeafWind * 0.3, climb);
+	particle.Velocity = lerp(particle.Velocity, target, 1.0 - exp(-3.0 * deltaTime)) + force;
+	particle.Position += particle.Velocity * deltaTime;
+	particle.Position.z = max(particle.Position.z + beat * 20.0 * deltaTime, ground + 3.0);
+}
+
+void SimulateMoth(inout ParticleSim::Particle particle, uint index, float3 force)
+{
+	float deltaTime = ParticleSim::DeltaTime;
+	float seed = ParticleSim::Hash(index, asuint(particle.GroundZ));
+	float phase = seed * 6.28318530718;
+	float time = particle.Age;
+	uint salt = asuint(ParticleSim::Time);
+	float3 jitter = float3(ParticleSim::Hash(index, salt + 21u), ParticleSim::Hash(index, salt + 22u), ParticleSim::Hash(index, salt + 23u)) * 2.0 - 1.0;
+	float3 toCentre = particle.Extra.xyz - particle.Position;
+	float distance = max(length(toCentre), 1e-3);
+	float3 inward = toCentre / distance;
+	float2 around = float2(-inward.y, inward.x);
+	float aroundLength = length(around);
+	around = aroundLength > 1e-3 ? around / aroundLength : float2(1.0, 0.0);
+	float orbit = particle.Extra.w * (0.7 + 0.5 * sin(time * 0.9 + phase * 3.0));
+	float3 target = float3(around * particle.Growth * lerp(35.0, 60.0, frac(seed * 7.1)), sin(time * 2.3 + phase * 5.0) * 18.0) + inward * (distance - orbit) * 2.5 + jitter * 30.0;
+	particle.Velocity = lerp(particle.Velocity, target, 1.0 - exp(-5.0 * deltaTime)) + jitter * 180.0 * deltaTime + force;
+	float speed = length(particle.Velocity);
+	if (speed > 90.0)
+		particle.Velocity *= 90.0 / speed;
+	particle.Position += particle.Velocity * deltaTime;
+	if (distance < 6.0)
+		particle.Position -= inward * (6.0 - distance);
+}
+
+void SimulateDragonfly(inout ParticleSim::Particle particle, uint index, float3 force)
+{
+	float deltaTime = ParticleSim::DeltaTime;
+	float seed = ParticleSim::Hash(index, asuint(particle.GroundZ));
+	float period = lerp(1.2, 2.4, frac(seed * 5.3));
+	uint leg = (uint)(particle.Age / period + seed * 10.0) * 0x9E3779B9u + index;
+	float3 offset = float3(ParticleSim::Hash(leg, 1u) * 2.0 - 1.0, ParticleSim::Hash(leg, 2u) * 2.0 - 1.0, (ParticleSim::Hash(leg, 3u) * 2.0 - 1.0) * 0.12) * particle.Extra.w;
+	float3 target = (particle.Extra.xyz + offset - particle.Position) * 4.0;
+	float speed = length(target);
+	if (speed > 260.0)
+		target *= 260.0 / speed;
+	particle.Velocity = lerp(particle.Velocity, target, 1.0 - exp(-6.0 * deltaTime)) + force;
+	particle.Position += particle.Velocity * deltaTime;
+	if (dot(particle.Velocity.xy, particle.Velocity.xy) > 225.0)
+		particle.Growth = atan2(particle.Velocity.y, particle.Velocity.x);
 }
 
 void SimulatePollen(inout ParticleSim::Particle particle, uint index, float3 force)
@@ -103,6 +191,10 @@ void SimulateFirefly(inout ParticleSim::Particle particle, uint index)
 
 void SimulateLeaf(inout ParticleSim::Particle particle, uint index, float3 force)
 {
+	if (particle.Type & ParticleSim::FlagBird) {
+		SimulateBird(particle, index);
+		return;
+	}
 	if (particle.Age >= ParticleSim::LeafMaxAge()) {
 		particle.Lifetime = 0.0;
 		return;
@@ -113,6 +205,18 @@ void SimulateLeaf(inout ParticleSim::Particle particle, uint index, float3 force
 	}
 	if (particle.Type & ParticleSim::FlagPollen) {
 		SimulatePollen(particle, index, force);
+		return;
+	}
+	if (particle.Type & ParticleSim::FlagMoth) {
+		SimulateMoth(particle, index, force);
+		return;
+	}
+	if (particle.Type & ParticleSim::FlagWinged) {
+		SimulateButterfly(particle, index, force);
+		return;
+	}
+	if (particle.Type & ParticleSim::FlagDragonfly) {
+		SimulateDragonfly(particle, index, force);
 		return;
 	}
 	if (particle.Type & ParticleSim::FlagFirefly) {

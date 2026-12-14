@@ -1,6 +1,5 @@
 #include "HiZOcclusion.h"
 
-#include "Features/HiZOcclusion/LampShadows.h"
 #include "Features/TerrainBlending.h"
 #include "Menu.h"
 #include "ShaderCache.h"
@@ -20,8 +19,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	HiZOcclusion::Settings,
 	enableHiZCulling,
 	sunShadowCulling,
-	staggeredSunShadows,
-	lampShadowReuse)
+	staggeredSunShadows)
 
 #define I18N_KEY_PREFIX "feature.hiz_occlusion."
 
@@ -239,14 +237,6 @@ void HiZOcclusion::DrawSettings()
 	}
 	if (!SunCascades::Installed()) {
 		ImGui::TextDisabled("%s", T(TKEY("sun_cascades_unavailable"), "Not available on this game version."));
-	}
-
-	ImGui::Checkbox(T(TKEY("lamp_shadow_reuse"), "Shadow Reuse"), &settings.lampShadowReuse);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("lamp_shadow_reuse_tooltip"), "Lamps and sun shadows keep a copy of the shadows cast by objects that never move while the view stands still.\nOnly moving objects are redrawn each frame."));
-	}
-	if (!LampShadows::Installed()) {
-		ImGui::TextDisabled("%s", T(TKEY("lamp_shadow_reuse_unavailable"), "Not available while another mod caches lamp shadows."));
 	}
 
 	ImGui::Spacing();
@@ -574,9 +564,7 @@ void HiZOcclusion::Reset()
 	// sun cascades reset on load
 	if (globals::state->IsMainOrLoadingMenuOpen()) {
 		SunCascades::Reset();
-		LampShadows::Reset();
 	}
-	LampShadows::OnFrame();
 
 	{
 		std::lock_guard<std::mutex> lock(threadVectorsMutex);

@@ -47,6 +47,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	MultiBounce,
 	InteriorLayer,
 	InteriorStrength,
+	InteriorHalfRate,
 	InteriorScreenReach,
 	InteriorAmbientBounce,
 	E11AOScale,
@@ -353,6 +354,9 @@ void RadianceCascades::DrawSettings()
 	ImGui::Checkbox(T(TKEY("interior_enabled"), "Interior Layer"), &settings.InteriorLayer);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("interior_enabled_tooltip"), "Indoors, lights the scene from the cell's own geometry, so light from lamps, fires and windows reaches what is off screen."));
+	ImGui::Checkbox(T(TKEY("interior_half_rate"), "Half-Rate Interior Update"), &settings.InteriorHalfRate);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("interior_half_rate_tooltip"), "Relights the interior voxels every other frame, halving their cost. Light changes show one frame later."));
 	ImGui::SliderFloat(T(TKEY("interior_strength"), "Interior Strength"), &settings.InteriorStrength, 0.0f, 10.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("interior_strength_tooltip"), "Brightness of light arriving from off screen indoors."));
@@ -737,6 +741,9 @@ void RadianceCascades::DrawInteriorVoxels(bool a_reset)
 		interiorVoxels.Reset();
 	}
 	if (!interiorVoxels.Update(RE::TES::GetSingleton()->interiorCell)) {
+		return;
+	}
+	if (!a_reset && !interiorVoxels.WarmThisFrame() && settings.InteriorHalfRate && (globals::state->frameCount & 1u) != 0) {
 		return;
 	}
 	interiorVoxels.Relight(settings.MultiBounce, globals::features::interiorSun.IsActiveInteriorSun());

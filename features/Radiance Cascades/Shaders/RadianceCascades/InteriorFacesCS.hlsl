@@ -157,7 +157,8 @@ float3 Spread(int3 cellCoord, uint solid, float3 n, float3 own)
 	return sum / count;
 }
 
-[numthreads(kBrickCells, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+[numthreads(kBrickCells, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
 	const uint brick = gid.x;
 	const uint cell = brick * kBrickCells + gi;
 	const uint info = CellInfo[cell];
@@ -183,8 +184,8 @@ float3 Spread(int3 cellCoord, uint solid, float3 n, float3 own)
 	DestBounce[cell * kCellSides + 1] = PackRadiance(b1);
 }
 
-	// the listed sides' links, one thread each, before the rounds
-	[numthreads(kSpreadThreads, 1, 1)] void links(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+// the listed sides' links, one thread each, before the rounds
+[numthreads(kSpreadThreads, 1, 1)] void links(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 {
 	const uint entry = (gid.y * kListWidth + gid.x) * kSpreadThreads + gi;
 	if (entry >= ListCount.Load(24)) {
@@ -206,7 +207,8 @@ float3 Spread(int3 cellCoord, uint solid, float3 n, float3 own)
 }
 
 // the listed sides, one thread each, through the links: the same sum as main
-[numthreads(kSpreadThreads, 1, 1)] void spreadList(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+[numthreads(kSpreadThreads, 1, 1)] void spreadList(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
 	const uint entry = (gid.y * kListWidth + gid.x) * kSpreadThreads + gi;
 	if (entry >= ListCount.Load(24)) {
 		return;

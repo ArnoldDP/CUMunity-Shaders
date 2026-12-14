@@ -285,9 +285,9 @@ void Skylighting::Prepass()
 	if (globals::state->isMapMenuOpen)
 		return;
 
-	bool interior = true;
+	bool interior = Util::IsInterior();
 
-	if (auto sky = globals::game::sky)
+	if (auto sky = globals::game::sky; !interior && sky)
 		interior = sky->mode.get() != RE::Sky::Mode::kFull;
 
 	if (interior)
