@@ -5,6 +5,8 @@
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
+#include "Profiler.h"
+#include "Utils/ColorSpace.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Form.h"
 #include "Utils/Format.h"
@@ -134,12 +136,13 @@ void PhysicalFire::RebuildProfiles()
 		}
 	}
 	selectedProfile = std::min(selectedProfile, profiles.empty() ? 0 : profiles.size() - 1);
-	placerStatusDirty = true;
+	placerValuesDirty = true;
 }
 
 void PhysicalFire::Reload()
 {
 	auto newLibrary = FireProfiles::Load();
+	auto newPlacer = FireLightPlacer::Load();
 
 	const std::scoped_lock lock(dataMutex);
 	RestoreRecords();
@@ -181,22 +184,26 @@ void PhysicalFire::Reload()
 	for (const auto& light : unresolvedLights)
 		logger::warn("[Physical Fire] No record for {}", light);
 
-	placer = FireLightPlacer::Load([this](std::string_view a_light, const std::vector<std::string>& a_models, double& a_baseFade) {
-		std::string editorId;
-		const RE::FormID form = a_light.empty() ? 0 : ResolvePlacerLight(a_light, editorId);
-		if (const auto match = matchByForm.find(form); match != matchByForm.end())
-			a_baseFade = matches[match->second].original.fade;
-		else if (const auto* record = form ? RE::TESForm::LookupByID<RE::TESObjectLIGH>(form) : nullptr)
-			a_baseFade = record->fade;
-		return matcher.Classify(form, editorId, &a_models);
-	});
+	// Light Placer lights resolve again against the new configs and rules on their next frame.
+	placer = std::move(newPlacer);
+	++placerGeneration;
 	rulePlacerCounts.assign(library.rules.size(), 0);
-	for (const auto& config : placer.files) {
-		for (const auto& light : config.lights)
-			++rulePlacerCounts[light.assignment.rule];
+	placerFireLights = 0;
+	std::unordered_set<std::string_view> fireFiles;
+	for (auto& [key, lights] : placer.lights) {
+		for (auto& light : lights) {
+			std::string editorId;
+			const RE::FormID form = light.light.empty() ? 0 : ResolvePlacerLight(light.light, editorId);
+			light.assignment = matcher.Classify(form, editorId, &light.models);
+			if (!light.assignment || light.assignment->exclude)
+				continue;
+			++rulePlacerCounts[light.assignment->rule];
+			++placerFireLights;
+			fireFiles.insert(std::string_view(key).substr(0, key.find('|')));
+		}
 	}
-	placerStatusDirty = true;
-	placerMessage.clear();
+	placerFireFiles = fireFiles.size();
+	logger::info("[Physical Fire] {} Light Placer fire lights in {} of {} configs", placerFireLights, placerFireFiles, placer.files);
 }
 
 RE::FormID PhysicalFire::ResolvePlacerLight(std::string_view a_light, std::string& a_editorId) const
@@ -230,6 +237,263 @@ std::vector<FireProfiles::LightValues> PhysicalFire::DeriveAll() const
 	for (const auto& profile : profiles)
 		values.push_back(FireProfiles::Derive(profile));
 	return values;
+}
+
+float PhysicalFire::PlacerBaseFade(const PlacedLight& a_light)
+{
+	// Light Placer reads the record each time it writes, so this follows Physical Fire's record changes.
+	if (a_light.config->fade > 0.0f)
+		return a_light.config->fade;
+	return a_light.record ? a_light.record->fade : 0.0f;
+}
+
+float PhysicalFire::PlacerBaseSize(const PlacedLight& a_light)
+{
+	// Mirrors Light Placer's LightData::GetSize.
+	float size = a_light.config->size > 0.0f ? a_light.config->size : (a_light.record ? a_light.record->data.fov : 0.0f);
+	if (size >= 50.0f)
+		size = 1.414f;
+	return std::clamp(size, 0.01f, 50.0f);
+}
+
+void PhysicalFire::ResolvePlacedLight(PlacedLight& a_entry, std::string_view a_config, std::string_view a_light)
+{
+	a_entry.generation = placerGeneration;
+	a_entry.config = nullptr;
+	a_entry.recordFire = false;
+	a_entry.fadeOffset = 0.0f;
+	a_entry.applied = false;
+
+	auto* niLight = a_entry.light.get();
+	const auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
+	a_entry.record = RE::TESForm::LookupByID<RE::TESObjectLIGH>(runtimeData->lighFormId);
+	if (!a_entry.record)
+		return;
+	// A negative light darkens its surroundings; it isn't a flame.
+	const auto& diffuse = runtimeData->diffuse;
+	if (a_entry.record->data.flags.any(RE::TES_LIGHT_FLAGS::kNegative) || runtimeData->fade < 0.0f || diffuse.red < 0.0f || diffuse.green < 0.0f || diffuse.blue < 0.0f)
+		return;
+
+	// The mesh picks between entries that place the same light on different models.
+	std::string model;
+	for (RE::NiAVObject* object = niLight; object; object = object->parent) {
+		if (auto* ref = object->GetUserData()) {
+			auto* base = ref->GetBaseObject();
+			if (auto* tesModel = base ? base->As<RE::TESModel>() : nullptr)
+				model = FireProfiles::NormalizeModelPath(tesModel->GetModel());
+			break;
+		}
+	}
+
+	const auto* config = placer.Find(a_config, a_light, model);
+	if (config && config->assignment && !config->assignment->exclude && config->assignment->profile < placerValues.size())
+		a_entry.config = config;
+}
+
+void PhysicalFire::ApplyPlacedLight(PlacedLight& a_entry, bool a_linearLighting)
+{
+	auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(a_entry.light.get());
+	const auto& assignment = *a_entry.config->assignment;
+	const auto& value = placerValues[assignment.profile];
+
+	if (!a_entry.applied) {
+		a_entry.placerCutoff = runtimeData->cutoffOverride;
+		a_entry.placerSize = runtimeData->size;
+		a_entry.placerDiffuse = runtimeData->diffuse;
+		a_entry.placerFlags = runtimeData->flags.underlying() & (static_cast<std::uint32_t>(LightLimitFix::LightFlags::InverseSquare) | static_cast<std::uint32_t>(LightLimitFix::LightFlags::Linear));
+		a_entry.scale = a_entry.placerSize / PlacerBaseSize(a_entry);
+		a_entry.applied = true;
+	} else {
+		// A value that isn't the one Physical Fire wrote is a new write from Light Placer: emittance or a colour keyframe.
+		if (runtimeData->diffuse != a_entry.diffuse)
+			a_entry.placerDiffuse = runtimeData->diffuse;
+		if (runtimeData->cutoffOverride != a_entry.cutoff)
+			a_entry.placerCutoff = runtimeData->cutoffOverride;
+		if (runtimeData->size != a_entry.size)
+			a_entry.placerSize = runtimeData->size;
+	}
+
+	// Light Placer's fade is its base fade times the reference scale, its global fade multiplier and the animation.
+	// The gain turns that base into the profile's fade. Light Limit Fix shades with the working colour times the fade
+	// and sizes the light from the fade over the cut-off, so a gain on the working colour and the inverse gain on the
+	// cut-off give the light and the radius the fade times the gain would.
+	const float baseFade = PlacerBaseFade(a_entry);
+	const float gain = baseFade > 0.0f ? std::max(value.fade * assignment.flames / baseFade, 1e-6f) : 1.0f;
+	RE::NiColor color(value.color[0] / 255.0f, value.color[1] / 255.0f, value.color[2] / 255.0f);
+	for (float* channel : { &color.red, &color.green, &color.blue }) {
+		// Mirrors LinearLighting::LightColorToWorking, which decodes the colour from sRGB; its gamut change is linear.
+		*channel = a_linearLighting ? Util::ColorSpace::LinearToSRGB(gain * Util::ColorSpace::SRGBToLinear(*channel)) : gain * *channel;
+	}
+	float cutoff = value.cutoff / gain;
+	// Light Limit Fix reads a cut-off of exactly 1 as "no override".
+	if (cutoff == 1.0f)
+		cutoff = std::nextafter(1.0f, 2.0f);
+
+	runtimeData->diffuse = color;
+	runtimeData->cutoffOverride = cutoff;
+	runtimeData->size = value.size * a_entry.scale;
+	runtimeData->flags.set(LightLimitFix::LightFlags::InverseSquare);
+	runtimeData->flags.reset(LightLimitFix::LightFlags::Linear);
+
+	a_entry.diffuse = runtimeData->diffuse;
+	a_entry.cutoff = runtimeData->cutoffOverride;
+	a_entry.size = runtimeData->size;
+}
+
+void PhysicalFire::ResolveRecordLight(PlacedLight& a_entry, RE::TESObjectLIGH* a_record)
+{
+	a_entry.config = nullptr;
+	a_entry.recordFire = true;
+	a_entry.record = a_record;
+	a_entry.fadeOffset = 0.0f;
+	a_entry.applied = false;
+
+	auto* niLight = a_entry.light.get();
+	RE::TESObjectREFR* ref = nullptr;
+	for (RE::NiAVObject* object = niLight; object && !ref; object = object->parent)
+		ref = object->GetUserData();
+	// Only the light's own placement carries an offset meant for it.
+	if (!ref || ref->GetBaseObject() != a_record)
+		return;
+	if (const auto* lightData = ref->extraList.GetByType<RE::ExtraLightData>())
+		a_entry.fadeOffset = lightData->data.fade;
+}
+
+void PhysicalFire::ApplyOffsetLight(PlacedLight& a_entry)
+{
+	auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(a_entry.light.get());
+	// The record holds the profile's fade, and the engine builds the placement's fade from it plus the offset,
+	// times its flicker. The engine writes it from the game thread, so this runs right before Light Limit Fix reads it.
+	const float target = a_entry.record->fade;
+	const float baseFade = target + a_entry.fadeOffset;
+
+	if (!a_entry.applied) {
+		a_entry.placerFade = runtimeData->fade;
+		a_entry.baseFade = baseFade;
+		a_entry.applied = true;
+	} else {
+		if (a_entry.baseFade != 0.0f && baseFade != 0.0f)
+			a_entry.placerFade *= baseFade / a_entry.baseFade;
+		a_entry.baseFade = baseFade;
+		if (runtimeData->fade != a_entry.fade)
+			a_entry.placerFade = runtimeData->fade;
+	}
+
+	runtimeData->fade = a_entry.baseFade != 0.0f ? a_entry.placerFade * (target / a_entry.baseFade) : target;
+	a_entry.fade = runtimeData->fade;
+}
+
+void PhysicalFire::RestorePlacedLight(PlacedLight& a_entry)
+{
+	if (!a_entry.applied)
+		return;
+	a_entry.applied = false;
+	auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(a_entry.light.get());
+	if (!a_entry.config) {
+		// A record fire: only its fade was changed.
+		const float baseFade = a_entry.record->fade + a_entry.fadeOffset;
+		if (runtimeData->fade == a_entry.fade)
+			runtimeData->fade = a_entry.baseFade != 0.0f ? a_entry.placerFade * (baseFade / a_entry.baseFade) : a_entry.placerFade;
+		return;
+	}
+	if (runtimeData->diffuse == a_entry.diffuse)
+		runtimeData->diffuse = a_entry.placerDiffuse;
+	if (runtimeData->cutoffOverride == a_entry.cutoff)
+		runtimeData->cutoffOverride = a_entry.placerCutoff;
+	if (runtimeData->size == a_entry.size)
+		runtimeData->size = a_entry.placerSize;
+	runtimeData->flags.reset(LightLimitFix::LightFlags::InverseSquare, LightLimitFix::LightFlags::Linear);
+	runtimeData->flags.set(static_cast<LightLimitFix::LightFlags>(a_entry.placerFlags));
+}
+
+void PhysicalFire::Prepass()
+{
+	auto* shadowSceneNode = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr;
+	if (!shadowSceneNode || !dataLoaded)
+		return;
+
+	globals::profiler->BeginPass("PhysicalFire::SceneLights");
+	UpdateSceneLights(*shadowSceneNode);
+	globals::profiler->EndPass();
+}
+
+void PhysicalFire::UpdateSceneLights(RE::ShadowSceneNode& a_shadowSceneNode)
+{
+	const std::scoped_lock lock(dataMutex);
+	fireReach = {};
+
+	// Light Placer fires follow the records: physical while the records are, restored with them.
+	if (!recordsApplied) {
+		for (auto& [light, entry] : placedLights)
+			RestorePlacedLight(entry);
+		placedLights.clear();
+		placedFires = 0;
+		offsetFires = 0;
+		return;
+	}
+
+	if (placerValuesDirty) {
+		placerValues = DeriveAll();
+		placerValuesDirty = false;
+	}
+
+	placedFires = 0;
+	offsetFires = 0;
+	const bool linearLighting = globals::features::linearLighting.IsLinearLightingActive();
+	const auto visit = [&](const RE::NiPointer<RE::BSLight>& a_light) {
+		auto* niLight = a_light ? a_light->light.get() : nullptr;
+		if (!niLight)
+			return;
+		auto it = placedLights.find(niLight);
+		if (it == placedLights.end() || it->second.generation != placerGeneration) {
+			if (it != placedLights.end())
+				RestorePlacedLight(it->second);
+			const auto parsed = FireLightPlacer::ParseLightName(niLight->name.c_str());
+			// Any other light is a record light; only matched fires are tracked.
+			RE::TESObjectLIGH* record = nullptr;
+			if (!parsed) {
+				const auto formId = LLFCommon::RuntimeLightDataExt::Get(niLight)->lighFormId;
+				if (const auto match = formId ? matchByForm.find(formId) : matchByForm.end(); match != matchByForm.end())
+					record = matches[match->second].light;
+			}
+			if (!parsed && !record) {
+				if (it != placedLights.end())
+					placedLights.erase(it);
+				return;
+			}
+			if (it == placedLights.end())
+				it = placedLights.emplace(niLight, PlacedLight{ .light = RE::NiPointer<RE::NiLight>(niLight) }).first;
+			it->second.generation = placerGeneration;
+			if (parsed)
+				ResolvePlacedLight(it->second, parsed->first, parsed->second);
+			else
+				ResolveRecordLight(it->second, record);
+		}
+		auto& entry = it->second;
+		if (entry.config || entry.recordFire) {
+			// Light Limit Fix wrote this radius last frame; it is what every pixel and shadow map in reach pays for.
+			const float radius = LLFCommon::RuntimeLightDataExt::Get(niLight)->radius;
+			++fireReach.lights;
+			fireReach.shadowLights += a_light->IsShadowLight() ? 1 : 0;
+			fireReach.radiusSum += radius;
+			fireReach.radiusMax = std::max(fireReach.radiusMax, radius);
+		}
+		if (entry.config) {
+			ApplyPlacedLight(entry, linearLighting);
+			++placedFires;
+		} else if (entry.fadeOffset != 0.0f) {
+			ApplyOffsetLight(entry);
+			++offsetFires;
+		}
+	};
+	for (const auto& light : a_shadowSceneNode.GetRuntimeData().activeLights)
+		visit(light);
+	for (const auto& light : a_shadowSceneNode.GetRuntimeData().activeShadowLights)
+		visit(light);
+
+	// An entry holding the only reference left belongs to a light Light Placer has let go.
+	if ((++placerFrame & 0xFF) == 0)
+		std::erase_if(placedLights, [](const auto& a_entry) { return a_entry.second.light->GetRefCount() == 1; });
 }
 
 void PhysicalFire::RestoreRecords()
@@ -297,7 +561,7 @@ void PhysicalFire::DrawSettings()
 	if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled))
 		QueueApply(false);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::TextUnformatted(T(TKEY("enabled_tooltip"), "Writes real-world brightness, colour and flame size into the light records of matched fires. Turning it off restores their original values."));
+		ImGui::TextUnformatted(T(TKEY("enabled_tooltip"), "Gives matched fires real-world brightness, colour and flame size, in their light records and in Light Placer's lights. Turning it off restores their original values."));
 	}
 
 	const auto& linearLighting = globals::features::linearLighting;
@@ -414,7 +678,7 @@ void PhysicalFire::DrawProfileEditor()
 		const std::string key = existing != profileOverrides.end() ? existing.key() : name;
 		profileOverrides[key] = FireProfiles::WriteProfile(edited);
 		profiles[selectedProfile] = edited;
-		placerStatusDirty = true;
+		placerValuesDirty = true;
 		QueueApply(false);
 	}
 
@@ -446,51 +710,20 @@ void PhysicalFire::DrawProfileEditor()
 		ImGui::TextColored(WarningColor(), "%s", T(TKEY("cutoff_clamped"), "Light Limit Fix can't cut off at this level for this colour, so the cut-off is clamped."));
 	if (profiles[selectedProfile].estimate)
 		ImGui::TextColored(MutedColor(), "%s", T(TKEY("estimate"), "Estimate: this brightness is not measured."));
-	ImGui::TextColored(MutedColor(), "%s", T(TKEY("cell_reload_note"), "Lights already in the scene keep their old values until their cell reloads."));
+	ImGui::TextColored(MutedColor(), "%s", T(TKEY("cell_reload_note"), "Record lights already in the scene keep their old values until their cell reloads; Light Placer lights change at once."));
 }
 
 void PhysicalFire::DrawLightPlacerSection()
 {
 	const std::scoped_lock lock(dataMutex);
 	ImGui::SeparatorText(T(TKEY("light_placer"), "Light Placer"));
-	ImGui::TextWrapped("%s", T(TKEY("light_placer_note"), "Light Placer lights set their own colour and brightness, so record changes can't reach them. Converting writes copies of their configs with physical values for the fire lights."));
-
-	const auto values = DeriveAll();
-	if (placerStatusDirty && ImGui::GetTime() - placerCheckTime > 0.5) {
-		placerStatus = FireLightPlacer::Check(placer, values);
-		placerStatusDirty = false;
-		placerCheckTime = ImGui::GetTime();
-	}
-
-	const auto& theme = Menu::GetSingleton()->GetTheme();
-	ImGui::Text(T(TKEY("light_placer_found"), "Fire lights: %zu, in %zu of %zu config files"), placerStatus.lights, placer.files.size(), placer.scanned);
-	if (placer.files.empty())
+	if (placer.files == 0) {
+		ImGui::TextColored(MutedColor(), "%s", T(TKEY("light_placer_none"), "No Light Placer configs found."));
 		return;
-	if (placerStatus.outdated > 0)
-		ImGui::TextColored(WarningColor(), T(TKEY("light_placer_outdated"), "%zu files need converting."), placerStatus.outdated);
-	if (placerStatus.notInstalled > 0)
-		ImGui::TextColored(WarningColor(), T(TKEY("light_placer_not_installed"), "%zu converted files aren't installed yet."), placerStatus.notInstalled);
-	if (placerStatus.current == placer.files.size())
-		ImGui::TextColored(theme.StatusPalette.SuccessColor, "%s", T(TKEY("light_placer_current"), "Every converted file is installed and matches the current profiles."));
-
-	if (Util::Button(T(TKEY("light_placer_convert"), "Convert Light Placer Configs"))) {
-		std::vector<std::string> errors;
-		const auto written = FireLightPlacer::Write(placer, values, errors);
-		placerMessage = I18n::GetSingleton()->Format(TKEY("light_placer_written"), { { "count", std::to_string(written) }, { "path", std::string(FireLightPlacer::OutputPath) } },
-			"Output holds {count} converted files: {path}");
-		for (const auto& error : errors)
-			placerMessage += "\n" + error;
-		placerStatusDirty = true;
-		placerCheckTime = -1.0;
 	}
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::TextUnformatted(T(TKEY("light_placer_convert_tooltip"), "Writes converted copies to Data\\SKSE\\Plugins\\CommunityShaders\\PhysicalFire\\Output, laid out like a mod. Converting again is always safe: converted values don't depend on the file's old ones."));
-	}
-	if (!placerMessage.empty())
-		ImGui::TextWrapped("%s", placerMessage.c_str());
-	if (placerStatus.current < placer.files.size())
-		ImGui::TextColored(MutedColor(), "%s", T(TKEY("light_placer_install"), "Copy the contents of Output into a new mod and place it after every mod with Light Placer configs, including generated output. It then replaces the originals at the same paths."));
-	ImGui::TextColored(MutedColor(), "%s", T(TKEY("light_placer_persist"), "Converted configs stay physical while installed, whatever this feature's settings; disable that mod to go back. They also hide later changes to their sources: after updating or regenerating a Light Placer mod, disable the converted mod, restart and convert again."));
+	ImGui::Text(T(TKEY("light_placer_found"), "Fire lights: %zu, in %zu of %zu config files"), placerFireLights, placerFireFiles, placer.files);
+	ImGui::Text(T(TKEY("light_placer_in_scene"), "Light Placer fires in the scene: %zu"), placedFires);
+	ImGui::TextColored(MutedColor(), "%s", T(TKEY("light_placer_note"), "Light Placer builds its lights from its own configs, so Physical Fire adjusts them in memory each frame. Profile changes reach them at once, their flicker keeps its shape, and their configs are never edited."));
 }
 
 void PhysicalFire::DrawDebugSection()
@@ -550,6 +783,17 @@ void PhysicalFire::DrawDebugSection()
 			ImGui::TextColored(WarningColor(), "%s", error.c_str());
 	}
 
+	ImGui::SeparatorText(T(TKEY("debug_placer"), "Light Placer"));
+	const auto placedWithFire = std::ranges::count_if(placedLights, [](const auto& a_entry) { return a_entry.second.config != nullptr; });
+	ImGui::Text(T(TKEY("debug_placer_tracked"), "Light Placer fires seen: %zu, adjusted last frame: %zu"), static_cast<std::size_t>(placedWithFire), placedFires);
+	ImGui::Text(T(TKEY("debug_offset_fires"), "Record fires with a placement fade offset dropped last frame: %zu"), offsetFires);
+
+	ImGui::SeparatorText(T(TKEY("debug_reach"), "Fire Reach"));
+	ImGui::Text(T(TKEY("debug_reach_lights"), "Fire lights in the scene: %zu, casting shadows: %zu"), fireReach.lights, fireReach.shadowLights);
+	if (fireReach.lights > 0)
+		ImGui::Text(T(TKEY("debug_reach_radius"), "Reach: %.1f m on average, %.1f m at most"), fireReach.radiusSum / static_cast<float>(fireReach.lights) / UnitsPerMetre, fireReach.radiusMax / UnitsPerMetre);
+	ImGui::TextWrapped("%s", T(TKEY("debug_reach_note"), "How far Light Limit Fix lets each fire light reach. Every pixel within reach shades the light, and a shadow-casting fire renders everything within reach into its shadow map. The pass's own cost shows as PhysicalFire::SceneLights in the performance overlay."));
+
 	ImGui::SeparatorText(T(TKEY("debug_nearby"), "Lights Near the Camera"));
 	ImGui::TextWrapped("%s", T(TKEY("debug_nearby_note"), "Intensity is worked out from each light's live colour and fade at Point Light Mult 1.0. Vanilla-falloff lights have no single candela; their value, marked ~, is the strongest point source they match."));
 
@@ -605,7 +849,12 @@ void PhysicalFire::DrawDebugSection()
 		entry.name = record ? Util::GetFormEditorID(record) : std::string();
 		if (entry.name.empty())
 			entry.name = record ? Util::FormIdToSpid(record->GetFormID()) : niLight->name.c_str();
-		if (record) {
+		if (FireLightPlacer::ParseLightName(niLight->name.c_str())) {
+			// A Light Placer light takes its profile from its config, whatever its record's rule says.
+			const auto placed = placedLights.find(niLight);
+			if (placed != placedLights.end() && placed->second.config && placed->second.config->assignment->profile < profiles.size())
+				entry.profile = I18n::GetSingleton()->Format(TKEY("debug_placer_profile"), { { "profile", profiles[placed->second.config->assignment->profile].name } }, "{profile} (Light Placer)");
+		} else if (record) {
 			if (const auto match = matchByForm.find(record->GetFormID()); match != matchByForm.end() && matches[match->second].profile < profiles.size())
 				entry.profile = profiles[matches[match->second].profile].name;
 		}

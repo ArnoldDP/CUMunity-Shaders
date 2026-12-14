@@ -16,8 +16,19 @@
  * since the values only mean candela under it. Lights already built from a record keep their old values
  * until their cell reloads. Records no rule matches, and negative lights, are never touched.
  *
- * Light Placer lights set their own values, so the same rules drive a converter (FireLightPlacer) that
- * writes physical copies of their configs for the user to install as a mod.
+ * Light Placer builds its lights from its own configs, so record edits can't reach them. Each frame, right
+ * before Light Limit Fix gathers the lights, Physical Fire gives every Light Placer light a rule makes a fire
+ * the profile's colour, cut-off and size (see FireLightPlacer). Light Placer rewrites the fade every frame from
+ * the game thread, which runs alongside rendering, so a fade written over it would lose to Light Placer's on
+ * some frames. The fade stays Light Placer's, with its flicker, keyframes, dimming and reference scale, and the
+ * profile's fade over Light Placer's base fade goes into the colour and the cut-off, which Light Placer sets
+ * once. Light Limit Fix then shades and sizes the light as if the fade carried it. Turning the feature off puts
+ * back what Light Placer wrote.
+ *
+ * A placed record fire can carry a fade offset (XLIG) that the engine adds to the record's fade, tuned for the
+ * original value: on a physical record it can push the fade below zero and switch the fire off. The same pass
+ * drops the offset from those placements, rewriting the engine's flickered fade right before Light Limit Fix
+ * reads it.
  */
 struct PhysicalFire : Feature
 {
@@ -56,6 +67,13 @@ struct PhysicalFire : Feature
 	/** @brief Loads profiles and rules, matches light records and applies the profiles to them. */
 	virtual void DataLoaded() override;
 
+	/**
+	 * @brief Runs UpdateSceneLights as the PhysicalFire::SceneLights pass of the performance overlay. Physical
+	 *        Fire comes right before Light Limit Fix in the feature list, so this runs just before it gathers
+	 *        the lights.
+	 */
+	virtual void Prepass() override;
+
 private:
 	/** @brief A record's values before Physical Fire wrote to it. */
 	struct Original
@@ -75,6 +93,36 @@ private:
 		std::size_t rule = 0;
 		float flames = 1.0f;
 		Original original;
+	};
+
+	/**
+	 * @brief A light in the scene Physical Fire adjusts each frame, with what its source wrote and what Physical
+	 *        Fire wrote over it: a Light Placer fire (`config` set), or a placed record fire with a fade offset.
+	 */
+	struct PlacedLight
+	{
+		RE::NiPointer<RE::NiLight> light;                      ///< held so the entry can't outlive its light, nor a new light reuse its address
+		std::uint32_t generation = 0;                          ///< placerGeneration the entry was resolved against
+		const FireLightPlacer::ConfigLight* config = nullptr;  ///< the Light Placer config light a rule makes a fire
+		RE::TESObjectLIGH* record = nullptr;
+		float fadeOffset = 0.0f;  ///< a record fire's placement fade offset; zero leaves the light alone
+		bool recordFire = false;  ///< built from a record a rule matched, rather than by Light Placer
+		bool applied = false;
+
+		// What Light Placer, or the engine for a record fire, wrote.
+		float placerFade = 0.0f;  ///< a record fire's fade; a Light Placer light's fade is never written
+		float placerCutoff = 0.0f;
+		float placerSize = 0.0f;
+		RE::NiColor placerDiffuse;
+		std::uint32_t placerFlags = 0;  ///< Light Placer's InverseSquare and Linear bits
+		float baseFade = 0.0f;          ///< the fade placerFade was built from: the record fade plus the offset
+		float scale = 1.0f;             ///< the reference scale Light Placer gave the size
+
+		// What Physical Fire last wrote.
+		float fade = 0.0f;  ///< record fires only
+		float cutoff = 0.0f;
+		float size = 0.0f;
+		RE::NiColor diffuse;
 	};
 
 	/** @brief Profile values the user edited, as JSON keyed by profile name, laid over the file values. */
@@ -105,6 +153,38 @@ private:
 	 */
 	RE::FormID ResolvePlacerLight(std::string_view a_light, std::string& a_editorId) const;
 
+	/**
+	 * @brief Writes the profiles over the Light Placer fires and offset record fires in the scene, or puts back
+	 *        their own values when inactive, and counts the fires' reach for the Debug section.
+	 */
+	void UpdateSceneLights(RE::ShadowSceneNode& a_shadowSceneNode);
+
+	/** @brief The fade a Light Placer light was built from: its config's, else its record's current one. */
+	static float PlacerBaseFade(const PlacedLight& a_light);
+
+	/** @brief The size a Light Placer light was built from, before reference scale, as Light Placer clamps it. */
+	static float PlacerBaseSize(const PlacedLight& a_light);
+
+	/** @brief Finds the config light a Light Placer light came from and whether a rule makes it a fire. Caller holds dataMutex. */
+	void ResolvePlacedLight(PlacedLight& a_entry, std::string_view a_config, std::string_view a_light);
+
+	/**
+	 * @brief Writes a fire profile over a Light Placer light, keeping Light Placer's latest values to put back.
+	 *        Caller holds dataMutex.
+	 * @param a_linearLighting Whether Linear Lighting decodes light colours from sRGB this frame, which decides
+	 *        how a brightness gain goes into the colour.
+	 */
+	void ApplyPlacedLight(PlacedLight& a_entry, bool a_linearLighting);
+
+	/** @brief Finds a record fire's placement and its fade offset. */
+	static void ResolveRecordLight(PlacedLight& a_entry, RE::TESObjectLIGH* a_record);
+
+	/** @brief Drops a record fire's placement fade offset, keeping the engine's flicker. */
+	static void ApplyOffsetLight(PlacedLight& a_entry);
+
+	/** @brief Puts back what Light Placer or the engine wrote, where Physical Fire's values are still in place. */
+	static void RestorePlacedLight(PlacedLight& a_entry);
+
 	void DrawProfileEditor();
 	void DrawLightPlacerSection();
 
@@ -120,10 +200,25 @@ private:
 	std::unordered_map<std::string, RE::FormID> lightsByEditorId;  ///< lowercase editor ID of every light record
 
 	FireLightPlacer::Configs placer;
-	FireLightPlacer::Status placerStatus;
-	bool placerStatusDirty = true;
-	double placerCheckTime = -1.0;
-	std::string placerMessage;  ///< outcome of the last conversion
+	std::size_t placerFireLights = 0;  ///< config lights a rule makes fires
+	std::size_t placerFireFiles = 0;   ///< configs holding at least one
+	std::uint32_t placerGeneration = 0;
+	std::unordered_map<RE::NiLight*, PlacedLight> placedLights;
+	std::vector<FireProfiles::LightValues> placerValues;  ///< DeriveAll() as of the last profile change
+	bool placerValuesDirty = true;
+	std::uint32_t placerFrame = 0;
+	std::size_t placedFires = 0;  ///< Light Placer fires adjusted in the last frame
+	std::size_t offsetFires = 0;  ///< record fires whose placement fade offset was dropped in the last frame
+
+	/** @brief The fire lights the renderer used last frame, and how far Light Limit Fix let them reach. */
+	struct FireReach
+	{
+		std::size_t lights = 0;
+		std::size_t shadowLights = 0;
+		float radiusSum = 0.0f;  ///< game units
+		float radiusMax = 0.0f;  ///< game units
+	};
+	FireReach fireReach;
 	mutable std::mutex dataMutex;
 
 	std::atomic<bool> dataLoaded = false;

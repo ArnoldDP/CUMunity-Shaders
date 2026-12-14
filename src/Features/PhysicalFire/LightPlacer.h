@@ -3,83 +3,59 @@
 #include "RuleMatcher.h"
 
 /**
- * @brief Converts Light Placer configs so their fire lights carry profile values.
+ * @brief What Physical Fire needs to know about Light Placer's configs to adjust its lights in memory.
  *
- * Light Placer lights take colour, fade, size, cut-off and flags from their config rather than their light
- * record, so record edits can't reach them. The converter writes copies of the configs that hold fire lights
- * to Output, at the same paths under LightPlacer, with each fire light's colour, fade, size and cut-off set
- * from its profile, the inverse-square flag on and the linear-colour flag off (the colour is sRGB, like a
- * record's). Fade animation keys scale with the fade, so flicker keeps its shape. Negative lights and lights
- * an exclude rule matches are copied unchanged, like every non-fire light. Installed as a mod after the source
- * mods, the copies replace the originals. Values are absolute, so converting a converted file changes nothing:
- * a config is current exactly when converting it gives the file the game loads.
+ * Light Placer builds its lights from its own configs, so record edits can't reach them. It names each light
+ * "LP_Light[<config>|<light>]#<n>", where <config> is the config's path under Data\LightPlacer without ".json"
+ * and <light> is the config's "light" value, and writes the light's flags, cut-off, record, colour, size and fade
+ * where Light Limit Fix reads them every frame (LLFCommon::RuntimeLightDataExt). Physical Fire looks up the fade
+ * and size each light was built from in its config, and scales what Light Placer writes by the ratio between the
+ * profile's values and those. Light Placer animates fade by writing a fresh value from its keyframes or the
+ * record's flicker each time, so scaling each new value keeps the animation's shape.
  */
 namespace FireLightPlacer
 {
 	/** @brief Folder Light Placer reads its configs from. */
 	inline constexpr std::string_view ConfigPath = "Data\\LightPlacer";
-	/** @brief Folder the converted configs go to, laid out like a mod's root. */
-	inline constexpr std::string_view OutputPath = "Data\\SKSE\\Plugins\\CommunityShaders\\PhysicalFire\\Output";
+	/** @brief Start of the name Light Placer gives each light it builds. */
+	inline constexpr std::string_view LightNamePrefix = "LP_Light[";
 
-	/** @brief A Light Placer light a rule assigned to a profile. */
-	struct Light
+	/** @brief A light one config entry places. */
+	struct ConfigLight
 	{
-		std::size_t entry = 0;  ///< index in the config's top-level array
-		std::size_t light = 0;  ///< index in that entry's "lights" array
-		FireProfiles::Assignment assignment;
-		double baseFade = 1.0;  ///< the record's fade, which Light Placer uses when the config gives none
+		std::string light;                                   ///< the config's "light" value
+		std::vector<std::string> models;                     ///< normalized mesh paths; empty for entries placed by form ID
+		float fade = -1.0f;                                  ///< negative when the config leaves it to the record
+		float size = -1.0f;                                  ///< negative when the config leaves it to the record
+		std::optional<FireProfiles::Assignment> assignment;  ///< set by Physical Fire once the rules are built
 	};
 
-	/** @brief A config file holding at least one fire light. */
-	struct Config
-	{
-		std::filesystem::path relative;  ///< path under LightPlacer
-		std::string text;                ///< the file the game loads, normalized for comparison
-		nlohmann::ordered_json document;
-		std::vector<Light> lights;
-	};
-
-	/** @brief Every Light Placer config holding fire lights. */
+	/** @brief Every light in the Light Placer configs, by config and light value. */
 	struct Configs
 	{
-		std::vector<Config> files;
-		std::size_t scanned = 0;  ///< config files read
+		std::unordered_map<std::string, std::vector<ConfigLight>> lights;  ///< keyed by Key()
+		std::size_t files = 0;
 		std::vector<std::string> errors;
+
+		/**
+		 * @brief The light a config places on a mesh.
+		 * @param a_config The config's path under Data\LightPlacer, with or without ".json".
+		 * @param a_light The config's "light" value.
+		 * @param a_model The normalized mesh the light is on, or empty.
+		 * @return The entry naming the mesh, else the first entry with that light, else nullptr.
+		 */
+		const ConfigLight* Find(std::string_view a_config, std::string_view a_light, std::string_view a_model) const;
 	};
 
-	/** @brief How the converted configs relate to what the game loads. */
-	struct Status
-	{
-		std::size_t current = 0;       ///< the game loads the converted file for the current profiles
-		std::size_t notInstalled = 0;  ///< converted in Output, but the game loads another version
-		std::size_t outdated = 0;      ///< needs converting: never converted, or the source or a profile changed
-		std::size_t lights = 0;        ///< fire lights across all configs
-	};
+	/** @brief Lookup key for a config path, with or without ".json", and a light value, case-insensitive. */
+	std::string Key(std::string_view a_config, std::string_view a_light);
+
+	/** @brief Reads every config under Data\LightPlacer. */
+	Configs Load();
 
 	/**
-	 * @brief Decides a Light Placer light.
-	 * @param a_light The config's "light" value: an editor ID, "Plugin.esp|0xID", or empty.
-	 * @param a_models The entry's normalized mesh paths.
-	 * @param a_baseFade Set to the record's fade, for lights whose config gives none.
+	 * @brief Splits a Light Placer light's name into its config path and light value.
+	 * @return Nothing when the name isn't one Light Placer gives.
 	 */
-	using Classifier = std::function<std::optional<FireProfiles::Assignment>(std::string_view a_light, const std::vector<std::string>& a_models, double& a_baseFade)>;
-
-	/** @brief Reads every config under LightPlacer and keeps the ones with fire lights. Game thread. */
-	Configs Load(const Classifier& a_classify);
-
-	/**
-	 * @brief The converted text of a config.
-	 * @param a_config The config.
-	 * @param a_values Values per profile, indexed like Assignment::profile.
-	 */
-	std::string Convert(const Config& a_config, std::span<const FireProfiles::LightValues> a_values);
-
-	/** @brief Compares each config's conversion with the file the game loads and with Output. */
-	Status Check(const Configs& a_configs, std::span<const FireProfiles::LightValues> a_values);
-
-	/**
-	 * @brief Writes every converted config to Output.
-	 * @return How many files Output holds for the current profiles.
-	 */
-	std::size_t Write(const Configs& a_configs, std::span<const FireProfiles::LightValues> a_values, std::vector<std::string>& a_errors);
+	std::optional<std::pair<std::string_view, std::string_view>> ParseLightName(std::string_view a_name);
 }

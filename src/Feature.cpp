@@ -14,6 +14,7 @@
 #include "Features/ExponentialHeightFog.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
+#include "Features/EyeShading.h"
 #include "Features/FurShells.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
@@ -34,19 +35,20 @@
 #include "Features/NightEye.h"
 #include "Features/ParticleSim.h"
 #include "Features/PerformanceOverlay.h"
+#include "Features/PhysicalFire.h"
 #include "Features/PhysicalSky.h"
+#include "Features/PhysicalWater.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralLightning.h"
 #include "Features/ProceduralNightSky.h"
+#include "Features/RadianceCascades.h"
+#include "Features/RadianceReflections.h"
 #include "Features/RainRefraction.h"
 #include "Features/Rainbows.h"
 #include "Features/ReverseZ.h"
-#include "Features/RadianceCascades.h"
-#include "Features/RadianceReflections.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
-#include "Features/PhysicalFire.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
@@ -63,8 +65,6 @@
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterCustomization.h"
-#include "Features/PhysicalWater.h"
-#include "Features/EyeShading.h"
 #include "Features/WaterEffects.h"
 #include "Features/WetnessEffects.h"
 #include "Features/WindFeature.h"
@@ -230,6 +230,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::screenSpaceShadows,
 		&globals::features::extendedMaterials,
 		&globals::features::wetnessEffects,
+		&globals::features::physicalFire,  // its Prepass must run before Light Limit Fix's, which gathers the lights
 		&globals::features::lightLimitFix,
 		&globals::features::dynamicCubemaps,
 		&globals::features::cloudShadows,
@@ -241,7 +242,6 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::radianceReflections,
 		&globals::features::skylighting,
 		&globals::features::skySync,
-		&globals::features::physicalFire,
 		&globals::features::terrainBlending,
 		&globals::features::terrainHelper,
 		&globals::features::vanillaFresnel,
