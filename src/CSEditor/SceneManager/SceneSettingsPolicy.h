@@ -18,7 +18,7 @@ namespace SceneSettingsPolicy
 		{ "InteriorSun", "GlobalDirectionalIntensity" },
 		{ "InteriorSun", "GlobalVolumetricIntensity" },
 		// Rewrites light records; a per-scene value would only reach lights built after it
-		{ "PhysicalFire" },
+		{ "CandelaConverter" },
 		{ "PhysicalSky", "enableAllExteriorCells" },
 		{ "PhysicalSky", "forceEnableAllInteriorCells" },
 		{ "PhysicalSky", "fallbackZBottom" },

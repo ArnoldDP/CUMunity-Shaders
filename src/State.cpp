@@ -702,6 +702,7 @@ namespace
 
 	constexpr RenamedFeature kRenamedFeatures[] = {
 		{ "Footstep Particles", "Particle Simulation", "FootstepParticles", "ParticleSim" },
+		{ "Physical Fire", "Candela Converter", "PhysicalFire", "CandelaConverter" },
 	};
 
 	/** @brief Moves a renamed feature's saved settings and its Disable at Boot entry to the new names, keeping anything already saved under them. */

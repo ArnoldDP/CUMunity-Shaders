@@ -1,4 +1,4 @@
-#include "PhysicalFire.h"
+#include "CandelaConverter.h"
 
 #include "Features/LightLimitFix/Common.h"
 #include "Features/LinearLighting.h"
@@ -13,10 +13,10 @@
 #include "Utils/Game.h"
 #include "Utils/UI.h"
 
-#define I18N_KEY_PREFIX "feature.physical_fire."
+#define I18N_KEY_PREFIX "feature.candela_converter."
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-	PhysicalFire::Settings,
+	CandelaConverter::Settings,
 	Enabled)
 
 namespace
@@ -31,7 +31,7 @@ namespace
 	constexpr float NearbyRange = 40.0f;  // m
 	constexpr std::size_t MaxNearbyLights = 16;
 
-	/** @brief A spotlight's record FOV is its cone angle, so Physical Fire leaves it alone. */
+	/** @brief A spotlight's record FOV is its cone angle, so Candela Converter leaves it alone. */
 	bool IsSpotlight(std::uint32_t a_flags)
 	{
 		return (a_flags & (static_cast<std::uint32_t>(RE::TES_LIGHT_FLAGS::kSpotlight) | static_cast<std::uint32_t>(RE::TES_LIGHT_FLAGS::kSpotShadow))) != 0;
@@ -82,19 +82,19 @@ namespace
 	}
 }
 
-json PhysicalFire::GetProfileOverrides() const
+json CandelaConverter::GetProfileOverrides() const
 {
 	const std::scoped_lock lock(dataMutex);
 	return profileOverrides;
 }
 
-void PhysicalFire::SaveSettings(json& o_json)
+void CandelaConverter::SaveSettings(json& o_json)
 {
 	o_json = settings;
 	o_json[ProfilesKey] = GetProfileOverrides();
 }
 
-void PhysicalFire::LoadSettings(json& o_json)
+void CandelaConverter::LoadSettings(json& o_json)
 {
 	settings = o_json;
 	{
@@ -106,7 +106,7 @@ void PhysicalFire::LoadSettings(json& o_json)
 	QueueApply(false);
 }
 
-void PhysicalFire::RestoreDefaultSettings()
+void CandelaConverter::RestoreDefaultSettings()
 {
 	settings = {};
 	{
@@ -117,14 +117,14 @@ void PhysicalFire::RestoreDefaultSettings()
 	QueueApply(false);
 }
 
-void PhysicalFire::DataLoaded()
+void CandelaConverter::DataLoaded()
 {
 	Reload();
 	dataLoaded = true;
 	ApplyRecords();
 }
 
-void PhysicalFire::RebuildProfiles()
+void CandelaConverter::RebuildProfiles()
 {
 	profiles = library.profiles;
 	for (auto& profile : profiles) {
@@ -139,7 +139,7 @@ void PhysicalFire::RebuildProfiles()
 	placerValuesDirty = true;
 }
 
-void PhysicalFire::Reload()
+void CandelaConverter::Reload()
 {
 	auto newLibrary = FireProfiles::Load();
 	auto newPlacer = FireLightPlacer::Load();
@@ -180,9 +180,9 @@ void PhysicalFire::Reload()
 			++ruleMatchCounts[assignment->rule];
 		}
 	}
-	logger::info("[Physical Fire] Matched {} light records", matches.size());
+	logger::info("[Candela Converter] Matched {} light records", matches.size());
 	for (const auto& light : unresolvedLights)
-		logger::warn("[Physical Fire] No record for {}", light);
+		logger::warn("[Candela Converter] No record for {}", light);
 
 	// Light Placer lights resolve again against the new configs and rules on their next frame.
 	placer = std::move(newPlacer);
@@ -203,10 +203,10 @@ void PhysicalFire::Reload()
 		}
 	}
 	placerFireFiles = fireFiles.size();
-	logger::info("[Physical Fire] {} Light Placer fire lights in {} of {} configs", placerFireLights, placerFireFiles, placer.files);
+	logger::info("[Candela Converter] {} Light Placer fire lights in {} of {} configs", placerFireLights, placerFireFiles, placer.files);
 }
 
-RE::FormID PhysicalFire::ResolvePlacerLight(std::string_view a_light, std::string& a_editorId) const
+RE::FormID CandelaConverter::ResolvePlacerLight(std::string_view a_light, std::string& a_editorId) const
 {
 	RE::FormID form = 0;
 	if (const auto bar = a_light.find('|'); bar != std::string_view::npos) {
@@ -230,7 +230,7 @@ RE::FormID PhysicalFire::ResolvePlacerLight(std::string_view a_light, std::strin
 	return form;
 }
 
-std::vector<FireProfiles::LightValues> PhysicalFire::DeriveAll() const
+std::vector<FireProfiles::LightValues> CandelaConverter::DeriveAll() const
 {
 	std::vector<FireProfiles::LightValues> values;
 	values.reserve(profiles.size());
@@ -239,15 +239,15 @@ std::vector<FireProfiles::LightValues> PhysicalFire::DeriveAll() const
 	return values;
 }
 
-float PhysicalFire::PlacerBaseFade(const PlacedLight& a_light)
+float CandelaConverter::PlacerBaseFade(const PlacedLight& a_light)
 {
-	// Light Placer reads the record each time it writes, so this follows Physical Fire's record changes.
+	// Light Placer reads the record each time it writes, so this follows Candela Converter's record changes.
 	if (a_light.config->fade > 0.0f)
 		return a_light.config->fade;
 	return a_light.record ? a_light.record->fade : 0.0f;
 }
 
-float PhysicalFire::PlacerBaseSize(const PlacedLight& a_light)
+float CandelaConverter::PlacerBaseSize(const PlacedLight& a_light)
 {
 	// Mirrors Light Placer's LightData::GetSize.
 	float size = a_light.config->size > 0.0f ? a_light.config->size : (a_light.record ? a_light.record->data.fov : 0.0f);
@@ -256,7 +256,7 @@ float PhysicalFire::PlacerBaseSize(const PlacedLight& a_light)
 	return std::clamp(size, 0.01f, 50.0f);
 }
 
-void PhysicalFire::ResolvePlacedLight(PlacedLight& a_entry, std::string_view a_config, std::string_view a_light)
+void CandelaConverter::ResolvePlacedLight(PlacedLight& a_entry, std::string_view a_config, std::string_view a_light)
 {
 	a_entry.generation = placerGeneration;
 	a_entry.config = nullptr;
@@ -290,7 +290,7 @@ void PhysicalFire::ResolvePlacedLight(PlacedLight& a_entry, std::string_view a_c
 		a_entry.config = config;
 }
 
-void PhysicalFire::ApplyPlacedLight(PlacedLight& a_entry, bool a_linearLighting)
+void CandelaConverter::ApplyPlacedLight(PlacedLight& a_entry, bool a_linearLighting)
 {
 	auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(a_entry.light.get());
 	const auto& assignment = *a_entry.config->assignment;
@@ -304,7 +304,7 @@ void PhysicalFire::ApplyPlacedLight(PlacedLight& a_entry, bool a_linearLighting)
 		a_entry.scale = a_entry.placerSize / PlacerBaseSize(a_entry);
 		a_entry.applied = true;
 	} else {
-		// A value that isn't the one Physical Fire wrote is a new write from Light Placer: emittance or a colour keyframe.
+		// A value that isn't the one Candela Converter wrote is a new write from Light Placer: emittance or a colour keyframe.
 		if (runtimeData->diffuse != a_entry.diffuse)
 			a_entry.placerDiffuse = runtimeData->diffuse;
 		if (runtimeData->cutoffOverride != a_entry.cutoff)
@@ -340,7 +340,7 @@ void PhysicalFire::ApplyPlacedLight(PlacedLight& a_entry, bool a_linearLighting)
 	a_entry.size = runtimeData->size;
 }
 
-void PhysicalFire::ResolveRecordLight(PlacedLight& a_entry, RE::TESObjectLIGH* a_record)
+void CandelaConverter::ResolveRecordLight(PlacedLight& a_entry, RE::TESObjectLIGH* a_record)
 {
 	a_entry.config = nullptr;
 	a_entry.recordFire = true;
@@ -359,7 +359,7 @@ void PhysicalFire::ResolveRecordLight(PlacedLight& a_entry, RE::TESObjectLIGH* a
 		a_entry.fadeOffset = lightData->data.fade;
 }
 
-void PhysicalFire::ApplyOffsetLight(PlacedLight& a_entry)
+void CandelaConverter::ApplyOffsetLight(PlacedLight& a_entry)
 {
 	auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(a_entry.light.get());
 	// The record holds the profile's fade, and the engine builds the placement's fade from it plus the offset,
@@ -383,7 +383,7 @@ void PhysicalFire::ApplyOffsetLight(PlacedLight& a_entry)
 	a_entry.fade = runtimeData->fade;
 }
 
-void PhysicalFire::RestorePlacedLight(PlacedLight& a_entry)
+void CandelaConverter::RestorePlacedLight(PlacedLight& a_entry)
 {
 	if (!a_entry.applied)
 		return;
@@ -406,18 +406,18 @@ void PhysicalFire::RestorePlacedLight(PlacedLight& a_entry)
 	runtimeData->flags.set(static_cast<LightLimitFix::LightFlags>(a_entry.placerFlags));
 }
 
-void PhysicalFire::Prepass()
+void CandelaConverter::Prepass()
 {
 	auto* shadowSceneNode = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr;
 	if (!shadowSceneNode || !dataLoaded)
 		return;
 
-	globals::profiler->BeginPass("PhysicalFire::SceneLights");
+	globals::profiler->BeginPass("CandelaConverter::SceneLights");
 	UpdateSceneLights(*shadowSceneNode);
 	globals::profiler->EndPass();
 }
 
-void PhysicalFire::UpdateSceneLights(RE::ShadowSceneNode& a_shadowSceneNode)
+void CandelaConverter::UpdateSceneLights(RE::ShadowSceneNode& a_shadowSceneNode)
 {
 	const std::scoped_lock lock(dataMutex);
 	fireReach = {};
@@ -496,7 +496,7 @@ void PhysicalFire::UpdateSceneLights(RE::ShadowSceneNode& a_shadowSceneNode)
 		std::erase_if(placedLights, [](const auto& a_entry) { return a_entry.second.light->GetRefCount() == 1; });
 }
 
-void PhysicalFire::RestoreRecords()
+void CandelaConverter::RestoreRecords()
 {
 	if (!recordsApplied)
 		return;
@@ -511,7 +511,7 @@ void PhysicalFire::RestoreRecords()
 	recordsApplied = false;
 }
 
-void PhysicalFire::ApplyRecords()
+void CandelaConverter::ApplyRecords()
 {
 	const std::scoped_lock lock(dataMutex);
 	if (!settings.Enabled || !globals::features::linearLighting.IsLinearLightingActive()) {
@@ -537,7 +537,7 @@ void PhysicalFire::ApplyRecords()
 	recordsApplied = true;
 }
 
-void PhysicalFire::QueueApply(bool a_reload)
+void CandelaConverter::QueueApply(bool a_reload)
 {
 	if (a_reload)
 		reloadQueued = true;
@@ -556,7 +556,7 @@ void PhysicalFire::QueueApply(bool a_reload)
 	});
 }
 
-void PhysicalFire::DrawSettings()
+void CandelaConverter::DrawSettings()
 {
 	if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled))
 		QueueApply(false);
@@ -578,11 +578,11 @@ void PhysicalFire::DrawSettings()
 	if (Util::Button(T(TKEY("reload"), "Reload Profiles and Rules")))
 		QueueApply(true);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::TextUnformatted(T(TKEY("reload_tooltip"), "Rereads Data\\Shaders\\PhysicalFire\\Profiles\\*.json, Data\\Shaders\\PhysicalFire\\Rules\\*.json and the Light Placer configs, and matches lights again."));
+		ImGui::TextUnformatted(T(TKEY("reload_tooltip"), "Rereads Data\\Shaders\\CandelaConverter\\Profiles\\*.json, Data\\Shaders\\CandelaConverter\\Rules\\*.json and the Light Placer configs, and matches lights again."));
 	}
 }
 
-void PhysicalFire::DrawProfileEditor()
+void CandelaConverter::DrawProfileEditor()
 {
 	const std::scoped_lock lock(dataMutex);
 	ImGui::Text(T(TKEY("matched_records"), "Fire light records matched: %zu"), matches.size());
@@ -591,7 +591,7 @@ void PhysicalFire::DrawProfileEditor()
 		ImGui::TextColored(WarningColor(), T(TKEY("file_problems"), "%zu problems in the profile, rule and Light Placer files; the Debug section lists them."), problems);
 
 	if (profiles.empty()) {
-		ImGui::TextWrapped("%s", T(TKEY("no_profiles"), "No profiles loaded. Profiles go in Data\\Shaders\\PhysicalFire\\Profiles."));
+		ImGui::TextWrapped("%s", T(TKEY("no_profiles"), "No profiles loaded. Profiles go in Data\\Shaders\\CandelaConverter\\Profiles."));
 		return;
 	}
 
@@ -713,7 +713,7 @@ void PhysicalFire::DrawProfileEditor()
 	ImGui::TextColored(MutedColor(), "%s", T(TKEY("cell_reload_note"), "Record lights already in the scene keep their old values until their cell reloads; Light Placer lights change at once."));
 }
 
-void PhysicalFire::DrawLightPlacerSection()
+void CandelaConverter::DrawLightPlacerSection()
 {
 	const std::scoped_lock lock(dataMutex);
 	ImGui::SeparatorText(T(TKEY("light_placer"), "Light Placer"));
@@ -723,10 +723,10 @@ void PhysicalFire::DrawLightPlacerSection()
 	}
 	ImGui::Text(T(TKEY("light_placer_found"), "Fire lights: %zu, in %zu of %zu config files"), placerFireLights, placerFireFiles, placer.files);
 	ImGui::Text(T(TKEY("light_placer_in_scene"), "Light Placer fires in the scene: %zu"), placedFires);
-	ImGui::TextColored(MutedColor(), "%s", T(TKEY("light_placer_note"), "Light Placer builds its lights from its own configs, so Physical Fire adjusts them in memory each frame. Profile changes reach them at once, their flicker keeps its shape, and their configs are never edited."));
+	ImGui::TextColored(MutedColor(), "%s", T(TKEY("light_placer_note"), "Light Placer builds its lights from its own configs, so Candela Converter adjusts them in memory each frame. Profile changes reach them at once, their flicker keeps its shape, and their configs are never edited."));
 }
 
-void PhysicalFire::DrawDebugSection()
+void CandelaConverter::DrawDebugSection()
 {
 	Util::DebugSection section;
 	if (!section)
@@ -792,7 +792,7 @@ void PhysicalFire::DrawDebugSection()
 	ImGui::Text(T(TKEY("debug_reach_lights"), "Fire lights in the scene: %zu, casting shadows: %zu"), fireReach.lights, fireReach.shadowLights);
 	if (fireReach.lights > 0)
 		ImGui::Text(T(TKEY("debug_reach_radius"), "Reach: %.1f m on average, %.1f m at most"), fireReach.radiusSum / static_cast<float>(fireReach.lights) / UnitsPerMetre, fireReach.radiusMax / UnitsPerMetre);
-	ImGui::TextWrapped("%s", T(TKEY("debug_reach_note"), "How far Light Limit Fix lets each fire light reach. Every pixel within reach shades the light, and a shadow-casting fire renders everything within reach into its shadow map. The pass's own cost shows as PhysicalFire::SceneLights in the performance overlay."));
+	ImGui::TextWrapped("%s", T(TKEY("debug_reach_note"), "How far Light Limit Fix lets each fire light reach. Every pixel within reach shades the light, and a shadow-casting fire renders everything within reach into its shadow map. The pass's own cost shows as CandelaConverter::SceneLights in the performance overlay."));
 
 	ImGui::SeparatorText(T(TKEY("debug_nearby"), "Lights Near the Camera"));
 	ImGui::TextWrapped("%s", T(TKEY("debug_nearby_note"), "Intensity is worked out from each light's live colour and fade at Point Light Mult 1.0. Vanilla-falloff lights have no single candela; their value, marked ~, is the strongest point source they match."));

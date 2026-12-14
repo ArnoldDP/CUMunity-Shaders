@@ -5,6 +5,7 @@
 #include "Deferred.h"
 #include "Features/CSEditor.h"
 #include "Features/CameraFX.h"
+#include "Features/CandelaConverter.h"
 #include "Features/CapsuleShadows.h"
 #include "Features/CloudShadows.h"
 #include "Features/DetailMaps.h"
@@ -48,7 +49,6 @@
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
-#include "Features/PhysicalFire.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
@@ -113,7 +113,7 @@ namespace globals
 		Skylighting skylighting{};
 		TerrainVariation terrainVariation{};
 		SkySync skySync{};
-		PhysicalFire physicalFire{};
+		CandelaConverter candelaConverter{};
 		SubsurfaceScattering subsurfaceScattering{};
 		TerrainBlending terrainBlending{};
 		TerrainHelper terrainHelper{};

@@ -1,6 +1,6 @@
 #pragma once
 
-/** @brief Colour and brightness of thermal emitters, for Physical Fire's flame profiles. */
+/** @brief Colour and brightness of thermal emitters, for Candela Converter's flame profiles. */
 namespace Planckian
 {
 	/** @brief Lowest temperature the locus fit covers, in kelvin. */

@@ -93,7 +93,7 @@ FireLightPlacer::Configs FireLightPlacer::Load()
 	if (error)
 		configs.errors.push_back(std::format("{}: {}", ConfigPath, error.message()));
 
-	logger::info("[Physical Fire] Read {} Light Placer configs", configs.files);
+	logger::info("[Candela Converter] Read {} Light Placer configs", configs.files);
 	return configs;
 }
 

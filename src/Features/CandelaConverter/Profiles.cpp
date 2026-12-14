@@ -6,7 +6,7 @@
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
 
-#define I18N_KEY_PREFIX "feature.physical_fire."
+#define I18N_KEY_PREFIX "feature.candela_converter."
 
 namespace
 {
@@ -289,11 +289,11 @@ FireProfiles::Library FireProfiles::Load()
 		}
 	}
 
-	logger::info("[Physical Fire] Loaded {} fuels, {} profiles and {} rules", library.fuels.size(), library.profiles.size(), library.rules.size());
+	logger::info("[Candela Converter] Loaded {} fuels, {} profiles and {} rules", library.fuels.size(), library.profiles.size(), library.rules.size());
 	for (const auto& file : library.skipped)
-		logger::info("[Physical Fire] Skipped {}: none of the plugins it requires is loaded", file);
+		logger::info("[Candela Converter] Skipped {}: none of the plugins it requires is loaded", file);
 	for (const auto& error : library.errors)
-		logger::warn("[Physical Fire] {}", error);
+		logger::warn("[Candela Converter] {}", error);
 	return library;
 }
 

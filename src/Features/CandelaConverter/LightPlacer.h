@@ -3,12 +3,12 @@
 #include "RuleMatcher.h"
 
 /**
- * @brief What Physical Fire needs to know about Light Placer's configs to adjust its lights in memory.
+ * @brief What Candela Converter needs to know about Light Placer's configs to adjust its lights in memory.
  *
  * Light Placer builds its lights from its own configs, so record edits can't reach them. It names each light
  * "LP_Light[<config>|<light>]#<n>", where <config> is the config's path under Data\LightPlacer without ".json"
  * and <light> is the config's "light" value, and writes the light's flags, cut-off, record, colour, size and fade
- * where Light Limit Fix reads them every frame (LLFCommon::RuntimeLightDataExt). Physical Fire looks up the fade
+ * where Light Limit Fix reads them every frame (LLFCommon::RuntimeLightDataExt). Candela Converter looks up the fade
  * and size each light was built from in its config, and scales what Light Placer writes by the ratio between the
  * profile's values and those. Light Placer animates fade by writing a fresh value from its keyframes or the
  * record's flicker each time, so scaling each new value keeps the animation's shape.
@@ -27,7 +27,7 @@ namespace FireLightPlacer
 		std::vector<std::string> models;                     ///< normalized mesh paths; empty for entries placed by form ID
 		float fade = -1.0f;                                  ///< negative when the config leaves it to the record
 		float size = -1.0f;                                  ///< negative when the config leaves it to the record
-		std::optional<FireProfiles::Assignment> assignment;  ///< set by Physical Fire once the rules are built
+		std::optional<FireProfiles::Assignment> assignment;  ///< set by Candela Converter once the rules are built
 	};
 
 	/** @brief Every light in the Light Placer configs, by config and light value. */

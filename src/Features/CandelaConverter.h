@@ -1,14 +1,14 @@
 #pragma once
 
-#include "PhysicalFire/LightPlacer.h"
-#include "PhysicalFire/Profiles.h"
-#include "PhysicalFire/RuleMatcher.h"
+#include "CandelaConverter/LightPlacer.h"
+#include "CandelaConverter/Profiles.h"
+#include "CandelaConverter/RuleMatcher.h"
 
 /**
  * @brief Gives fire lights their real-world intensity, colour temperature and flame size.
  *
- * Fuels and flame profiles come from Data\Shaders\PhysicalFire\Profiles, and rules assigning lights
- * to profiles from Data\Shaders\PhysicalFire\Rules. At data load every matched TESObjectLIGH record gets
+ * Fuels and flame profiles come from Data\Shaders\CandelaConverter\Profiles, and rules assigning lights
+ * to profiles from Data\Shaders\CandelaConverter\Rules. At data load every matched TESObjectLIGH record gets
  * an sRGB colour from its temperature, the inverse-square flag, a sphere-light size from its flame, a
  * cut-off, and the fade that makes Light Limit Fix and Linear Lighting shade it at the profile's candela
  * when Point Light Mult is 1. Raising Point Light Mult scales fires like every other point light.
@@ -17,7 +17,7 @@
  * until their cell reloads. Records no rule matches, and negative lights, are never touched.
  *
  * Light Placer builds its lights from its own configs, so record edits can't reach them. Each frame, right
- * before Light Limit Fix gathers the lights, Physical Fire gives every Light Placer light a rule makes a fire
+ * before Light Limit Fix gathers the lights, Candela Converter gives every Light Placer light a rule makes a fire
  * the profile's colour, cut-off and size (see FireLightPlacer). Light Placer rewrites the fade every frame from
  * the game thread, which runs alongside rendering, so a fade written over it would lose to Light Placer's on
  * some frames. The fade stays Light Placer's, with its flicker, keyframes, dimming and reference scale, and the
@@ -30,21 +30,21 @@
  * drops the offset from those placements, rewriting the engine's flickered fade right before Light Limit Fix
  * reads it.
  */
-struct PhysicalFire : Feature
+struct CandelaConverter : Feature
 {
-	virtual inline std::string GetName() override { return "Physical Fire"; }
-	virtual std::string GetDisplayName() override { return T("feature.physical_fire.name", "Physical Fire"); }
-	virtual inline std::string GetShortName() override { return "PhysicalFire"; }
+	virtual inline std::string GetName() override { return "Candela Converter"; }
+	virtual std::string GetDisplayName() override { return T("feature.candela_converter.name", "Candela Converter"); }
+	virtual inline std::string GetShortName() override { return "CandelaConverter"; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
 
 	/** @brief Returns a description and list of key features for the UI summary. */
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
-		return { T("feature.physical_fire.description", "Gives candles, torches, campfires and other fires their real-world brightness, colour and flame size."),
-			{ T("feature.physical_fire.key_feature_1", "Profiles describe the flame: fuel, width and height, and how much an enclosure lets through"),
-				T("feature.physical_fire.key_feature_2", "Colour from the flame temperature, brightness in candela"),
-				T("feature.physical_fire.key_feature_3", "Point Light Mult 1.0 is physical; raising it scales fires like the sun and moons"),
-				T("feature.physical_fire.key_feature_4", "Rules files assign light records to profiles, so any load order can be covered") } };
+		return { T("feature.candela_converter.description", "Gives candles, torches, campfires and other fires their real-world brightness, colour and flame size."),
+			{ T("feature.candela_converter.key_feature_1", "Profiles describe the flame: fuel, width and height, and how much an enclosure lets through"),
+				T("feature.candela_converter.key_feature_2", "Colour from the flame temperature, brightness in candela"),
+				T("feature.candela_converter.key_feature_3", "Point Light Mult 1.0 is physical; raising it scales fires like the sun and moons"),
+				T("feature.candela_converter.key_feature_4", "Rules files assign light records to profiles, so any load order can be covered") } };
 	}
 
 	struct Settings
@@ -68,14 +68,14 @@ struct PhysicalFire : Feature
 	virtual void DataLoaded() override;
 
 	/**
-	 * @brief Runs UpdateSceneLights as the PhysicalFire::SceneLights pass of the performance overlay. Physical
+	 * @brief Runs UpdateSceneLights as the CandelaConverter::SceneLights pass of the performance overlay. Physical
 	 *        Fire comes right before Light Limit Fix in the feature list, so this runs just before it gathers
 	 *        the lights.
 	 */
 	virtual void Prepass() override;
 
 private:
-	/** @brief A record's values before Physical Fire wrote to it. */
+	/** @brief A record's values before Candela Converter wrote to it. */
 	struct Original
 	{
 		RE::Color color;
@@ -96,7 +96,7 @@ private:
 	};
 
 	/**
-	 * @brief A light in the scene Physical Fire adjusts each frame, with what its source wrote and what Physical
+	 * @brief A light in the scene Candela Converter adjusts each frame, with what its source wrote and what Physical
 	 *        Fire wrote over it: a Light Placer fire (`config` set), or a placed record fire with a fade offset.
 	 */
 	struct PlacedLight
@@ -118,7 +118,7 @@ private:
 		float baseFade = 0.0f;          ///< the fade placerFade was built from: the record fade plus the offset
 		float scale = 1.0f;             ///< the reference scale Light Placer gave the size
 
-		// What Physical Fire last wrote.
+		// What Candela Converter last wrote.
 		float fade = 0.0f;  ///< record fires only
 		float cutoff = 0.0f;
 		float size = 0.0f;
@@ -182,7 +182,7 @@ private:
 	/** @brief Drops a record fire's placement fade offset, keeping the engine's flicker. */
 	static void ApplyOffsetLight(PlacedLight& a_entry);
 
-	/** @brief Puts back what Light Placer or the engine wrote, where Physical Fire's values are still in place. */
+	/** @brief Puts back what Light Placer or the engine wrote, where Candela Converter's values are still in place. */
 	static void RestorePlacedLight(PlacedLight& a_entry);
 
 	void DrawProfileEditor();

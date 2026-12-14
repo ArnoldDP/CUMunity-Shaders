@@ -1,12 +1,12 @@
 #pragma once
 
-/** @brief Fuels, flame profiles and light rules for Physical Fire, and the light values a profile works out to. */
+/** @brief Fuels, flame profiles and light rules for Candela Converter, and the light values a profile works out to. */
 namespace FireProfiles
 {
 	/** @brief Folder of the JSON files defining fuels and profiles. */
-	inline constexpr std::string_view ProfilesPath = "Data\\Shaders\\PhysicalFire\\Profiles";
+	inline constexpr std::string_view ProfilesPath = "Data\\Shaders\\CandelaConverter\\Profiles";
 	/** @brief Folder of the JSON files assigning lights to profiles. */
-	inline constexpr std::string_view RulesPath = "Data\\Shaders\\PhysicalFire\\Rules";
+	inline constexpr std::string_view RulesPath = "Data\\Shaders\\CandelaConverter\\Rules";
 
 	/**
 	 * @brief I [cd] = ShadingScale × S × fade × Y for an inverse-square light: Light Limit Fix shades

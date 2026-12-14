@@ -105,7 +105,15 @@ namespace FeatureIssues
 								   .userMessage = "Footstep Particles is now Particle Simulation. Your settings carry over; remove the old FootstepParticles files.",
 								   .removedInVersion = { 2, 0, 0 },
 								   .modifiedShaderDirectory = false,
-								   .issueType = FeatureIssueInfo::IssueType::OBSOLETE } }
+								   .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+		{ "PhysicalFire", { .shortName = "PhysicalFire",
+							  .displayName = "Physical Fire",
+							  .rejectionReason = "Renamed to Candela Converter",
+							  .replacementFeature = "CandelaConverter",
+							  .userMessage = "Physical Fire is now Candela Converter. Your settings carry over; remove the old PhysicalFire files.",
+							  .removedInVersion = { 2, 0, 0 },
+							  .modifiedShaderDirectory = false,
+							  .issueType = FeatureIssueInfo::IssueType::OBSOLETE } }
 	};
 
 	const std::vector<FeatureIssueInfo>& GetFeatureIssues()

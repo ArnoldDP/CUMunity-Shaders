@@ -5,6 +5,7 @@
 #include "FeatureVersions.h"
 #include "Features/CSEditor.h"
 #include "Features/CameraFX.h"
+#include "Features/CandelaConverter.h"
 #include "Features/CapsuleShadows.h"
 #include "Features/CloudShadows.h"
 #include "Features/DetailMaps.h"
@@ -35,7 +36,6 @@
 #include "Features/NightEye.h"
 #include "Features/ParticleSim.h"
 #include "Features/PerformanceOverlay.h"
-#include "Features/PhysicalFire.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PhysicalWater.h"
 #include "Features/PostProcessing.h"
@@ -230,7 +230,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::screenSpaceShadows,
 		&globals::features::extendedMaterials,
 		&globals::features::wetnessEffects,
-		&globals::features::physicalFire,  // its Prepass must run before Light Limit Fix's, which gathers the lights
+		&globals::features::candelaConverter,  // its Prepass must run before Light Limit Fix's, which gathers the lights
 		&globals::features::lightLimitFix,
 		&globals::features::dynamicCubemaps,
 		&globals::features::cloudShadows,
