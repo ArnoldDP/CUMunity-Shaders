@@ -1,4 +1,4 @@
-// interior voxels: every surface cell gathers the light arriving over its hemisphere, six fixed cones, every frame; a thin cell gathers each side on its own
+// interior voxels: every surface cell gathers the light arriving over its hemisphere, six cones, every frame; a thin cell gathers each side on its own
 // stored as cosine-weighted mean radiance; the light pass bounces it, the cascades read it in place of probes
 
 #include "Common/Math.hlsli"
@@ -31,20 +31,64 @@ static const uint kSideCones = 5;
 static const float kCentreWeight = Math::PI / 4.0;  // the diffuse cone set: one along the normal, five at 60 degrees, weights summing to pi
 static const float kSideWeight = 3.0 * Math::PI / 20.0;
 
-// cosine-weighted mean radiance over the hemisphere round n, the cones starting one voxel out from the surface
-float3 Gather(float3 centre, float3 n, uint cell)
+static const uint kBayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+
+// a cone is one ray through bricks at most 128 wide, so every cell takes its own point within each cone from a 4x4 pattern across the surface and the spread rounds average them over the cone
+float3 ConeDirection(float3 n, uint k, int3 cell)
 {
-	const float3 origin = centre + n * kVoxelSize;
 	const float3 up = abs(n.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0);
 	const float3 tu = normalize(cross(n, up));
 	const float3 tv = cross(n, tu);
-	float3 sum = kCentreWeight * ConeTrace(origin, n, cell);
-	[unroll] for (uint k = 0; k < kSideCones; ++k)
-	{
-		const float a = k * (Math::TAU / kSideCones);
-		sum += kSideWeight * ConeTrace(origin, normalize(0.5 * n + 0.8660254 * (cos(a) * tu + sin(a) * tv)), cell);
+	float3 dir = n;
+	float3 across = tu;
+	if (k > 0) {
+		const float a = (k - 1) * (Math::TAU / kSideCones);
+		dir = normalize(0.5 * n + 0.8660254 * (cos(a) * tu + sin(a) * tv));
+		across = -sin(a) * tu + cos(a) * tv;
 	}
-	return sum / Math::PI;
+	if (FixedCones) {
+		return dir;
+	}
+	const float3 an = abs(n);
+	const int3 m = an.x >= an.y && an.x >= an.z ? cell.yzx : (an.y >= an.z ? cell.zxy : cell);
+	const uint s = kBayer[((uint)(m.x + k) & 3u) + 4u * ((uint)(m.y + (k >> 2)) & 3u)];
+	const float2 p = (float2(s & 3u, s >> 2) + 0.5) * 0.5 - 1.0;
+	const bool wide = abs(p.x) > abs(p.y);
+	const float r = wide ? p.x : p.y;
+	const float phi = wide ? (Math::PI / 4.0) * (p.y / p.x) : Math::PI / 2.0 - (Math::PI / 4.0) * (p.x / p.y);
+	return normalize(dir + kConeTan * r * (cos(phi) * across + sin(phi) * cross(dir, across)));
+}
+
+// a cone's share of the cosine-weighted hemisphere, its weight scaled by the cosine its point leans to over its axis'
+float ConeWeight(float3 n, float3 dir, uint k)
+{
+	return k == 0 ? kCentreWeight * saturate(dot(dir, n)) : kSideWeight * saturate(dot(dir, n)) * 2.0;
+}
+
+float ConeWeightSum(float3 n, int3 cell)
+{
+	float sum = 0;
+	[unroll] for (uint k = 0; k <= kSideCones; ++k)
+	{
+		sum += ConeWeight(n, ConeDirection(n, k, cell), k);
+	}
+	return max(sum, 1e-4);
+}
+
+// cosine-weighted mean radiance over the hemisphere round n, the cones starting one voxel out from the surface
+float3 Gather(float3 centre, float3 n, uint cell, int3 cellCoord)
+{
+	const float3 origin = centre + n * kVoxelSize;
+	float3 sum = 0;
+	float weights = 0;
+	[unroll] for (uint k = 0; k <= kSideCones; ++k)
+	{
+		const float3 dir = ConeDirection(n, k, cellCoord);
+		const float w = ConeWeight(n, dir, k);
+		sum += w * ConeTrace(origin, dir, cell);
+		weights += w;
+	}
+	return sum / max(weights, 1e-4);
 }
 
 // a cell's solid voxels in the neighbouring cell along a, 0 when there is none
@@ -111,11 +155,11 @@ float3 SideCentre(int3 cell, uint solid, float3 n)
 	const float3 n1 = SideNormal(front, 1);
 	float3 b0 = 0;
 	if (dot(n0, n0) > 0.5) {
-		b0 = Gather(brickMin + (c * 2 + SideCentre(cellCoord, info & 255u, n0)) * kVoxelSize, n0, cell);
+		b0 = Gather(brickMin + (c * 2 + SideCentre(cellCoord, info & 255u, n0)) * kVoxelSize, n0, cell, cellCoord);
 	}
 	float3 b1 = b0;
 	if (dot(n1, n1) > 0.5) {
-		b1 = Gather(brickMin + (c * 2 + SideCentre(cellCoord, info & 255u, n1)) * kVoxelSize, n1, cell);
+		b1 = Gather(brickMin + (c * 2 + SideCentre(cellCoord, info & 255u, n1)) * kVoxelSize, n1, cell, cellCoord);
 	}
 	CellBounce[cell * kCellSides] = PackRadiance(b0);
 	CellBounce[cell * kCellSides + 1] = PackRadiance(b1);
@@ -328,18 +372,13 @@ void RecordSide(uint e)
 	const uint3 c = uint3(local & 3u, (local >> 2) & 3u, local >> 4);
 	const uint3 brickCoord = UnpackBrick(BrickCoords[brick]);
 	const float3 brickMin = GridOrigin + (float3)brickCoord * kBrickSize;
-	const float3 origin = brickMin + (c * 2 + SideCentre((int3)(brickCoord * 4 + c), info & 255u, n)) * kVoxelSize + n * kVoxelSize;
-	const float3 up = abs(n.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0);
-	const float3 tu = normalize(cross(n, up));
-	const float3 tv = cross(n, tu);
+	const int3 cellCoord = (int3)(brickCoord * 4 + c);
+	const float3 origin = brickMin + (c * 2 + SideCentre(cellCoord, info & 255u, n)) * kVoxelSize + n * kVoxelSize;
+	const float weights = ConeWeightSum(n, cellCoord);
 	[loop] for (uint cone = 0; cone <= kSideCones; ++cone)
 	{
-		float3 dir = n;
-		if (cone > 0) {
-			const float a = (cone - 1) * (Math::TAU / kSideCones);
-			dir = normalize(0.5 * n + 0.8660254 * (cos(a) * tu + sin(a) * tv));
-		}
-		RecordCone(origin, dir, cell, (cone == 0 ? kCentreWeight : kSideWeight) / Math::PI);
+		const float3 dir = ConeDirection(n, cone, cellCoord);
+		RecordCone(origin, dir, cell, ConeWeight(n, dir, cone) / weights);
 	}
 }
 
@@ -409,7 +448,9 @@ void RecordSide(uint e)
 }
 
 groupshared float3 sideOrigin[kGatherSides];
+groupshared int3 sideCell[kGatherSides];
 groupshared float3 coneLight[kGatherThreads];
+groupshared float coneWeight[kGatherThreads];
 
 // the listed sides, ten to a group, one thread per cone; the cones summed in the same order as main
 [numthreads(kGatherThreads, 1, 1)] void gatherList(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
@@ -435,32 +476,31 @@ groupshared float3 coneLight[kGatherThreads];
 			const float3 brickMin = GridOrigin + (float3)brickCoord * kBrickSize;
 			const int3 cellCoord = (int3)(brickCoord * 4 + c);
 			sideOrigin[slot] = brickMin + (c * 2 + SideCentre(cellCoord, CellInfo[cell] & 255u, n)) * kVoxelSize;
+			sideCell[slot] = cellCoord;
 		}
 	}
 	GroupMemoryBarrierWithGroupSync();
 	float3 light = 0;
+	float weight = 0;
 	if (valid && dot(n, n) > 0.5) {
 		const float3 origin = sideOrigin[slot] + n * kVoxelSize;
-		float3 dir = n;
-		if (cone > 0) {
-			const float3 up = abs(n.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0);
-			const float3 tu = normalize(cross(n, up));
-			const float3 tv = cross(n, tu);
-			const float a = (cone - 1) * (Math::TAU / kSideCones);
-			dir = normalize(0.5 * n + 0.8660254 * (cos(a) * tu + sin(a) * tv));
-		}
+		const float3 dir = ConeDirection(n, cone, sideCell[slot]);
+		weight = ConeWeight(n, dir, cone);
 		light = ConeTrace(origin, dir, cell);
 	}
 	coneLight[gi] = light;
+	coneWeight[gi] = weight;
 	GroupMemoryBarrierWithGroupSync();
 	if (valid && cone == 0) {
 		const uint first = slot * 6;
-		float3 sum = kCentreWeight * coneLight[first];
-		[unroll] for (uint k = 1; k <= kSideCones; ++k)
+		float3 sum = 0;
+		float weights = 0;
+		[unroll] for (uint k = 0; k <= kSideCones; ++k)
 		{
-			sum += kSideWeight * coneLight[first + k];
+			sum += coneWeight[first + k] * coneLight[first + k];
+			weights += coneWeight[first + k];
 		}
-		const uint packed = PackRadiance(sum / Math::PI);
+		const uint packed = PackRadiance(sum / max(weights, 1e-4));
 		CellBounce[e] = packed;
 		// a side 0 without a side 1 of its own fills both, as main does
 		const float3 n1 = SideNormal(front, 1);

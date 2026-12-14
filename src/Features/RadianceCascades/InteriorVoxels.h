@@ -68,7 +68,7 @@ public:
 		uint HitSlice;
 		uint HitWrite;
 		float SunDirection[3];
-		uint SunDirectionPad;
+		uint FixedCones;
 		uint RegionMin[3];
 		uint InstanceBase;
 		uint RegionMax[3];
@@ -373,6 +373,7 @@ private:
 	bool retraceAll = false;
 	bool sidesDirty = true;  // the grid changed
 	bool sidesOldLeaks = false;
+	bool sidesFixedCones = false;
 	HitStage hitStage = HitStage::kCount;
 	uint hitSlice = 0;
 	bool sunDirty = true;

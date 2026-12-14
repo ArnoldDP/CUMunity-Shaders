@@ -1022,6 +1022,7 @@ void InteriorVoxels::Relight(float a_multiBounce, bool a_sunOn)
 	cb.NoSpotCone = DEV_FLAG("tmp::noSpotCone") ? 1u : 0u;
 	cb.OldLeaks = DEV_FLAG("tmp::oldLeaks") ? 1u : 0u;
 	cb.VoxelDirect = DEV_FLAG("tmp::voxelDirect") ? 1u : 0u;
+	cb.FixedCones = DEV_FLAG("tmp::fixedCones") ? 1u : 0u;
 	// Interior Sun's directional light, toward the sun as State's DirLightDirection; traced again when it turns on, moves a degree or the side normals change
 	const bool sunOn = a_sunOn;
 	RE::NiPoint3 sunDirection{};
@@ -1131,7 +1132,7 @@ void InteriorVoxels::Gather()
 	// recorded hits, or the cones themselves until they are; tmp::oldGather runs a thread per cell as before
 	const bool listed = !DEV_FLAG("tmp::oldGather");
 	if (listed) {
-		if (sidesDirty || sidesOldLeaks != (cb.OldLeaks != 0)) {
+		if (sidesDirty || sidesOldLeaks != (cb.OldLeaks != 0) || sidesFixedCones != (cb.FixedCones != 0)) {
 			ListSides();
 		}
 		const bool recorded = hitStage == HitStage::kReady;
@@ -1199,6 +1200,7 @@ void InteriorVoxels::ListSides()
 
 	sidesDirty = false;
 	sidesOldLeaks = cb.OldLeaks != 0;
+	sidesFixedCones = cb.FixedCones != 0;
 	hitStage = HitStage::kCount;
 	hitSlice = 0;
 }
