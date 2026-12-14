@@ -161,6 +161,7 @@ private:
 	winrt::com_ptr<ID3D11Texture2D> depthCopy;
 	winrt::com_ptr<ID3D11ShaderResourceView> depthCopyView;
 	bool depthCopyFailed = false;
+	uint32_t depthCopyIdleFrames = 0;
 	bool deferralClosed = false;
 	bool replaying = false;
 	bool rootTest = false;

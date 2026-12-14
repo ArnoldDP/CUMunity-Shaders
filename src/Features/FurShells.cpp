@@ -55,6 +55,7 @@ namespace
 	constexpr uint32_t DepthTextureSlot = 123;
 	constexpr uint32_t PerPassSlot = 13;
 	constexpr uint32_t ResolvesPerFrame = 16;
+	constexpr uint32_t DepthCopyIdleReleaseFrames = 600;
 	constexpr size_t MaxEntries = 8192;
 	constexpr size_t MaxMissingShells = 65536;
 	constexpr uint32_t MaxOverrideSize = 65536;
@@ -501,6 +502,13 @@ void FurShells::Reset()
 	passCount = 0;
 	lastDiffuse = nullptr;
 	lastLookup = {};
+	if (depthCopy && ++depthCopyIdleFrames > DepthCopyIdleReleaseFrames) {
+		ID3D11ShaderResourceView* none = nullptr;
+		globals::d3d::context->PSSetShaderResources(DepthTextureSlot, 1, &none);
+		depthCopy = nullptr;
+		depthCopyView = nullptr;
+		rootTest = false;
+	}
 	if (!entries.empty() && globals::state->IsMainOrLoadingMenuOpen())
 		entries.clear();
 	deferredPasses.clear();
@@ -1003,6 +1011,7 @@ bool FurShells::CopySceneDepth()
 		Util::SetResourceName(depthCopyView.get(), "FurShells::DepthCopy SRV");
 	}
 
+	depthCopyIdleFrames = 0;
 	globals::d3d::context->CopyResource(depthCopy.get(), texture);
 	return true;
 }
