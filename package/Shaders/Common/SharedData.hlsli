@@ -122,7 +122,7 @@ namespace SharedData
 		float LocalShadowFilterRadius;
 		float LocalShadowTexelSize;
 		uint ContactShadowSubSamples;
-		uint ContactShadowBackFaces;
+		uint pad1;
 	};
 
 	struct WetnessEffectsSettings
