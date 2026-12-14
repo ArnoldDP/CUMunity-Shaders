@@ -326,6 +326,40 @@
                     "PHYSICAL_SKY"
                 ]
             }
+        ],
+        "ProceduralNightSky/AuroraPS.hlsl": [
+            {
+                "defines": []
+            },
+            {
+                "defines": [
+                    "TERRAIN_BLENDING"
+                ]
+            },
+            {
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG"
+                ]
+            },
+            {
+                "defines": [
+                    "TERRAIN_BLENDING",
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG"
+                ]
+            },
+            {
+                "defines": [
+                    "AURORA_EVALUATE"
+                ]
+            },
+            {
+                "defines": [
+                    "AURORA_EVALUATE",
+                    "TERRAIN_BLENDING"
+                ]
+            }
         ]
     },
     "skip": {

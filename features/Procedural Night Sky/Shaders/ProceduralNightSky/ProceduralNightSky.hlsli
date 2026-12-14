@@ -71,6 +71,12 @@ namespace ProceduralNightSky
 		return cell - AuroraPeriod * floor(cell / AuroraPeriod);
 	}
 
+	float2 NextWrappedCell(float2 wrapped)
+	{
+		float2 next = wrapped + 1.0;
+		return next >= AuroraPeriod ? 0.0 : next;
+	}
+
 	float GradientNoise(float2 p)
 	{
 		float2 cell = floor(p);
@@ -78,7 +84,7 @@ namespace ProceduralNightSky
 		float2 blend = offset * offset * offset * (offset * (offset * 6.0 - 15.0) + 10.0);
 
 		float2 low = WrapCell(cell);
-		float2 high = WrapCell(cell + 1.0);
+		float2 high = NextWrappedCell(low);
 		float bottom = lerp(dot(Hash22(low) * 2.0 - 1.0, offset), dot(Hash22(float2(high.x, low.y)) * 2.0 - 1.0, offset - float2(1.0, 0.0)), blend.x);
 		float top = lerp(dot(Hash22(float2(low.x, high.y)) * 2.0 - 1.0, offset - float2(0.0, 1.0)), dot(Hash22(high) * 2.0 - 1.0, offset - 1.0), blend.x);
 		return lerp(bottom, top, blend.y);
@@ -90,8 +96,9 @@ namespace ProceduralNightSky
 		float blend = x - cell;
 		blend = blend * blend * blend * (blend * (blend * 6.0 - 15.0) + 10.0);
 
-		float2 wrapped = WrapCell(float2(cell, cell + 1.0));
-		return lerp(Hash12(float2(wrapped.x, row)), Hash12(float2(wrapped.y, row)), blend);
+		float low = WrapCell(cell).x;
+		float high = NextWrappedCell(low).x;
+		return lerp(Hash12(float2(low, row)), Hash12(float2(high, row)), blend);
 	}
 
 	float3 Hash33(float3 p)
@@ -472,9 +479,20 @@ namespace ProceduralNightSky
 			float presence = 0.42 + 0.58 * smoothstep(-0.12, 0.2, GradientNoise(float2(along * 0.17 + timer * 0.013, arc * 3.7 + 40.0)));
 			float pulse = 0.8 + 0.4 * RibbonNoise(along * 0.45 - timer * 0.09, arc + 50.0);
 			float base = 0.03 + 0.16 * RibbonNoise(along * 0.9 + timer * 0.04, arc + 60.0);
-			float rays = lerp(0.5, RibbonNoise(along * 6.5 + timer * 0.21, arc + 70.0), detail.x);
-			float strands = lerp(0.5, RibbonNoise(along * 13.7 - timer * 0.33, arc + 75.0), detail.y);
-			float fine = lerp(0.5, RibbonNoise(along * 29.0 - timer * 0.47, arc + 80.0), detail.z);
+			float rays = 0.5;
+			float strands = 0.5;
+			float fine = 0.5;
+			// detail falls with frequency, so a faded layer means every finer one is faded too
+			[branch] if (detail.x > 0.0)
+			{
+				rays = lerp(0.5, RibbonNoise(along * 6.5 + timer * 0.21, arc + 70.0), detail.x);
+				[branch] if (detail.y > 0.0)
+				{
+					strands = lerp(0.5, RibbonNoise(along * 13.7 - timer * 0.33, arc + 75.0), detail.y);
+					[branch] if (detail.z > 0.0)
+						fine = lerp(0.5, RibbonNoise(along * 29.0 - timer * 0.47, arc + 80.0), detail.z);
+				}
+			}
 			float streak = 0.12 + 1.5 * rays * rays * rays + 0.5 * strands * strands * (0.25 + rays) + 0.7 * fine * fine * fine * (0.3 + rays);
 
 			// Brighter rays reach higher

@@ -148,6 +148,9 @@ private:
 
 	ID3D11VertexShader* GetAuroraVS();
 	ID3D11PixelShader* GetAuroraPS();
+	ID3D11PixelShader* GetAuroraEvaluatePS();
+	/** @brief Returns the half-resolution aurora target for a screen of the given size, recreating it when the size changes. */
+	Texture2D* GetAuroraTexture(uint32_t a_screenWidth, uint32_t a_screenHeight);
 	void DrawAurora();
 
 	bool shaderCompileFailed = false;
@@ -167,4 +170,6 @@ private:
 	winrt::com_ptr<ID3D11SamplerState> linearSampler;
 	winrt::com_ptr<ID3D11VertexShader> auroraVS;
 	winrt::com_ptr<ID3D11PixelShader> auroraPS;
+	winrt::com_ptr<ID3D11PixelShader> auroraEvaluatePS;
+	eastl::unique_ptr<Texture2D> auroraTexture;
 };
