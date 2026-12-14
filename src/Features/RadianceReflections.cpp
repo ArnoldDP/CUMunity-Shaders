@@ -131,6 +131,34 @@ void RadianceReflections::SetupResources()
 	auto device = globals::d3d::device;
 	passCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<PassCB>(), "RadianceReflections::PassCB");
 
+	D3D11_SAMPLER_DESC samplerDesc = {
+		.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT,
+		.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+		.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+		.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+		.MaxAnisotropy = 1,
+		.MinLOD = 0,
+		.MaxLOD = D3D11_FLOAT32_MAX
+	};
+	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, pointSampler.put()));
+	Util::SetResourceName(pointSampler.get(), "RadianceReflections::PointSampler");
+	samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, linearSampler.put()));
+	Util::SetResourceName(linearSampler.get(), "RadianceReflections::LinearSampler");
+	// The world probe clipmap is toroidal.
+	samplerDesc.AddressU = samplerDesc.AddressV = samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, wrapSampler.put()));
+	Util::SetResourceName(wrapSampler.get(), "RadianceReflections::LinearWrapSampler");
+
+	CompileShaders();
+}
+
+void RadianceReflections::SetupTextures()
+{
+	if (texPacked)
+		return;
+	auto device = globals::d3d::device;
+
 	D3D11_TEXTURE2D_DESC mainDesc{};
 	REX::W32::AsReal(globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].texture)->GetDesc(&mainDesc);
 	outputSize[0] = std::max(1u, mainDesc.Width / 2);
@@ -169,8 +197,8 @@ void RadianceReflections::SetupResources()
 	texHistory[1] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::HistoryB");
 	texStats[0] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::StatsA");
 	texStats[1] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::StatsB");
-	texNormalWS[0] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::NormalWSA");
-	texNormalWS[1] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::NormalWSB");
+	texNormalWS[0] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R8G8B8A8_SNORM, 1, "RadianceReflections::NormalWSA");
+	texNormalWS[1] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R8G8B8A8_SNORM, 1, "RadianceReflections::NormalWSB");
 	texRay = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R32G32B32A32_FLOAT, 1, "RadianceReflections::Ray");
 	texRayInfo = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16_FLOAT, 1, "RadianceReflections::RayInfo");
 	texFiltered[0] = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::FilteredA");
@@ -204,27 +232,33 @@ void RadianceReflections::SetupResources()
 		Util::SetResourceName(uavHiZMips[mip].get(), (viewName + " UAV").c_str());
 		Util::SetResourceName(srvHiZMips[mip].get(), (viewName + " SRV").c_str());
 	}
+	hasHistory = false;
+}
 
-	D3D11_SAMPLER_DESC samplerDesc = {
-		.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT,
-		.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
-		.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
-		.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
-		.MaxAnisotropy = 1,
-		.MinLOD = 0,
-		.MaxLOD = D3D11_FLOAT32_MAX
-	};
-	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, pointSampler.put()));
-	Util::SetResourceName(pointSampler.get(), "RadianceReflections::PointSampler");
-	samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, linearSampler.put()));
-	Util::SetResourceName(linearSampler.get(), "RadianceReflections::LinearSampler");
-	// The world probe clipmap is toroidal.
-	samplerDesc.AddressU = samplerDesc.AddressV = samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
-	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, wrapSampler.put()));
-	Util::SetResourceName(wrapSampler.get(), "RadianceReflections::LinearWrapSampler");
-
-	CompileShaders();
+void RadianceReflections::ReleaseTextures()
+{
+	if (!texPacked)
+		return;
+	for (auto* pair : { texDepth, texNormalWS, texHistory, texFiltered, texStats }) {
+		pair[0] = nullptr;
+		pair[1] = nullptr;
+	}
+	texNormalRough = nullptr;
+	texRadiance = nullptr;
+	texHiZ = nullptr;
+	texRay = nullptr;
+	texRayInfo = nullptr;
+	texReflection = nullptr;
+	texHitDist = nullptr;
+	texPrevScene = nullptr;
+	texPacked = nullptr;
+	for (auto& view : uavHiZMips)
+		view = nullptr;
+	for (auto& view : srvHiZMips)
+		view = nullptr;
+	hasHistory = false;
+	prevSceneValid = false;
+	drawnThisFrame = false;
 }
 
 void RadianceReflections::ClearShaderCache()
@@ -287,8 +321,11 @@ void RadianceReflections::Draw()
 	packedReady = false;
 	if (!Reflects() || globals::state->isMapMenuOpen) {
 		hasHistory = false;
+		if (!Reflects())
+			ReleaseTextures();
 		return;
 	}
+	SetupTextures();
 	if (globals::state->ShouldResetHistory()) {
 		hasHistory = false;
 		prevSceneValid = false;
@@ -498,7 +535,7 @@ void RadianceReflections::Draw()
 void RadianceReflections::CaptureScene(ID3D11ShaderResourceView* composited)
 {
 	// Only a frame that was traced has this frame's constants in passCB and a matching depth.
-	const bool capture = drawnThisFrame && captureCS && composited && Reflects();
+	const bool capture = drawnThisFrame && captureCS && composited && texPrevScene && Reflects();
 	drawnThisFrame = false;
 	if (!capture) {
 		prevSceneValid = false;

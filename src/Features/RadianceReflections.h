@@ -90,6 +90,10 @@ private:
 
 	void CompileShaders();
 	void BuildHiZMips();
+	/// Creates the textures on the first frame the feature reflects.
+	void SetupTextures();
+	/// Frees the textures while the feature is switched off.
+	void ReleaseTextures();
 	/// Clamps settings read from disk or the menu into their valid ranges.
 	void ValidateSettings();
 	bool ShadersReady() const { return prepCS && traceCS && resolveCS && hizCS && temporalCS && spatialCS && packCS; }
