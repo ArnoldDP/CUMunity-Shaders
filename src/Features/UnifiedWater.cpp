@@ -19,13 +19,6 @@
 
 namespace
 {
-	/** @brief Name of the extra data that records a tile's water type FormID, which otherwise only its material reflects. */
-	const RE::BSFixedString& TileWaterTypeKey()
-	{
-		static const RE::BSFixedString key("CS_UnifiedWaterType");
-		return key;
-	}
-
 	bool IsInteriorCellActive()
 	{
 		const auto tes = RE::TES::GetSingleton();
@@ -596,12 +589,6 @@ int32_t UnifiedWater::BSWaterShaderMaterial_ComputeCRC32::thunk(RE::BSWaterShade
 	return func(material, srcHash);
 }
 
-RE::TESWaterForm* UnifiedWater::GetTileWaterType(const RE::NiAVObject* a_object)
-{
-	const auto* tag = a_object ? a_object->GetExtraData<RE::NiIntegerExtraData>(TileWaterTypeKey()) : nullptr;
-	return tag ? RE::TESForm::LookupByID<RE::TESWaterForm>(static_cast<RE::FormID>(tag->value)) : nullptr;
-}
-
 bool UnifiedWater::IsWaterDataReady() const
 {
 	return waterCache && waterMesh;
@@ -775,7 +762,6 @@ void UnifiedWater::BGSTerrainChunk_Attach::thunk(RE::BGSTerrainChunk* block)
 			const auto posY = (instruction.y - node->baseCellY) * 4096.0f + instruction.size * 2048.0f;
 			shape->local.scale = static_cast<float>(instruction.size);
 			shape->local.translate = { posX, posY, instruction.waterHeight };
-			shape->AddExtraData(RE::NiIntegerExtraData::Create(TileWaterTypeKey(), static_cast<std::int32_t>(instruction.form.ptr->GetFormID())));
 
 			water->AttachChild(shape, true);
 			built.emplace_back(shape, &instruction);

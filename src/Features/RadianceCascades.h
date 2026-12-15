@@ -71,16 +71,10 @@ struct RadianceCascades : public Feature
 	{
 		uint ReplaceAmbient;  ///< 1 while the composite replaces the game's ambient this frame.
 		float AmbientKept;    ///< Share of the game's ambient the composite leaves in place.
-		uint ProbeFlags;      ///< kForwardProbeFar: which world probes ran last frame, for forward passes (ForwardProbes.hlsli).
-		float pad;
-		uint FarDims[3];  ///< Far layer cells per axis; its six faces are stacked along z.
-		float FarSky;     ///< Sky light already in the far layer (RC's Sky Light setting).
+		float pad[2];
 	};
 
-	/// Bit in CommonBufferData::ProbeFlags. Mirrors kForwardProbeFar in RadianceCascades/ForwardProbes.hlsli.
-	static constexpr uint kForwardProbeFar = 1;
-
-	/** @brief Settings the deferred composite and forward passes read from the shared feature buffer. */
+	/** @brief Settings the deferred composite reads from the shared feature buffer. */
 	CommonBufferData GetCommonBufferData() const;
 
 	/// Resolution of the exterior radiance cache, relative to Skylighting's grid.

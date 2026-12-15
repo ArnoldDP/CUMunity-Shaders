@@ -959,18 +959,9 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 	// After this point, water starts rendering
 };
 
-void Deferred::RenderReflectionFaces(RE::NiAVObject* a_camera, int a_faces, bool a_silhouette, bool a_clearScenes, bool a_arg4)
-{
-	auto state = globals::state;
-	globals::deferred->ReflectionsPrepasses();
-	state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
-	Hooks::BSCubeMapCamera_RenderCubemap::func(a_camera, a_faces, a_silhouette, a_clearScenes, a_arg4);
-	globals::features::viewAtmosphere.Unbind();
-	state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
-}
-
 void Deferred::Hooks::BSCubeMapCamera_RenderCubemap::thunk(RE::NiAVObject* camera, int a2, bool a3, bool a4, bool a5)
 {
+	auto deferred = globals::deferred;
 	auto state = globals::state;
 
 	static constexpr int faceOrder[6] = { 0, 1, 4, 2, 3, 5 };
@@ -978,7 +969,13 @@ void Deferred::Hooks::BSCubeMapCamera_RenderCubemap::thunk(RE::NiAVObject* camer
 	static uint32_t batchIndex = 0;
 	static uint32_t nextFace = 0;
 
-	const auto render = [&](int a_faces, bool a_last) { RenderReflectionFaces(camera, a_faces, a3, a_last, a5); };
+	const auto render = [&](int a_faces, bool a_last) {
+		deferred->ReflectionsPrepasses();
+		state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
+		func(camera, a_faces, a3, a_last, a5);
+		globals::features::viewAtmosphere.Unbind();
+		state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections);
+	};
 
 	const uint32_t index = batchIndex;
 	batchIndex = a4 ? 0 : index + 1;

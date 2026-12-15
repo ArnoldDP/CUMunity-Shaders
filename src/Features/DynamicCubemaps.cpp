@@ -674,10 +674,7 @@ void DynamicCubemaps::SetupResources()
 	{
 		D3D11_TEXTURE2D_DESC texDesc;
 		REX::W32::AsReal(cubemap.texture)->GetDesc(&texDesc);
-		// The game's reflection cubemap can be larger (PhysicalWater::GetReflectionCubeSize); the captures stay at the
-		// size their mip chain is built for and read it by direction.
-		texDesc.Width = 1u << (MIPLEVELS - 1);
-		texDesc.Height = 1u << (MIPLEVELS - 1);
+		assert(texDesc.Width == (1u << (MIPLEVELS - 1)));
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
 		REX::W32::AsReal(cubemap.SRV)->GetDesc(&srvDesc);

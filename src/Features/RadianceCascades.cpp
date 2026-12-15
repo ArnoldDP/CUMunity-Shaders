@@ -933,11 +933,7 @@ RadianceCascades::CommonBufferData RadianceCascades::GetCommonBufferData() const
 {
 	const bool replace = settings.ReplaceAmbient && LightsScene() && !globals::state->isMapMenuOpen;
 	const float kept = Util::IsInterior() ? settings.InteriorAmbient : settings.ExteriorAmbient;
-	// The far layer persists between frames, so last frame's sources are valid while this frame's are built.
-	const bool farLayer = loaded && probeSources.farLayer != nullptr;
-	CommonBufferData data = { replace ? 1u : 0u, replace ? kept : 1.0f, farLayer ? kForwardProbeFar : 0u, 0.0f,
-		{ probeSources.farDims[0], probeSources.farDims[1], probeSources.farDims[2] }, probeSources.farSky };
-	return data;
+	return { replace ? 1u : 0u, replace ? kept : 1.0f, {} };
 }
 
 void RadianceCascades::Draw()

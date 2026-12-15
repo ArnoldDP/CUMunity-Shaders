@@ -4,7 +4,6 @@
 #include "Effects11.h"
 #include "Effects11/SettingManager.h"
 #include "Globals.h"
-#include "PhysicalWater/WaterMirror.h"
 #include "State.h"
 #include "Utils/D3D.h"
 
@@ -250,9 +249,7 @@ void CloudShadows::ModifySky(RE::BSRenderPass* Pass)
 
 	currentLayerForDraw = layer;
 	occlusionClearedWithoutClouds = false;
-	// Physical Water's mirror renders into the same faces from below the water, where the shore hides clouds the sky's
-	// occlusion holds: its cloud draws only read the occlusion, as draws outside the capture do
-	if (cubeMapRenderTarget == RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS && !WaterMirror::IsRendering())
+	if (cubeMapRenderTarget == RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS)
 		overrideSky = true;
 	else
 		bindLayerSelfShadow = true;

@@ -795,7 +795,7 @@ namespace SharedData
 		float ParallaxStrength;
 		uint ParallaxQuality;
 		uint TracedReflections;
-		uint ProbeLitFallback;
+		float pad0;
 	};
 
 	struct EyeShadingSettings
@@ -847,18 +847,7 @@ namespace SharedData
 	{
 		uint ReplaceAmbient;
 		float AmbientKept;
-		uint ProbeFlags;  // kForwardProbeFar (RadianceCascades/ForwardProbes.hlsli)
-		float pad;
-		uint3 FarDims;
-		float FarSky;
-	};
-
-	struct PhysicalWaterSettings
-	{
-		float4 ShallowWindow;    // Physical Water's flow simulation: xy = its window's south-west corner, game units; z = 1 / its size; w = 1 while it takes over rapids meshes
-		float ShallowLevelBase;  // metres; the water levels in its cover are relative to it
-		float FlowClock;         // Physical Water's seconds, looping after 1024 (PhysicalWater::kLoopPeriod)
-		float2 Pad0;
+		float2 pad;
 	};
 
 	cbuffer FeatureData : register(b6)
@@ -898,7 +887,6 @@ namespace SharedData
 		IceCoverSettings iceCoverSettings;
 		WaterEffectsSettings waterEffectsSettings;
 		RadianceCascadesSettings radianceCascadesSettings;
-		PhysicalWaterSettings physicalWaterSettings;
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);

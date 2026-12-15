@@ -49,7 +49,6 @@ namespace Permutation
 
 	namespace WaterFlags
 	{
-		static const uint Vc = (1 << 0);
 		static const uint NormalTexCoord = (1 << 1);
 		static const uint Reflections = (1 << 2);
 		static const uint Refractions = (1 << 3);
@@ -99,9 +98,7 @@ namespace Permutation
 		static const uint IsGalaxyLayer = (1 << 25);
 		static const uint PlacedEffect = (1 << 26);
 		static const uint CharacterLightEquipment = (1 << 27);
-		static const uint ShallowWaterMesh = (1 << 28);  // a rapids foam or water shape Physical Water's flow simulation takes over
 		static const uint SnowInactive = (1u << 29);
-		static const uint Waterfall = (1u << 30);  // a waterfall shape whose water Physical Water draws (PhysicalWater/Waterfall.hlsli)
 	}
 
 	namespace ExtraFeatureFlags
@@ -127,9 +124,6 @@ namespace Permutation
 		uint BaseTextureIsWorking;
 		uint RenderToUI;
 		float GrassCanopyHeight;  // Model-space height of the grass mesh being drawn
-		// Physical Water's falling water (ExtraFlags::Waterfall): x = absolute world height of the lip, game units;
-		// y = 1 for the churn where a falls lands, 0 for falling water; zw unused
-		float4 WaterfallData;
 
 		float MaterialEmissiveMultiplier;
 		float3 MaterialPadding;

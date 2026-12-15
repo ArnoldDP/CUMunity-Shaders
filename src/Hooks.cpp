@@ -28,7 +28,6 @@
 #include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
 #include "Features/NightEye.h"
-#include "Features/PhysicalWater.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralNightSky.h"
 #include "Features/RainRefraction.h"
@@ -284,8 +283,6 @@ namespace LightingExtensions
 			globals::features::reverseZ.SetSkinnedGeometry(pass->geometry && pass->geometry->GetGeometryRuntimeData().skinInstance != nullptr);
 			if (globals::features::nightEye.loaded)
 				globals::features::nightEye.SetupGeometry(pass);
-			if (globals::features::physicalWater.loaded)
-				globals::features::physicalWater.SetupGeometry(pass, false);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -311,8 +308,6 @@ namespace EffectExtensions
 				globals::state->permutationData.ExtraShaderDescriptor |= placedEffect;
 			if (globals::features::nightEye.loaded)
 				globals::features::nightEye.SetupGeometry(pass);
-			if (globals::features::physicalWater.loaded)
-				globals::features::physicalWater.SetupGeometry(pass, true);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -1129,9 +1124,8 @@ namespace Hooks
 	{
 		static void thunk(RE::BSGraphics::Renderer* This, uint32_t a_target, RE::BSGraphics::CubeMapRenderTargetProperties* a_properties)
 		{
-			const uint32_t size = globals::features::physicalWater.GetReflectionCubeSize();
-			a_properties->height = size;
-			a_properties->width = size;
+			a_properties->height = 256;
+			a_properties->width = 256;
 			func(This, a_target, a_properties);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -1141,9 +1135,8 @@ namespace Hooks
 	{
 		static void thunk(RE::BSGraphics::Renderer* This, uint32_t a_target, RE::BSGraphics::DepthStencilTargetProperties* a_properties)
 		{
-			const uint32_t size = globals::features::physicalWater.GetReflectionCubeSize();
-			a_properties->height = size;
-			a_properties->width = size;
+			a_properties->height = 256;
+			a_properties->width = 256;
 			func(This, a_target, a_properties);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;

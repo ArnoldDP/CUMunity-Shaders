@@ -42,18 +42,6 @@ public:
 	/** @brief Runs feature reflection prepasses with render targets unbound. */
 	void ReflectionsPrepasses();
 
-	/**
-	 * @brief Renders reflection cubemap faces with the prepasses and descriptor every reflection render gets, bypassing
-	 * the face throttle. For extra renders made inside a BSCubeMapCamera::RenderCubemap call, whose scenes the engine has
-	 * already set up (WaterMirror).
-	 * @param a_camera The cube camera
-	 * @param a_faces BSCubeMapCamera::FaceEnableFlags of the faces to render
-	 * @param a_silhouette Draws the scene as a flat silhouette
-	 * @param a_clearScenes Empties the camera's scene list afterwards, as the engine's last render of a batch does
-	 * @param a_arg4 Passed through to the engine unchanged
-	 */
-	static void RenderReflectionFaces(RE::NiAVObject* a_camera, int a_faces, bool a_silhouette, bool a_clearScenes, bool a_arg4);
-
 	/** @brief Runs early feature prepasses and uploads shadow light data after shadow map rendering. */
 	void EarlyPrepasses();
 

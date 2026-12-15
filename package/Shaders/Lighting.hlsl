@@ -1040,15 +1040,6 @@ bool UseSkylightingShadowVisibility()
 #		include "NightEye/NightEye.hlsli"
 #	endif
 
-#	if defined(PHYSICAL_WATER)
-#		include "PhysicalWater/MeshCover.hlsli"
-// Waterfall meshes are env-mapped
-#		if defined(ENVMAP) && !defined(TRUE_PBR) && !defined(LANDSCAPE)
-#			define PHYSICAL_WATER_FALLS
-#			include "PhysicalWater/Waterfall.hlsli"
-#		endif
-#	endif
-
 #	if defined(FUR_SHELLS) && !defined(FUR_SHELLS_DEPTH)
 [earlydepthstencil]
 #	endif
@@ -1865,26 +1856,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 #	endif  // LOD_LAND_BLEND
 
-#	if defined(PHYSICAL_WATER_FALLS)
-	// A waterfall shape: Physical Water draws its water, which the shape's texture only shapes
-	const bool isWaterfall = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::Waterfall;
-	PhysicalWater::Waterfall::Water waterfall = (PhysicalWater::Waterfall::Water)0;
-	[branch] if (isWaterfall)
-	{
-#		if defined(SKINNED) || !defined(MODELSPACENORMALS)
-		const float3 waterfallNormal = tbnTr[2];
-#		else
-		const float3 waterfallNormal = normalize(cross(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz)));
-#		endif
-		waterfall = PhysicalWater::Waterfall::Describe(input.WorldPosition.xyz, uv, waterfallNormal, baseColor.xyz, Permutation::WaterfallData, SharedData::physicalWaterSettings.FlowClock);
-#		if defined(DO_ALPHA_TEST)
-		// A foam layer: its streaks and lace shape it, and its vertex alpha still fades it
-		waterfall.lace = PhysicalWater::Waterfall::Lace(TexColorSampler, SampColorSampler, uv);
-		baseColor.w = 1.0;
-#		endif
-	}
-#	endif
-
 #	if defined(DO_ALPHA_TEST) && !defined(SPARKLE) && !(defined(LANDSCAPE) && !defined(LOD_LAND_BLEND))
 	float alpha = baseColor.w;
 #		if defined(EMAT) && !defined(LANDSCAPE)
@@ -1935,16 +1906,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
 	alpha *= input.Color.w;
 #		endif  // !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
-#		if defined(PHYSICAL_WATER)
-	// Rapids foam the flow simulation draws instead
-	[branch] if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::ShallowWaterMesh)
-		alpha *= 1.0 - PhysicalWater::GetMeshCover(input.WorldPosition.xyz);
-#		endif
-#		if defined(PHYSICAL_WATER_FALLS) && defined(DO_ALPHA_TEST)
-	// A foam layer draws only the white water
-	[branch] if (isWaterfall)
-		alpha = PhysicalWater::Waterfall::Coverage(waterfall, alpha, AlphaTestRefRS);
-#		endif
 #		if defined(DO_ALPHA_TEST)
 #			if defined(DEPTH_WRITE_DECALS)
 	if (alpha - 0.0156862754 < 0) {
@@ -2220,17 +2181,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 vertexNormal = worldNormal;
 #	endif
 
-#	if defined(PHYSICAL_WATER_FALLS)
-	// The falling water's own colour and gloss replace the shape's; its relief tilts the shape's normal
-	[branch] if (isWaterfall)
-	{
-		worldNormal = PhysicalWater::Waterfall::Perturb(worldNormal, waterfall);
-		baseColor.xyz = Color::Albedo(ColorManagement::SRGBToWorking(waterfall.albedo));
-		glossiness = waterfall.glossiness;
-		shininess = waterfall.shininess;
-	}
-#	endif
-
 	float3 screenSpaceNormal = normalize(FrameBuffer::WorldToView(worldNormal, false));
 #	if defined(TRUE_PBR)
 	// Lighting uses the face-oriented normal. Deferred reflections need it facing the camera.
@@ -2372,19 +2322,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 #	else
 	material.BaseColor = baseColor.xyz;
-#		if defined(PHYSICAL_WATER_FALLS)
-	const bool hasSpecular = HasSpecular() || isWaterfall;
-#		else
 	const bool hasSpecular = HasSpecular();
-#		endif
 	material.Shininess = hasSpecular ? shininess : 0;
 	material.Glossiness = hasSpecular ? glossiness : 0;
 	material.SpecularColor = hasSpecular ? SpecularColor.xyz : 0;
-#		if defined(PHYSICAL_WATER_FALLS)
-	// Water reflects light white, however the shape's material was set up
-	if (isWaterfall)
-		material.SpecularColor = 1.0;
-#		endif
 	material.rimSoftLightColor = ColorManagement::TextureToWorking(rimSoftLightColor.xyz);
 	material.backLightColor = ColorManagement::TextureToWorking(backLightColor.xyz);
 
@@ -2466,11 +2407,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			envMask *= glossiness;
 		}
 	}
-#		if defined(PHYSICAL_WATER_FALLS)
-	// The falling water's reflection fades as it whitens, in place of the shape's env mask
-	[branch] if (isWaterfall)
-		envMask = EnvmapData.x * MaterialData.x * waterfall.reflectance;
-#		endif
 
 	float3 envColor = 0.0;
 
@@ -3971,19 +3907,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
 	alpha *= input.Color.w;
 #			endif  // !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
-#			if defined(PHYSICAL_WATER)
-	// Rapids foam and water the flow simulation draws instead
-	[branch] if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::ShallowWaterMesh)
-	{
-		const float meshCover = PhysicalWater::GetMeshCover(input.WorldPosition.xyz);
-		alpha *= 1.0 - meshCover;
-#				if !defined(DO_ALPHA_TEST)
-		// A water sheet drawn opaque ignores its alpha, so it gives way pixel by pixel
-		if (meshCover > screenNoise)
-			discard;
-#				endif
-	}
-#			endif
 #			if defined(DO_ALPHA_TEST)
 #				if defined(DEPTH_WRITE_DECALS)
 	if (alpha - 0.0156862754 < 0) {
