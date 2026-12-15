@@ -360,6 +360,51 @@
                     "TERRAIN_BLENDING"
                 ]
             }
+        ],
+        "PhysicalWater/ShallowWaterCS.hlsl": [
+            {
+                "defines": [
+                    "TERRAIN"
+                ]
+            },
+            {
+                "defines": [
+                    "TERRAIN",
+                    "SKYLIGHTING"
+                ]
+            },
+            {
+                "defines": [
+                    "MOMENTUM"
+                ]
+            },
+            {
+                "defines": [
+                    "CONTINUITY"
+                ]
+            },
+            {
+                "defines": [
+                    "FOAM"
+                ]
+            },
+            {
+                "defines": [
+                    "DEBUG"
+                ]
+            }
+        ],
+        "PhysicalWater/ShoreWavesCS.hlsl": [
+            {
+                "defines": [
+                    "RELAX"
+                ]
+            },
+            {
+                "defines": [
+                    "DEBUG"
+                ]
+            }
         ]
     },
     "skip": {

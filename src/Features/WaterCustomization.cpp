@@ -218,8 +218,7 @@ void WaterCustomization::BindForwardProbes()
 		return;
 	auto context = globals::d3d::context;
 	context->PSGetShaderResources(kForwardProbeSlot, kForwardProbeCount, savedProbeSlots);
-	ID3D11ShaderResourceView* views[kForwardProbeCount] = {};
-	views[kForwardProbeCount - 1] = sources.farLayer;
+	ID3D11ShaderResourceView* views[kForwardProbeCount] = { sources.farLayer };
 	context->PSSetShaderResources(kForwardProbeSlot, kForwardProbeCount, views);
 	probesBound = true;
 }
