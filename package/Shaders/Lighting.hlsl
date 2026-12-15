@@ -2955,6 +2955,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float dirDetailedShadow = 1.0;
 	float dirTransmissionContactShadow = 1.0;
+#	if defined(TRUE_PBR)
+	float dirFrontContactShadow = 1.0;
+#	endif
 
 	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir)) {
 		dirDetailedShadow *= shadowColor.x;
@@ -2979,9 +2982,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(TRUE_PBR)
 		if (thinSurfaceNormals) {
 			float faceLightAngle = dot(thinSurfaceFaceNormal, DirLightDirection);
-			dirDetailedShadow *= ScreenSpaceShadows::GetThinSurfaceScreenSpaceShadow(input.Position.xyz, screenUV, screenNoise, faceLightAngle);
-			float2 screenSpaceShadows = ScreenSpaceShadows::GetScreenSpaceShadows(input.Position.xyz, screenUV, screenNoise);
-			dirTransmissionContactShadow = faceLightAngle >= 0.0 ? screenSpaceShadows.x : screenSpaceShadows.y;
+			float contactShadow = ScreenSpaceShadows::GetThinSurfaceScreenSpaceShadow(input.Position.xyz, screenUV, screenNoise, faceLightAngle);
+			if (isFoliage) {
+				// Keep the contact-shadow cap on transmitted sunlight through foliage.
+				dirDetailedShadow *= contactShadow;
+				float2 screenSpaceShadows = ScreenSpaceShadows::GetScreenSpaceShadows(input.Position.xyz, screenUV, screenNoise);
+				dirTransmissionContactShadow = faceLightAngle >= 0.0 ? screenSpaceShadows.x : screenSpaceShadows.y;
+			} else {
+				dirFrontContactShadow = contactShadow;
+			}
 		} else
 #		endif
 		{
@@ -3092,13 +3101,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(TRUE_PBR)
 	[branch] if (isFoliage && (PBRFlags & PBR::Flags::Subsurface) != 0)
 	{
+		// Probe sunlight visibility caps canopy transmission.
 		float foliageLeakCap = 1.0;
 #		if defined(SKYLIGHTING_SHADOW_VIS)
 		foliageLeakCap = skylightingShadowVisibility;
 #		endif
-		dirDetailedShadow = min(PBR::GetFoliageShadowVisibility(dirDetailedShadow, material.Thickness), max(dirDetailedShadow, foliageLeakCap));
-		dirSoftShadow = min(PBR::GetFoliageShadowVisibility(dirSoftShadow, material.Thickness), max(dirSoftShadow, foliageLeakCap));
+		dirDetailedShadow = PBR::GetFoliageShadowVisibility(dirDetailedShadow, material.Thickness, foliageLeakCap);
+		dirSoftShadow = PBR::GetFoliageShadowVisibility(dirSoftShadow, material.Thickness, foliageLeakCap);
 	}
+	dirDetailedShadow *= dirFrontContactShadow;
 #	endif
 
 	dirDetailedShadow = min(dirDetailedShadow * detailedWindowWeight, windowVisibility);
@@ -3119,6 +3130,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	DirectLightingOutput dirLightOutput;
 #	if defined(TRUE_PBR)
 	dirLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedDirLightDirection, DirLightDirection, dirLightColor, dirDetailedShadow, dirSoftShadow);
+	dirLightContext.frontTransmissionVisibility = dirFrontContactShadow;
 	float directNdotV = dot(dirLightContext.worldNormal, dirLightContext.viewDir);
 	if (!isThinSurface)
 		material.DirectSpecularEnergyCompensation = SharedData::truePBRSettings.EnableMultiScatter != 0 ? BRDF::GGXEnergyCompensation(material.Roughness, PBR::GetDirectSpecularNdotV(directNdotV), material.F0) : 1.0;
@@ -3520,7 +3532,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, input.WorldPosition.xyz, ambientNormal, vertexAO);
 #			if defined(TRUE_PBR)
 	[branch] if (isFoliage && (PBRFlags & PBR::Flags::Subsurface) != 0)
-		skylightingDiffuse = PBR::GetFoliageShadowVisibility(skylightingDiffuse, material.Thickness);
+		skylightingDiffuse = PBR::GetFoliageSkyVisibility(skylightingDiffuse, material.Thickness);
 #			endif
 #		endif
 #	endif  // defined (HAIR)
@@ -3646,6 +3658,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(TRUE_PBR)
 	float3 transmittedAmbientColor = 0.0f;
+	float3 backAmbientColor = 0.0f;
 	[unroll] for (uint side = 0; side < 2; ++side)
 	{
 		float3 transmissionWeight = side == 0 ? indirectLobeWeights.frontTransmission : indirectLobeWeights.backTransmission;
@@ -3653,9 +3666,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		{
 			float3 transmissionNormal = side == 0 ? ambientNormal : -ambientNormal;
 			float3 ambientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(transmissionNormal, 1.0))));
-			float3 transmittedAmbient;
-			float3 indirectTransmissionColor = GetThinSurfaceTransmissionLighting(ambientColor, transmissionWeight, transmissionNormal,
-				input.WorldPosition.xyz, vertexAO, isFoliage ? material.Thickness : 1.0f, transmittedAmbient
+			float3 transmittedAmbient = GetThinSurfaceTransmissionLighting(ambientColor, transmissionWeight, transmissionNormal,
+				input.WorldPosition.xyz, vertexAO, isFoliage ? material.Thickness : 1.0f
 #		if defined(IBL)
 				,
 				SampColorSampler, SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection
@@ -3665,8 +3677,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				skylightingSH
 #		endif
 			);
-			color.xyz += indirectTransmissionColor;
-			transmittedAmbientColor += transmittedAmbient;
+			if (side == 0) {
+				color.xyz += transmittedAmbient;
+				transmittedAmbientColor = transmittedAmbient;
+			} else {
+				backAmbientColor = transmittedAmbient;
+			}
 		}
 	}
 #	endif
@@ -3743,6 +3759,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(DEFERRED) || defined(DYNAMIC_CUBEMAPS)
 	specularColor += indirectLobeWeights.specular * ColorManagement::SceneToLinear(characterLightIrradiance);
+#	endif
+
+#	if defined(TRUE_PBR)
+	// Add back-face transmission after Skylighting has occluded the reflected ambient.
+	transmittedAmbientColor *= Color::PBRLightingScale * vertexColor;
+	[branch] if (any(backAmbientColor > 0.0f))
+	{
+		backAmbientColor = PBR::GetThinSurfaceBackAmbient(directionalAmbientColor + transmittedAmbientColor, backAmbientColor * Color::PBRLightingScale * vertexColor);
+		color.xyz += backAmbientColor;
+		transmittedAmbientColor += backAmbientColor;
+	}
 #	endif
 
 #	if !defined(DEFERRED)
@@ -4011,7 +4038,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), saturate(1.0 - material.Roughness), psout.Diffuse.w);
 
 #		if defined(TRUE_PBR)
-	float masksZ = Color::RGBToYCoCg(directionalAmbientColor + transmittedAmbientColor * Color::PBRLightingScale * vertexColor).x;
+	float masksZ = Color::RGBToYCoCg(directionalAmbientColor + transmittedAmbientColor).x;
 #		else
 	float masksZ = Color::RGBToYCoCg(directionalAmbientColor).x;
 #		endif
