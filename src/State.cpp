@@ -34,6 +34,7 @@
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
+#include "Features/SoftBody.h"
 #include "Features/SnowDeformation.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
@@ -338,6 +339,9 @@ void State::Draw(bool a_isCompute)
 			truePBR.SetShaderResources(context);
 		}
 
+		if (globals::features::softBody.loaded)
+			globals::features::softBody.PreDraw();
+
 		if (permutationData != permutationDataPrevious) {
 			permutationCB->Update(permutationData);
 			permutationDataPrevious = permutationData;
@@ -374,6 +378,37 @@ void State::Draw(bool a_isCompute)
 
 		updateShader = false;
 	}
+}
+
+bool State::BeginTessellation(ID3D11HullShader* a_hull, ID3D11DomainShader* a_domain, ID3D11Buffer* a_constants)
+{
+	auto* context = globals::d3d::context;
+	D3D11_PRIMITIVE_TOPOLOGY topology;
+	context->IAGetPrimitiveTopology(&topology);
+	if (topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST)
+		return false;
+
+	context->HSSetShader(a_hull, nullptr, 0);
+	context->DSSetShader(a_domain, nullptr, 0);
+	context->HSSetConstantBuffers(0, 1, &a_constants);
+	context->DSSetConstantBuffers(0, 1, &a_constants);
+	// A hull shader only accepts patches. The vertex and index buffers are unchanged: each triangle of the list is read as one patch.
+	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
+	tessellating = true;
+	return true;
+}
+
+void State::EndTessellation()
+{
+	if (!tessellating)
+		return;
+	// The engine never binds a hull or domain shader, so it would not clear them for its next draw.
+	// BeginTessellation only replaced a triangle list.
+	auto* context = globals::d3d::context;
+	context->HSSetShader(nullptr, nullptr, 0);
+	context->DSSetShader(nullptr, nullptr, 0);
+	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	tessellating = false;
 }
 
 void State::Debug()

@@ -23,6 +23,7 @@
 #include "Features/RainRefraction.h"
 #include "Features/Skin.h"
 #include "Features/SnowCover.h"
+#include "Features/SoftBody.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainShadows.h"
@@ -93,5 +94,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::eyeShading.GetCommonBufferData(),
 		globals::features::snowCover.ice.GetCommonBufferData(),
 		globals::features::waterEffects.GetCommonBufferData(),
-		globals::features::radianceCascades.GetCommonBufferData());
+		globals::features::radianceCascades.GetCommonBufferData(),
+		globals::features::softBody.GetCommonBufferData());
 }

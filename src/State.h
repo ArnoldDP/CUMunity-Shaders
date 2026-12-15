@@ -91,6 +91,17 @@ public:
 	 * @param a_isCompute True when the engine is setting up a compute dispatch rather than a draw.
 	 */
 	void Draw(bool a_isCompute);
+
+	/**
+	 * @brief Sends the coming draw through a hull and domain shader. Call it while the draw is being set up
+	 * (a feature's PreDraw); every draw until EndTessellation goes through the stages.
+	 * @param a_constants Bound to b0 of both stages.
+	 * @return False, with nothing bound, unless the draw is a triangle list: only that becomes 3-point patches.
+	 */
+	bool BeginTessellation(ID3D11HullShader* a_hull, ID3D11DomainShader* a_domain, ID3D11Buffer* a_constants);
+	/** @brief Unbinds the stages BeginTessellation bound and gives the draws back their triangle list. */
+	void EndTessellation();
+	bool IsTessellating() const { return tessellating; }
 	/** @brief Accumulates per-shader-type draw call counts and frame timing for the performance overlay. */
 	void Debug();
 	/** @brief Queue loading menu edges without touching render resources. */
@@ -713,6 +724,8 @@ private:
 	bool postProcessingFallback = false;
 	inline static SharedDataCB sharedData{};
 	uint historyResetFrame = UINT_MAX;
+	/// Hull and domain stages are bound for the current draw (BeginTessellation).
+	bool tessellating = false;
 	winrt::com_ptr<ID3DUserDefinedAnnotation> pPerf;
 	std::mutex statsMutex;
 };
