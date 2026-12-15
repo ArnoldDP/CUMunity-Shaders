@@ -150,6 +150,8 @@ public:
 	float GetDirectionalIntensity() const { return settings.GetDirectionalIntensity(IsActiveInteriorSun()); }
 	/** @brief Directional scattering multiplier for the current cell. */
 	float GetVolumetricIntensity() const { return settings.GetVolumetricIntensity(IsActiveInteriorSun()); }
+	/** @brief Whether this feature's values replace the Effects 11 preset's GAMEVOLUMETRICRAYS settings in the current cell. */
+	bool OverridesEffects11Volumetrics() const { return settings.OverrideEffects11Volumetrics && IsActiveInteriorSun(); }
 	virtual bool IsCore() const override { return true; };
 
 private:
