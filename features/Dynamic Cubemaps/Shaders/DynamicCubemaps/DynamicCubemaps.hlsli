@@ -20,9 +20,9 @@ namespace DynamicCubemaps
 #if !defined(WATER)
 
 #	if defined(SKYLIGHTING)
-	float3 GetDynamicCubemapSpecularIrradiance(float3 N, float3 V, float roughness, float3 positionMS, sh2 skylighting, float skylightingFadeOut)
+	float3 GetDynamicCubemapSpecularIrradiance(float3 N, float3 V, float roughness, float3 positionMS, sh2 skylighting, float skylightingFadeOut, bool eye = false)
 #	else
-	float3 GetDynamicCubemapSpecularIrradiance(float3 N, float3 V, float roughness, float3 positionMS)
+	float3 GetDynamicCubemapSpecularIrradiance(float3 N, float3 V, float roughness, float3 positionMS, bool eye = false)
 #	endif
 	{
 #	if defined(DEFERRED)
@@ -57,7 +57,7 @@ namespace DynamicCubemaps
 #		endif
 
 #		if defined(IBL)
-			if (SharedData::iblSettings.EnableIBL) {
+			if (SharedData::iblSettings.EnableIBL && !eye) {
 				float3 envSample = EnvTexture.SampleLevel(SampColorSampler, R, level);
 				float3 fullSample = EnvReflectionsTexture.SampleLevel(SampColorSampler, R, level);
 				float3 envSpecular = 0.0;
@@ -101,7 +101,9 @@ namespace DynamicCubemaps
 				if (SharedData::InInterior) {
 					float3 envSample = EnvTexture.SampleLevel(SampColorSampler, R, level);
 					float specularIrradianceLuminance = Color::RGBToLuminance(EnvTexture.SampleLevel(SampColorSampler, R, 15));
-					float3 specularIrradiance = max((envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular, envSample);
+					float3 specularIrradiance = (envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular;
+					if (!eye)
+						specularIrradiance = max(specularIrradiance, envSample);
 					finalIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
 				} else {
 					float3 specularIrradianceReflections = 0.0;
@@ -125,7 +127,7 @@ namespace DynamicCubemaps
 				float3 envSample = EnvReflectionsTexture.SampleLevel(SampColorSampler, R, level);
 				float specularIrradianceLuminance = Color::RGBToLuminance(EnvReflectionsTexture.SampleLevel(SampColorSampler, R, 15));
 				float3 specularIrradiance = (envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular;
-				if (SharedData::InInterior)
+				if (SharedData::InInterior && !eye)
 					specularIrradiance = max(specularIrradiance, envSample);
 				finalIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
 #		endif
