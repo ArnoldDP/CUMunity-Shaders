@@ -79,3 +79,42 @@ std::optional<FireProfiles::Assignment> FireProfiles::RuleMatcher::Classify(RE::
 	}
 	return std::nullopt;
 }
+
+void FireProfiles::LightList::Build(const std::vector<std::string>& a_entries, std::vector<std::string>& a_unresolved)
+{
+	forms.clear();
+	editorIds.clear();
+	patterns.clear();
+	models.clear();
+	for (const auto& raw : a_entries) {
+		const auto first = raw.find_first_not_of(" \t");
+		if (first == std::string::npos)
+			continue;
+		const std::string entry = raw.substr(first, raw.find_last_not_of(" \t") - first + 1);
+		if (Util::ToLower(entry).ends_with(".nif")) {
+			models.push_back(NormalizeModelPath(entry));
+		} else if (entry.find('~') != std::string::npos) {
+			if (const auto formId = Util::SpidToFormId(entry))
+				forms.insert(formId);
+			else
+				a_unresolved.push_back(entry);
+		} else if (entry.find_first_of("*?") != std::string::npos) {
+			patterns.push_back(Util::ToLower(entry));
+		} else {
+			editorIds.insert(Util::ToLower(entry));
+		}
+	}
+}
+
+bool FireProfiles::LightList::Contains(RE::FormID a_form, std::string_view a_editorId, std::string_view a_model) const
+{
+	if (a_form && forms.contains(a_form))
+		return true;
+	if (!a_editorId.empty()) {
+		if (editorIds.contains(std::string(a_editorId)))
+			return true;
+		if (std::ranges::any_of(patterns, [&](const std::string& a_pattern) { return MatchesPattern(a_pattern, a_editorId); }))
+			return true;
+	}
+	return !a_model.empty() && std::ranges::any_of(models, [&](const std::string& a_pattern) { return MatchesPattern(a_pattern, a_model); });
+}

@@ -31,4 +31,22 @@ namespace Planckian
 	 *         candela standard, gives 600,000 cd/m² (60 cd/cm²).
 	 */
 	float BlackbodyLuminance(float a_kelvin);
+
+	/**
+	 * @brief Correlated colour temperature of a chromaticity, from McCamy's (1992) cubic.
+	 * @param a_x CIE 1931 x.
+	 * @param a_y CIE 1931 y.
+	 * @return Kelvin, clamped to MinKelvin..MaxKelvin. Close to the locus between about 2000 and 12500 K it is
+	 *         within a few kelvin; further out it is a rough estimate.
+	 */
+	float CorrelatedTemperature(double a_x, double a_y);
+
+	/**
+	 * @brief Moves a light colour along the Planckian locus by a ratio of its colour temperature, keeping its
+	 *        luminance and its offset from the locus, so a tinted magic light keeps its tint.
+	 * @param a_linear Linear Rec.709 colour.
+	 * @param a_ratio New temperature over the colour's correlated temperature; 1 returns the colour unchanged.
+	 * @return The shifted colour, with channels that leave the gamut clamped to zero and the luminance restored.
+	 */
+	RE::NiColor ShiftTemperature(const RE::NiColor& a_linear, float a_ratio);
 }

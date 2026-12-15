@@ -53,4 +53,36 @@ namespace FireProfiles
 
 		std::vector<Resolved> rules;
 	};
+
+	/**
+	 * @brief Lights named by form ID ("0xID~Plugin.esp"), editor ID (with * and ? wildcards) or mesh path (an entry
+	 *        ending in ".nif", also with wildcards), for the blacklist.
+	 */
+	class LightList
+	{
+	public:
+		/**
+		 * @brief Resolves the entries against the loaded forms.
+		 * @param a_entries The entries; blank ones are skipped.
+		 * @param a_unresolved Receives the form IDs no loaded record has.
+		 */
+		void Build(const std::vector<std::string>& a_entries, std::vector<std::string>& a_unresolved);
+
+		/**
+		 * @brief Whether an entry names a light.
+		 * @param a_form The light's record, or 0.
+		 * @param a_editorId The record's lowercase editor ID, or empty.
+		 * @param a_model The normalized mesh the light belongs to, or empty.
+		 */
+		bool Contains(RE::FormID a_form, std::string_view a_editorId, std::string_view a_model) const;
+
+		/** @brief Whether the list has no entries. */
+		bool Empty() const { return forms.empty() && editorIds.empty() && patterns.empty() && models.empty(); }
+
+	private:
+		std::unordered_set<RE::FormID> forms;
+		std::unordered_set<std::string> editorIds;  ///< lowercase
+		std::vector<std::string> patterns;          ///< lowercase
+		std::vector<std::string> models;            ///< normalized, possibly with wildcards
+	};
 }

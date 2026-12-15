@@ -1,5 +1,6 @@
 #include "CandelaConverter.h"
 
+#include "CandelaConverter/Planckian.h"
 #include "Features/LightLimitFix/Common.h"
 #include "Features/LinearLighting.h"
 #include "Globals.h"
@@ -13,11 +14,19 @@
 #include "Utils/Game.h"
 #include "Utils/UI.h"
 
+#include <imgui_stdlib.h>
+
 #define I18N_KEY_PREFIX "feature.candela_converter."
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	CandelaConverter::Settings,
-	Enabled)
+	Enabled,
+	UseProfiles,
+	Brightness,
+	Temperature,
+	Size,
+	Cutoff,
+	Blacklist)
 
 namespace
 {
@@ -30,6 +39,28 @@ namespace
 	constexpr float UnitsPerMetre = 70.0f;
 	constexpr float NearbyRange = 40.0f;  // m
 	constexpr std::size_t MaxNearbyLights = 16;
+
+	// Slider ranges of the global multipliers.
+	constexpr float MinBrightness = 0.01f;
+	constexpr float MaxBrightness = 100.0f;
+	constexpr float MinTemperature = 0.5f;
+	constexpr float MaxTemperature = 2.0f;
+	constexpr float MinSize = 0.1f;
+	constexpr float MaxSize = 10.0f;
+	constexpr float MinCutoff = 0.1f;
+	constexpr float MaxCutoff = 10.0f;
+
+	// Mirrors LightLimitFix::DefaultCutoff and DefaultShadowCasterCutoff: the cut-off a light gets when its own is
+	// exactly 1, which Light Limit Fix reads as "no override".
+	constexpr float DefaultCutoff = 0.05f;
+	constexpr float DefaultShadowCasterCutoff = 0.022f;
+
+	// Mirrors the size range Light Limit Fix and Light Placer clamp to.
+	constexpr float MinLightSize = 0.01f;
+	constexpr float MaxLightSize = 50.0f;
+
+	constexpr std::uint32_t InverseSquareBit = static_cast<std::uint32_t>(LightLimitFix::LightFlags::InverseSquare);
+	constexpr std::uint32_t LinearBit = static_cast<std::uint32_t>(LightLimitFix::LightFlags::Linear);
 
 	/** @brief A spotlight's record FOV is its cone angle, so Candela Converter leaves it alone. */
 	bool IsSpotlight(std::uint32_t a_flags)
@@ -80,41 +111,95 @@ namespace
 		}
 		return a_overrides.end();
 	}
-}
 
-json CandelaConverter::GetProfileOverrides() const
-{
-	const std::scoped_lock lock(dataMutex);
-	return profileOverrides;
+	/** @brief Light Limit Fix reads a cut-off of exactly 1 as "no override", so a computed one steps off it. */
+	float AvoidDefaultCutoff(float a_cutoff)
+	{
+		return a_cutoff == 1.0f ? std::nextafter(1.0f, 2.0f) : a_cutoff;
+	}
+
+	std::string Trim(std::string_view a_text)
+	{
+		const auto first = a_text.find_first_not_of(" \t");
+		if (first == std::string_view::npos)
+			return {};
+		return std::string(a_text.substr(first, a_text.find_last_not_of(" \t") - first + 1));
+	}
 }
 
 void CandelaConverter::SaveSettings(json& o_json)
 {
+	const std::scoped_lock lock(dataMutex);
 	o_json = settings;
-	o_json[ProfilesKey] = GetProfileOverrides();
+	o_json[ProfilesKey] = profileOverrides;
 }
 
 void CandelaConverter::LoadSettings(json& o_json)
 {
-	settings = o_json;
+	Settings read;
+	try {
+		read = o_json;
+	} catch (const json::exception& e) {
+		logger::warn("[Candela Converter] Settings unreadable, using defaults: {}", e.what());
+		read = {};
+	}
+	ClampSettings(read);
+	bool blacklistChanged = false;
 	{
 		const std::scoped_lock lock(dataMutex);
+		blacklistChanged = read.Blacklist != settings.Blacklist;
+		settings = std::move(read);
 		const auto overrides = o_json.find(ProfilesKey);
 		profileOverrides = overrides != o_json.end() && overrides->is_object() ? *overrides : json::object();
 		RebuildProfiles();
 	}
-	QueueApply(false);
+	QueueApply(blacklistChanged);
 }
 
 void CandelaConverter::RestoreDefaultSettings()
 {
-	settings = {};
 	{
 		const std::scoped_lock lock(dataMutex);
+		settings = {};
 		profileOverrides = json::object();
 		RebuildProfiles();
 	}
-	QueueApply(false);
+	QueueApply(true);
+}
+
+void CandelaConverter::ClampSettings(Settings& a_settings)
+{
+	const auto clampMultiplier = [](float& a_value, float a_min, float a_max) {
+		a_value = std::isfinite(a_value) ? std::clamp(a_value, a_min, a_max) : 1.0f;
+	};
+	clampMultiplier(a_settings.Brightness, MinBrightness, MaxBrightness);
+	clampMultiplier(a_settings.Temperature, MinTemperature, MaxTemperature);
+	clampMultiplier(a_settings.Size, MinSize, MaxSize);
+	clampMultiplier(a_settings.Cutoff, MinCutoff, MaxCutoff);
+
+	std::vector<std::string> blacklist;
+	for (const auto& entry : a_settings.Blacklist) {
+		auto trimmed = Trim(entry);
+		if (trimmed.empty() || std::ranges::any_of(blacklist, [&](const std::string& a_kept) { return Util::IEquals(a_kept, trimmed); }))
+			continue;
+		blacklist.push_back(std::move(trimmed));
+	}
+	a_settings.Blacklist = std::move(blacklist);
+}
+
+CandelaConverter::Multipliers CandelaConverter::GetMultipliers(const Settings& a_settings)
+{
+	return { a_settings.Brightness, a_settings.Temperature, a_settings.Size, a_settings.Cutoff };
+}
+
+void CandelaConverter::AddToBlacklist(const std::string& a_entry)
+{
+	{
+		const std::scoped_lock lock(dataMutex);
+		settings.Blacklist.push_back(a_entry);
+		ClampSettings(settings);
+	}
+	QueueApply(true);
 }
 
 void CandelaConverter::DataLoaded()
@@ -151,6 +236,8 @@ void CandelaConverter::Reload()
 
 	unresolvedLights.clear();
 	matcher.Build(library.rules, profiles, unresolvedLights);
+	blacklistUnresolved.clear();
+	blacklist.Build(settings.Blacklist, blacklistUnresolved);
 
 	matches.clear();
 	matchByForm.clear();
@@ -169,6 +256,11 @@ void CandelaConverter::Reload()
 			// A negative light darkens its surroundings; it isn't a flame.
 			if (light->fade < 0.0f || light->data.flags.any(RE::TES_LIGHT_FLAGS::kNegative))
 				continue;
+			if (!blacklist.Empty()) {
+				const auto* model = light->As<RE::TESModel>();
+				if (blacklist.Contains(light->GetFormID(), editorId, model ? FireProfiles::NormalizeModelPath(model->GetModel()) : std::string()))
+					continue;
+			}
 			Match match;
 			match.light = light;
 			match.profile = assignment->profile;
@@ -183,10 +275,12 @@ void CandelaConverter::Reload()
 	logger::info("[Candela Converter] Matched {} light records", matches.size());
 	for (const auto& light : unresolvedLights)
 		logger::warn("[Candela Converter] No record for {}", light);
+	for (const auto& light : blacklistUnresolved)
+		logger::warn("[Candela Converter] No record for blacklist entry {}", light);
 
-	// Light Placer lights resolve again against the new configs and rules on their next frame.
+	// Lights in the scene resolve again against the new configs, rules and blacklist on their next frame.
 	placer = std::move(newPlacer);
-	++placerGeneration;
+	++sceneGeneration;
 	rulePlacerCounts.assign(library.rules.size(), 0);
 	placerFireLights = 0;
 	std::unordered_set<std::string_view> fireFiles;
@@ -197,6 +291,13 @@ void CandelaConverter::Reload()
 			light.assignment = matcher.Classify(form, editorId, &light.models);
 			if (!light.assignment || light.assignment->exclude)
 				continue;
+			const bool blacklisted = !blacklist.Empty() &&
+			                         (blacklist.Contains(form, editorId, {}) ||
+										 std::ranges::any_of(light.models, [&](const std::string& a_model) { return blacklist.Contains(0, {}, a_model); }));
+			if (blacklisted) {
+				light.assignment.reset();
+				continue;
+			}
 			++rulePlacerCounts[light.assignment->rule];
 			++placerFireLights;
 			fireFiles.insert(std::string_view(key).substr(0, key.find('|')));
@@ -239,7 +340,7 @@ std::vector<FireProfiles::LightValues> CandelaConverter::DeriveAll() const
 	return values;
 }
 
-float CandelaConverter::PlacerBaseFade(const PlacedLight& a_light)
+float CandelaConverter::PlacerBaseFade(const SceneLight& a_light)
 {
 	// Light Placer reads the record each time it writes, so this follows Candela Converter's record changes.
 	if (a_light.config->fade > 0.0f)
@@ -247,71 +348,112 @@ float CandelaConverter::PlacerBaseFade(const PlacedLight& a_light)
 	return a_light.record ? a_light.record->fade : 0.0f;
 }
 
-float CandelaConverter::PlacerBaseSize(const PlacedLight& a_light)
+float CandelaConverter::PlacerBaseSize(const SceneLight& a_light)
 {
 	// Mirrors Light Placer's LightData::GetSize.
 	float size = a_light.config->size > 0.0f ? a_light.config->size : (a_light.record ? a_light.record->data.fov : 0.0f);
 	if (size >= 50.0f)
 		size = 1.414f;
-	return std::clamp(size, 0.01f, 50.0f);
+	return std::clamp(size, MinLightSize, MaxLightSize);
 }
 
-void CandelaConverter::ResolvePlacedLight(PlacedLight& a_entry, std::string_view a_config, std::string_view a_light)
+std::string CandelaConverter::FindOwnerModel(RE::NiAVObject* a_light)
 {
-	a_entry.generation = placerGeneration;
+	for (RE::NiAVObject* object = a_light; object; object = object->parent) {
+		if (auto* ref = object->GetUserData()) {
+			auto* base = ref->GetBaseObject();
+			auto* model = base ? base->As<RE::TESModel>() : nullptr;
+			return model ? FireProfiles::NormalizeModelPath(model->GetModel()) : std::string();
+		}
+	}
+	return {};
+}
+
+void CandelaConverter::ResolveSceneLight(SceneLight& a_entry, RE::BSLight& a_bsLight)
+{
+	a_entry.generation = sceneGeneration;
+	a_entry.kind = SceneLightKind::Ignored;
 	a_entry.config = nullptr;
-	a_entry.recordFire = false;
 	a_entry.fadeOffset = 0.0f;
 	a_entry.applied = false;
+	a_entry.shadow = a_bsLight.IsShadowLight();
 
 	auto* niLight = a_entry.light.get();
 	const auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
-	a_entry.record = RE::TESForm::LookupByID<RE::TESObjectLIGH>(runtimeData->lighFormId);
-	if (!a_entry.record)
-		return;
-	// A negative light darkens its surroundings; it isn't a flame.
+	a_entry.record = runtimeData->lighFormId ? RE::TESForm::LookupByID<RE::TESObjectLIGH>(runtimeData->lighFormId) : nullptr;
+	// A negative light darkens its surroundings: neither a flame nor a light to brighten.
 	const auto& diffuse = runtimeData->diffuse;
-	if (a_entry.record->data.flags.any(RE::TES_LIGHT_FLAGS::kNegative) || runtimeData->fade < 0.0f || diffuse.red < 0.0f || diffuse.green < 0.0f || diffuse.blue < 0.0f)
+	if ((a_entry.record && a_entry.record->data.flags.any(RE::TES_LIGHT_FLAGS::kNegative)) || runtimeData->fade < 0.0f || diffuse.red < 0.0f || diffuse.green < 0.0f || diffuse.blue < 0.0f)
 		return;
 
-	// The mesh picks between entries that place the same light on different models.
-	std::string model;
-	for (RE::NiAVObject* object = niLight; object; object = object->parent) {
-		if (auto* ref = object->GetUserData()) {
-			auto* base = ref->GetBaseObject();
-			if (auto* tesModel = base ? base->As<RE::TESModel>() : nullptr)
-				model = FireProfiles::NormalizeModelPath(tesModel->GetModel());
-			break;
+	// The mesh picks between Light Placer entries that place the same light on different models.
+	const std::string model = FindOwnerModel(niLight);
+	if (!blacklist.Empty()) {
+		const std::string editorId = a_entry.record ? Util::ToLower(Util::GetFormEditorID(a_entry.record)) : std::string();
+		if (blacklist.Contains(a_entry.record ? a_entry.record->GetFormID() : 0, editorId, model)) {
+			a_entry.kind = SceneLightKind::Blacklisted;
+			return;
 		}
 	}
 
-	const auto* config = placer.Find(a_config, a_light, model);
-	if (config && config->assignment && !config->assignment->exclude && config->assignment->profile < placerValues.size())
-		a_entry.config = config;
+	if (recordsApplied) {
+		if (const auto parsed = FireLightPlacer::ParseLightName(niLight->name.c_str())) {
+			const auto* config = placer.Find(parsed->first, parsed->second, model);
+			if (config && config->assignment && !config->assignment->exclude && config->assignment->profile < placerValues.size()) {
+				a_entry.config = config;
+				a_entry.kind = SceneLightKind::Placer;
+				return;
+			}
+		} else if (a_entry.record && matchByForm.contains(a_entry.record->GetFormID())) {
+			ResolveRecordLight(a_entry, a_entry.record);
+			a_entry.kind = SceneLightKind::RecordFire;
+			return;
+		}
+	}
+
+	if (a_bsLight.pointLight && runtimeData->flags.any(LightLimitFix::LightFlags::InverseSquare))
+		a_entry.kind = SceneLightKind::Global;
 }
 
-void CandelaConverter::ApplyPlacedLight(PlacedLight& a_entry, bool a_linearLighting)
+bool CandelaConverter::CaptureSource(SceneLight& a_entry)
+{
+	const auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(a_entry.light.get());
+	if (!a_entry.applied) {
+		a_entry.sourceCutoff = runtimeData->cutoffOverride;
+		a_entry.sourceSize = runtimeData->size;
+		a_entry.sourceDiffuse = runtimeData->diffuse;
+		a_entry.sourceFlags = runtimeData->flags.underlying() & (InverseSquareBit | LinearBit);
+		a_entry.applied = true;
+		return true;
+	}
+	// A value that isn't the one Candela Converter wrote is a new write from the source: Light Placer's emittance or
+	// colour keyframes, or Light Limit Fix's light editor.
+	if (runtimeData->diffuse != a_entry.diffuse)
+		a_entry.sourceDiffuse = runtimeData->diffuse;
+	if (runtimeData->cutoffOverride != a_entry.cutoff)
+		a_entry.sourceCutoff = runtimeData->cutoffOverride;
+	if (runtimeData->size != a_entry.size)
+		a_entry.sourceSize = runtimeData->size;
+	return false;
+}
+
+void CandelaConverter::WriteLight(SceneLight& a_entry, const RE::NiColor& a_diffuse, float a_cutoff, float a_size)
 {
 	auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(a_entry.light.get());
+	runtimeData->diffuse = a_diffuse;
+	runtimeData->cutoffOverride = a_cutoff;
+	runtimeData->size = a_size;
+	a_entry.diffuse = runtimeData->diffuse;
+	a_entry.cutoff = runtimeData->cutoffOverride;
+	a_entry.size = runtimeData->size;
+}
+
+void CandelaConverter::ApplyPlacedLight(SceneLight& a_entry, bool a_linearLighting)
+{
 	const auto& assignment = *a_entry.config->assignment;
 	const auto& value = placerValues[assignment.profile];
-
-	if (!a_entry.applied) {
-		a_entry.placerCutoff = runtimeData->cutoffOverride;
-		a_entry.placerSize = runtimeData->size;
-		a_entry.placerDiffuse = runtimeData->diffuse;
-		a_entry.placerFlags = runtimeData->flags.underlying() & (static_cast<std::uint32_t>(LightLimitFix::LightFlags::InverseSquare) | static_cast<std::uint32_t>(LightLimitFix::LightFlags::Linear));
-		a_entry.scale = a_entry.placerSize / PlacerBaseSize(a_entry);
-		a_entry.applied = true;
-	} else {
-		// A value that isn't the one Candela Converter wrote is a new write from Light Placer: emittance or a colour keyframe.
-		if (runtimeData->diffuse != a_entry.diffuse)
-			a_entry.placerDiffuse = runtimeData->diffuse;
-		if (runtimeData->cutoffOverride != a_entry.cutoff)
-			a_entry.placerCutoff = runtimeData->cutoffOverride;
-		if (runtimeData->size != a_entry.size)
-			a_entry.placerSize = runtimeData->size;
-	}
+	if (CaptureSource(a_entry))
+		a_entry.scale = a_entry.sourceSize / PlacerBaseSize(a_entry);
 
 	// Light Placer's fade is its base fade times the reference scale, its global fade multiplier and the animation.
 	// The gain turns that base into the profile's fade. Light Limit Fix shades with the working colour times the fade
@@ -324,26 +466,43 @@ void CandelaConverter::ApplyPlacedLight(PlacedLight& a_entry, bool a_linearLight
 		// Mirrors LinearLighting::LightColorToWorking, which decodes the colour from sRGB; its gamut change is linear.
 		*channel = a_linearLighting ? Util::ColorSpace::LinearToSRGB(gain * Util::ColorSpace::SRGBToLinear(*channel)) : gain * *channel;
 	}
-	float cutoff = value.cutoff / gain;
-	// Light Limit Fix reads a cut-off of exactly 1 as "no override".
-	if (cutoff == 1.0f)
-		cutoff = std::nextafter(1.0f, 2.0f);
+	WriteLight(a_entry, color, AvoidDefaultCutoff(value.cutoff / gain), value.size * a_entry.scale);
 
-	runtimeData->diffuse = color;
-	runtimeData->cutoffOverride = cutoff;
-	runtimeData->size = value.size * a_entry.scale;
+	auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(a_entry.light.get());
 	runtimeData->flags.set(LightLimitFix::LightFlags::InverseSquare);
 	runtimeData->flags.reset(LightLimitFix::LightFlags::Linear);
-
-	a_entry.diffuse = runtimeData->diffuse;
-	a_entry.cutoff = runtimeData->cutoffOverride;
-	a_entry.size = runtimeData->size;
 }
 
-void CandelaConverter::ResolveRecordLight(PlacedLight& a_entry, RE::TESObjectLIGH* a_record)
+void CandelaConverter::ApplyGlobalLight(SceneLight& a_entry, const Multipliers& a_multipliers)
+{
+	CaptureSource(a_entry);
+
+	// Linear Lighting decodes the colour from sRGB unless the light carries the Linear flag (see
+	// LinearLighting::LightColorToWorking); the temperature shift and the gain work on the decoded colour.
+	const bool linear = (a_entry.sourceFlags & LinearBit) != 0;
+	RE::NiColor color = a_entry.sourceDiffuse;
+	if (!linear) {
+		for (float* channel : { &color.red, &color.green, &color.blue })
+			*channel = Util::ColorSpace::SRGBToLinear(*channel);
+	}
+	color = Planckian::ShiftTemperature(color, a_multipliers.temperature);
+	for (float* channel : { &color.red, &color.green, &color.blue }) {
+		*channel *= a_multipliers.brightness;
+		if (!linear)
+			*channel = Util::ColorSpace::LinearToSRGB(*channel);
+	}
+
+	// As with a profile's gain, the brightness also divides the cut-off, so the light reaches as far as its fade
+	// times the brightness would carry it.
+	const float sourceCutoff = a_entry.sourceCutoff == 1.0f ? (a_entry.shadow ? DefaultShadowCasterCutoff : DefaultCutoff) : a_entry.sourceCutoff;
+	const float cutoff = AvoidDefaultCutoff(sourceCutoff * a_multipliers.cutoff / a_multipliers.brightness);
+	const float size = std::clamp(a_entry.sourceSize * a_multipliers.size, MinLightSize, MaxLightSize);
+	WriteLight(a_entry, color, cutoff, size);
+}
+
+void CandelaConverter::ResolveRecordLight(SceneLight& a_entry, RE::TESObjectLIGH* a_record)
 {
 	a_entry.config = nullptr;
-	a_entry.recordFire = true;
 	a_entry.record = a_record;
 	a_entry.fadeOffset = 0.0f;
 	a_entry.applied = false;
@@ -359,7 +518,7 @@ void CandelaConverter::ResolveRecordLight(PlacedLight& a_entry, RE::TESObjectLIG
 		a_entry.fadeOffset = lightData->data.fade;
 }
 
-void CandelaConverter::ApplyOffsetLight(PlacedLight& a_entry)
+void CandelaConverter::ApplyOffsetLight(SceneLight& a_entry)
 {
 	auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(a_entry.light.get());
 	// The record holds the profile's fade, and the engine builds the placement's fade from it plus the offset,
@@ -368,42 +527,53 @@ void CandelaConverter::ApplyOffsetLight(PlacedLight& a_entry)
 	const float baseFade = target + a_entry.fadeOffset;
 
 	if (!a_entry.applied) {
-		a_entry.placerFade = runtimeData->fade;
+		a_entry.sourceFade = runtimeData->fade;
 		a_entry.baseFade = baseFade;
 		a_entry.applied = true;
 	} else {
 		if (a_entry.baseFade != 0.0f && baseFade != 0.0f)
-			a_entry.placerFade *= baseFade / a_entry.baseFade;
+			a_entry.sourceFade *= baseFade / a_entry.baseFade;
 		a_entry.baseFade = baseFade;
 		if (runtimeData->fade != a_entry.fade)
-			a_entry.placerFade = runtimeData->fade;
+			a_entry.sourceFade = runtimeData->fade;
 	}
 
-	runtimeData->fade = a_entry.baseFade != 0.0f ? a_entry.placerFade * (target / a_entry.baseFade) : target;
+	runtimeData->fade = a_entry.baseFade != 0.0f ? a_entry.sourceFade * (target / a_entry.baseFade) : target;
 	a_entry.fade = runtimeData->fade;
 }
 
-void CandelaConverter::RestorePlacedLight(PlacedLight& a_entry)
+void CandelaConverter::RestoreSceneLight(SceneLight& a_entry)
 {
 	if (!a_entry.applied)
 		return;
 	a_entry.applied = false;
 	auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(a_entry.light.get());
-	if (!a_entry.config) {
-		// A record fire: only its fade was changed.
-		const float baseFade = a_entry.record->fade + a_entry.fadeOffset;
-		if (runtimeData->fade == a_entry.fade)
-			runtimeData->fade = a_entry.baseFade != 0.0f ? a_entry.placerFade * (baseFade / a_entry.baseFade) : a_entry.placerFade;
+	switch (a_entry.kind) {
+	case SceneLightKind::RecordFire:
+		{
+			// Only its fade was changed.
+			const float baseFade = a_entry.record->fade + a_entry.fadeOffset;
+			if (runtimeData->fade == a_entry.fade)
+				runtimeData->fade = a_entry.baseFade != 0.0f ? a_entry.sourceFade * (baseFade / a_entry.baseFade) : a_entry.sourceFade;
+			return;
+		}
+	case SceneLightKind::Placer:
+	case SceneLightKind::Global:
+		if (runtimeData->diffuse == a_entry.diffuse)
+			runtimeData->diffuse = a_entry.sourceDiffuse;
+		if (runtimeData->cutoffOverride == a_entry.cutoff)
+			runtimeData->cutoffOverride = a_entry.sourceCutoff;
+		if (runtimeData->size == a_entry.size)
+			runtimeData->size = a_entry.sourceSize;
+		// Only a profile changes the flags.
+		if (a_entry.kind == SceneLightKind::Placer) {
+			runtimeData->flags.reset(LightLimitFix::LightFlags::InverseSquare, LightLimitFix::LightFlags::Linear);
+			runtimeData->flags.set(static_cast<LightLimitFix::LightFlags>(a_entry.sourceFlags));
+		}
+		return;
+	default:
 		return;
 	}
-	if (runtimeData->diffuse == a_entry.diffuse)
-		runtimeData->diffuse = a_entry.placerDiffuse;
-	if (runtimeData->cutoffOverride == a_entry.cutoff)
-		runtimeData->cutoffOverride = a_entry.placerCutoff;
-	if (runtimeData->size == a_entry.size)
-		runtimeData->size = a_entry.placerSize;
-	runtimeData->flags.reset(LightLimitFix::LightFlags::InverseSquare, LightLimitFix::LightFlags::Linear);
-	runtimeData->flags.set(static_cast<LightLimitFix::LightFlags>(a_entry.placerFlags));
 }
 
 void CandelaConverter::Prepass()
@@ -420,70 +590,78 @@ void CandelaConverter::Prepass()
 void CandelaConverter::UpdateSceneLights(RE::ShadowSceneNode& a_shadowSceneNode)
 {
 	const std::scoped_lock lock(dataMutex);
-	fireReach = {};
+	reach = {};
+	placedFires = 0;
+	offsetFires = 0;
+	globalLights = 0;
 
-	// Light Placer fires follow the records: physical while the records are, restored with them.
-	if (!recordsApplied) {
-		for (auto& [light, entry] : placedLights)
-			RestorePlacedLight(entry);
-		placedLights.clear();
-		placedFires = 0;
-		offsetFires = 0;
+	const bool linearLighting = globals::features::linearLighting.IsLinearLightingActive();
+	const Multipliers multipliers = GetMultipliers(settings);
+	const bool globalActive = settings.Enabled && linearLighting && !multipliers.IsIdentity();
+	if (!recordsApplied && !globalActive) {
+		for (auto& [light, entry] : sceneLights)
+			RestoreSceneLight(entry);
+		sceneLights.clear();
 		return;
 	}
 
+	// Profiles turning on or off changes which lights they set.
+	if (resolvedWithProfiles != recordsApplied) {
+		resolvedWithProfiles = recordsApplied;
+		++sceneGeneration;
+	}
 	if (placerValuesDirty) {
 		placerValues = DeriveAll();
 		placerValuesDirty = false;
 	}
 
-	placedFires = 0;
-	offsetFires = 0;
-	const bool linearLighting = globals::features::linearLighting.IsLinearLightingActive();
 	const auto visit = [&](const RE::NiPointer<RE::BSLight>& a_light) {
 		auto* niLight = a_light ? a_light->light.get() : nullptr;
 		if (!niLight)
 			return;
-		auto it = placedLights.find(niLight);
-		if (it == placedLights.end() || it->second.generation != placerGeneration) {
-			if (it != placedLights.end())
-				RestorePlacedLight(it->second);
-			const auto parsed = FireLightPlacer::ParseLightName(niLight->name.c_str());
-			// Any other light is a record light; only matched fires are tracked.
-			RE::TESObjectLIGH* record = nullptr;
-			if (!parsed) {
-				const auto formId = LLFCommon::RuntimeLightDataExt::Get(niLight)->lighFormId;
-				if (const auto match = formId ? matchByForm.find(formId) : matchByForm.end(); match != matchByForm.end())
-					record = matches[match->second].light;
-			}
-			if (!parsed && !record) {
-				if (it != placedLights.end())
-					placedLights.erase(it);
-				return;
-			}
-			if (it == placedLights.end())
-				it = placedLights.emplace(niLight, PlacedLight{ .light = RE::NiPointer<RE::NiLight>(niLight) }).first;
-			it->second.generation = placerGeneration;
-			if (parsed)
-				ResolvePlacedLight(it->second, parsed->first, parsed->second);
-			else
-				ResolveRecordLight(it->second, record);
-		}
+		auto it = sceneLights.find(niLight);
+		if (it == sceneLights.end())
+			it = sceneLights.emplace(niLight, SceneLight{ .light = RE::NiPointer<RE::NiLight>(niLight) }).first;
 		auto& entry = it->second;
-		if (entry.config || entry.recordFire) {
-			// Light Limit Fix wrote this radius last frame; it is what every pixel and shadow map in reach pays for.
-			const float radius = LLFCommon::RuntimeLightDataExt::Get(niLight)->radius;
-			++fireReach.lights;
-			fireReach.shadowLights += a_light->IsShadowLight() ? 1 : 0;
-			fireReach.radiusSum += radius;
-			fireReach.radiusMax = std::max(fireReach.radiusMax, radius);
+		if (entry.generation != sceneGeneration) {
+			RestoreSceneLight(entry);
+			ResolveSceneLight(entry, *a_light);
 		}
-		if (entry.config) {
+
+		bool adjusted = true;
+		switch (entry.kind) {
+		case SceneLightKind::Placer:
 			ApplyPlacedLight(entry, linearLighting);
 			++placedFires;
-		} else if (entry.fadeOffset != 0.0f) {
-			ApplyOffsetLight(entry);
-			++offsetFires;
+			++reach.profiled;
+			break;
+		case SceneLightKind::RecordFire:
+			if (entry.fadeOffset != 0.0f) {
+				ApplyOffsetLight(entry);
+				++offsetFires;
+			}
+			++reach.profiled;
+			break;
+		case SceneLightKind::Global:
+			if (globalActive) {
+				ApplyGlobalLight(entry, multipliers);
+				++globalLights;
+			} else {
+				RestoreSceneLight(entry);
+				adjusted = false;
+			}
+			break;
+		default:
+			adjusted = false;
+			break;
+		}
+		if (adjusted) {
+			// Light Limit Fix wrote this radius last frame; it is what every pixel and shadow map in reach pays for.
+			const float radius = LLFCommon::RuntimeLightDataExt::Get(niLight)->radius;
+			++reach.lights;
+			reach.shadowLights += entry.shadow ? 1 : 0;
+			reach.radiusSum += radius;
+			reach.radiusMax = std::max(reach.radiusMax, radius);
 		}
 	};
 	for (const auto& light : a_shadowSceneNode.GetRuntimeData().activeLights)
@@ -491,9 +669,9 @@ void CandelaConverter::UpdateSceneLights(RE::ShadowSceneNode& a_shadowSceneNode)
 	for (const auto& light : a_shadowSceneNode.GetRuntimeData().activeShadowLights)
 		visit(light);
 
-	// An entry holding the only reference left belongs to a light Light Placer has let go.
-	if ((++placerFrame & 0xFF) == 0)
-		std::erase_if(placedLights, [](const auto& a_entry) { return a_entry.second.light->GetRefCount() == 1; });
+	// An entry holding the only reference left belongs to a light its source has let go.
+	if ((++sceneFrame & 0xFF) == 0)
+		std::erase_if(sceneLights, [](const auto& a_entry) { return a_entry.second.light->GetRefCount() == 1; });
 }
 
 void CandelaConverter::RestoreRecords()
@@ -514,7 +692,7 @@ void CandelaConverter::RestoreRecords()
 void CandelaConverter::ApplyRecords()
 {
 	const std::scoped_lock lock(dataMutex);
-	if (!settings.Enabled || !globals::features::linearLighting.IsLinearLightingActive()) {
+	if (!settings.Enabled || !settings.UseProfiles || !globals::features::linearLighting.IsLinearLightingActive()) {
 		RestoreRecords();
 		return;
 	}
@@ -561,18 +739,31 @@ void CandelaConverter::DrawSettings()
 	if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled))
 		QueueApply(false);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::TextUnformatted(T(TKEY("enabled_tooltip"), "Gives matched fires real-world brightness, colour and flame size, in their light records and in Light Placer's lights. Turning it off restores their original values."));
+		ImGui::TextUnformatted(T(TKEY("enabled_tooltip"), "Applies the multipliers to every inverse-square light and the profiles to matched fires. Turning it off gives every light its own values back."));
 	}
 
 	const auto& linearLighting = globals::features::linearLighting;
 	if (!linearLighting.IsLinearLightingActive()) {
-		ImGui::TextColored(WarningColor(), "%s", T(TKEY("linear_lighting_off"), "Linear Lighting is off, so fires keep their original values. Their physical values only mean candela under Linear Lighting."));
+		ImGui::TextColored(WarningColor(), "%s", T(TKEY("linear_lighting_off"), "Linear Lighting is off, so every light keeps its own values. Candela only means something under Linear Lighting."));
 	} else {
-		ImGui::Text(T(TKEY("point_light_mult"), "Point Light Mult: %.2f. At 1.0 fires emit their real candela."), linearLighting.settings.pointLightMult);
+		ImGui::Text(T(TKEY("point_light_mult"), "Point Light Mult: %.2f. At 1.0 profiled fires emit their real candela."), linearLighting.settings.pointLightMult);
 	}
 
-	DrawProfileEditor();
-	DrawLightPlacerSection();
+	DrawGlobalSection();
+
+	ImGui::SeparatorText(T(TKEY("profiles"), "Fire Profiles"));
+	if (ImGui::Checkbox(T(TKEY("use_profiles"), "Use Fire Profiles"), &settings.UseProfiles))
+		QueueApply(false);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::TextUnformatted(T(TKEY("use_profiles_tooltip"), "Fires a rules file matches take their profile's real-world values and ignore the multipliers. Turned off, they take the multipliers like every other light. Record fires already in the scene change when their cell reloads, and ISL Helper only converts records at game start."));
+	}
+	{
+		Util::DisableGuard disabled(!settings.UseProfiles);
+		DrawProfileEditor();
+		DrawLightPlacerSection();
+	}
+
+	DrawBlacklistSection();
 
 	ImGui::Spacing();
 	if (Util::Button(T(TKEY("reload"), "Reload Profiles and Rules")))
@@ -582,10 +773,99 @@ void CandelaConverter::DrawSettings()
 	}
 }
 
+void CandelaConverter::DrawGlobalSection()
+{
+	ImGui::SeparatorText(T(TKEY("global"), "All Lights"));
+	ImGui::TextWrapped("%s", T(TKEY("global_note"), "Every inverse-square light takes these, whether ISL Helper, Light Placer or another mod made it inverse-square. Fires a profile sets keep their profile."));
+
+	ImGui::SliderFloat(T(TKEY("global_brightness"), "Brightness (×)"), &settings.Brightness, MinBrightness, MaxBrightness, "%.2f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::TextUnformatted(T(TKEY("global_brightness_tooltip"), "Multiplies each light's candela. Its reach grows with it, and its flicker keeps its shape."));
+	}
+	ImGui::SliderFloat(T(TKEY("global_temperature"), "Colour Temperature (×)"), &settings.Temperature, MinTemperature, MaxTemperature, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::TextUnformatted(T(TKEY("global_temperature_tooltip"), "Multiplies each light's colour temperature, estimated from its colour: below 1 is warmer, above 1 cooler. Brightness stays the same, and tinted lights such as magic keep their tint."));
+	}
+	ImGui::SliderFloat(T(TKEY("global_size"), "Size (×)"), &settings.Size, MinSize, MaxSize, "%.2f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::TextUnformatted(T(TKEY("global_size_tooltip"), "Multiplies each light's sphere-light size. Larger lights are softer up close and spread their highlights wider."));
+	}
+	ImGui::SliderFloat(T(TKEY("global_cutoff"), "Cut-off (×)"), &settings.Cutoff, MinCutoff, MaxCutoff, "%.2f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::TextUnformatted(T(TKEY("global_cutoff_tooltip"), "Multiplies the light level where each light ends. Below 1 lights reach further and cost more; above 1 they end sooner."));
+	}
+
+	if (!GetMultipliers(settings).IsIdentity()) {
+		if (Util::Button(T(TKEY("global_reset"), "Reset Multipliers"))) {
+			settings.Brightness = 1.0f;
+			settings.Temperature = 1.0f;
+			settings.Size = 1.0f;
+			settings.Cutoff = 1.0f;
+		}
+	}
+
+	std::size_t adjusted = 0;
+	{
+		const std::scoped_lock lock(dataMutex);
+		adjusted = globalLights;
+	}
+	ImGui::Text(T(TKEY("global_in_scene"), "Lights the multipliers adjusted last frame: %zu"), adjusted);
+}
+
+void CandelaConverter::DrawBlacklistSection()
+{
+	ImGui::SeparatorText(T(TKEY("blacklist"), "Blacklist"));
+	ImGui::TextWrapped("%s", T(TKEY("blacklist_note"), "Lights here keep their mod's own values: no profile and no multipliers. Enter an editor ID (* and ? match anything), a form ID such as 0x12345~Skyrim.esm, or a mesh path ending in .nif. The Debug section's list of nearby lights can add them for you."));
+
+	std::vector<std::string> entries;
+	std::vector<std::string> unresolved;
+	{
+		const std::scoped_lock lock(dataMutex);
+		entries = settings.Blacklist;
+		unresolved = blacklistUnresolved;
+	}
+
+	std::optional<std::string> removed;
+	if (entries.empty())
+		ImGui::TextColored(MutedColor(), "%s", T(TKEY("blacklist_empty"), "No lights are blacklisted."));
+	for (const auto& entry : entries) {
+		ImGui::PushID(entry.c_str());
+		if (Util::Button(T(TKEY("blacklist_remove"), "Remove")))
+			removed = entry;
+		ImGui::SameLine();
+		ImGui::TextUnformatted(entry.c_str());
+		if (std::ranges::any_of(unresolved, [&](const std::string& a_missing) { return Util::IEquals(a_missing, entry); })) {
+			ImGui::SameLine();
+			ImGui::TextColored(WarningColor(), "%s", T(TKEY("blacklist_no_record"), "(no loaded record)"));
+		}
+		ImGui::PopID();
+	}
+
+	bool add = ImGui::InputTextWithHint("##BlacklistEntry", T(TKEY("blacklist_hint"), "Editor ID, form ID or mesh"), &blacklistInput, ImGuiInputTextFlags_EnterReturnsTrue);
+	ImGui::SameLine();
+	const bool blank = Trim(blacklistInput).empty();
+	{
+		Util::DisableGuard disabled(blank);
+		add |= Util::Button(T(TKEY("blacklist_add"), "Add"));
+	}
+	if (add && !blank) {
+		AddToBlacklist(blacklistInput);
+		blacklistInput.clear();
+	}
+
+	if (removed) {
+		{
+			const std::scoped_lock lock(dataMutex);
+			std::erase_if(settings.Blacklist, [&](const std::string& a_entry) { return a_entry == *removed; });
+		}
+		QueueApply(true);
+	}
+}
+
 void CandelaConverter::DrawProfileEditor()
 {
 	const std::scoped_lock lock(dataMutex);
-	ImGui::Text(T(TKEY("matched_records"), "Fire light records matched: %zu"), matches.size());
+	ImGui::Text(T(TKEY("matched_records"), "Fire light records matched: %zu"), recordsApplied ? matches.size() : 0);
 	const std::size_t problems = library.errors.size() + unresolvedLights.size() + placer.errors.size();
 	if (problems > 0)
 		ImGui::TextColored(WarningColor(), T(TKEY("file_problems"), "%zu problems in the profile, rule and Light Placer files; the Debug section lists them."), problems);
@@ -732,8 +1012,18 @@ void CandelaConverter::DrawDebugSection()
 	if (!section)
 		return;
 
-	const std::scoped_lock lock(dataMutex);
+	// Blacklisting from the light list takes dataMutex itself, so it waits until the lock is released.
+	std::string toBlacklist;
+	{
+		const std::scoped_lock lock(dataMutex);
+		DrawDebugContents(toBlacklist);
+	}
+	if (!toBlacklist.empty())
+		AddToBlacklist(toBlacklist);
+}
 
+void CandelaConverter::DrawDebugContents(std::string& o_blacklist)
+{
 	ImGui::SeparatorText(T(TKEY("debug_rules"), "Rules"));
 	ImGui::TextWrapped("%s", T(TKEY("debug_rules_note"), "Excluded lights count as matched. A rule matching nothing is normal when its records or meshes aren't installed."));
 	if (ImGui::BeginTable("##rules", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
@@ -784,15 +1074,15 @@ void CandelaConverter::DrawDebugSection()
 	}
 
 	ImGui::SeparatorText(T(TKEY("debug_placer"), "Light Placer"));
-	const auto placedWithFire = std::ranges::count_if(placedLights, [](const auto& a_entry) { return a_entry.second.config != nullptr; });
+	const auto placedWithFire = std::ranges::count_if(sceneLights, [](const auto& a_entry) { return a_entry.second.kind == SceneLightKind::Placer; });
 	ImGui::Text(T(TKEY("debug_placer_tracked"), "Light Placer fires seen: %zu, adjusted last frame: %zu"), static_cast<std::size_t>(placedWithFire), placedFires);
 	ImGui::Text(T(TKEY("debug_offset_fires"), "Record fires with a placement fade offset dropped last frame: %zu"), offsetFires);
 
-	ImGui::SeparatorText(T(TKEY("debug_reach"), "Fire Reach"));
-	ImGui::Text(T(TKEY("debug_reach_lights"), "Fire lights in the scene: %zu, casting shadows: %zu"), fireReach.lights, fireReach.shadowLights);
-	if (fireReach.lights > 0)
-		ImGui::Text(T(TKEY("debug_reach_radius"), "Reach: %.1f m on average, %.1f m at most"), fireReach.radiusSum / static_cast<float>(fireReach.lights) / UnitsPerMetre, fireReach.radiusMax / UnitsPerMetre);
-	ImGui::TextWrapped("%s", T(TKEY("debug_reach_note"), "How far Light Limit Fix lets each fire light reach. Every pixel within reach shades the light, and a shadow-casting fire renders everything within reach into its shadow map. The pass's own cost shows as CandelaConverter::SceneLights in the performance overlay."));
+	ImGui::SeparatorText(T(TKEY("debug_reach"), "Reach"));
+	ImGui::Text(T(TKEY("debug_reach_lights"), "Lights adjusted last frame: %zu, %zu of them by profiles, %zu casting shadows"), reach.lights, reach.profiled, reach.shadowLights);
+	if (reach.lights > 0)
+		ImGui::Text(T(TKEY("debug_reach_radius"), "Reach: %.1f m on average, %.1f m at most"), reach.radiusSum / static_cast<float>(reach.lights) / UnitsPerMetre, reach.radiusMax / UnitsPerMetre);
+	ImGui::TextWrapped("%s", T(TKEY("debug_reach_note"), "How far Light Limit Fix lets each adjusted light reach. Every pixel within reach shades the light, and a shadow-casting light renders everything within reach into its shadow map. The pass's own cost shows as CandelaConverter::SceneLights in the performance overlay."));
 
 	ImGui::SeparatorText(T(TKEY("debug_nearby"), "Lights Near the Camera"));
 	ImGui::TextWrapped("%s", T(TKEY("debug_nearby_note"), "Intensity is worked out from each light's live colour and fade at Point Light Mult 1.0. Vanilla-falloff lights have no single candela; their value, marked ~, is the strongest point source they match."));
@@ -810,7 +1100,9 @@ void CandelaConverter::DrawDebugSection()
 
 	struct Nearby
 	{
+		const void* id;  ///< the light, as a stable widget ID
 		std::string name;
+		std::string identifier;  ///< what the blacklist would take: the editor ID, else the form ID; empty without a record
 		std::string profile;
 		float candela;
 		float distance;
@@ -846,17 +1138,33 @@ void CandelaConverter::DrawDebugSection()
 		}
 
 		const auto* record = runtimeData->lighFormId ? RE::TESForm::LookupByID<RE::TESObjectLIGH>(runtimeData->lighFormId) : nullptr;
-		entry.name = record ? Util::GetFormEditorID(record) : std::string();
-		if (entry.name.empty())
-			entry.name = record ? Util::FormIdToSpid(record->GetFormID()) : niLight->name.c_str();
-		if (FireLightPlacer::ParseLightName(niLight->name.c_str())) {
-			// A Light Placer light takes its profile from its config, whatever its record's rule says.
-			const auto placed = placedLights.find(niLight);
-			if (placed != placedLights.end() && placed->second.config && placed->second.config->assignment->profile < profiles.size())
-				entry.profile = I18n::GetSingleton()->Format(TKEY("debug_placer_profile"), { { "profile", profiles[placed->second.config->assignment->profile].name } }, "{profile} (Light Placer)");
-		} else if (record) {
-			if (const auto match = matchByForm.find(record->GetFormID()); match != matchByForm.end() && matches[match->second].profile < profiles.size())
-				entry.profile = profiles[matches[match->second].profile].name;
+		entry.id = niLight;
+		const std::string editorId = record ? Util::GetFormEditorID(record) : std::string();
+		entry.identifier = !editorId.empty() ? editorId : (record ? Util::FormIdToSpid(record->GetFormID()) : std::string());
+		entry.name = !entry.identifier.empty() ? entry.identifier : std::string(niLight->name.c_str());
+		// An entry from before the last reload may point into configs that are gone; it resolves again next frame.
+		if (const auto scene = sceneLights.find(niLight); scene != sceneLights.end() && scene->second.generation == sceneGeneration) {
+			const auto& light = scene->second;
+			switch (light.kind) {
+			case SceneLightKind::Placer:
+				// A Light Placer light takes its profile from its config, whatever its record's rule says.
+				if (light.config->assignment->profile < profiles.size())
+					entry.profile = I18n::GetSingleton()->Format(TKEY("debug_placer_profile"), { { "profile", profiles[light.config->assignment->profile].name } }, "{profile} (Light Placer)");
+				break;
+			case SceneLightKind::RecordFire:
+				if (const auto match = matchByForm.find(light.record->GetFormID()); match != matchByForm.end() && matches[match->second].profile < profiles.size())
+					entry.profile = profiles[matches[match->second].profile].name;
+				break;
+			case SceneLightKind::Global:
+				entry.profile = T(TKEY("debug_set_by_multipliers"), "Multipliers");
+				break;
+			case SceneLightKind::Blacklisted:
+				entry.profile = T(TKEY("debug_set_by_blacklist"), "Blacklisted");
+				entry.identifier.clear();
+				break;
+			default:
+				break;
+			}
 		}
 		nearby.push_back(std::move(entry));
 	};
@@ -869,12 +1177,13 @@ void CandelaConverter::DrawDebugSection()
 	if (nearby.size() > MaxNearbyLights)
 		nearby.resize(MaxNearbyLights);
 
-	if (ImGui::BeginTable("##nearby", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+	if (ImGui::BeginTable("##nearby", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
 		ImGui::TableSetupColumn(T(TKEY("debug_light"), "Light"));
-		ImGui::TableSetupColumn(T(TKEY("debug_profile"), "Profile"));
+		ImGui::TableSetupColumn(T(TKEY("debug_set_by"), "Set By"));
 		ImGui::TableSetupColumn(T(TKEY("debug_candela"), "Intensity (cd)"));
 		ImGui::TableSetupColumn(T(TKEY("debug_distance"), "Distance (m)"));
 		ImGui::TableSetupColumn(T(TKEY("debug_lux"), "At Camera (lux)"));
+		ImGui::TableSetupColumn("##blacklist");  // i18n-ignore: column id
 		ImGui::TableHeadersRow();
 		for (const auto& entry : nearby) {
 			ImGui::TableNextRow();
@@ -888,6 +1197,13 @@ void CandelaConverter::DrawDebugSection()
 			ImGui::Text("%.1f", entry.distance);  // i18n-ignore: number
 			ImGui::TableNextColumn();
 			ImGui::Text("%.3f", entry.lux);  // i18n-ignore: number
+			ImGui::TableNextColumn();
+			if (!entry.identifier.empty()) {
+				ImGui::PushID(entry.id);
+				if (Util::Button(T(TKEY("debug_blacklist_add"), "Blacklist")))
+					o_blacklist = entry.identifier;
+				ImGui::PopID();
+			}
 		}
 		ImGui::EndTable();
 	}
