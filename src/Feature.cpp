@@ -15,6 +15,7 @@
 #include "Features/ExtendedHorizon.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
+#include "Features/EyeShading.h"
 #include "Features/FurShells.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
@@ -38,19 +39,19 @@
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralLightning.h"
 #include "Features/ProceduralNightSky.h"
+#include "Features/RadianceCascades.h"
+#include "Features/RadianceReflections.h"
 #include "Features/RainRefraction.h"
 #include "Features/Rainbows.h"
 #include "Features/ReverseZ.h"
-#include "Features/RadianceCascades.h"
-#include "Features/RadianceReflections.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
-#include "Features/SoftBody.h"
 #include "Features/SnowDeformation.h"
+#include "Features/SoftBody.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
@@ -63,7 +64,6 @@
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterCustomization.h"
-#include "Features/EyeShading.h"
 #include "Features/WaterEffects.h"
 #include "Features/WetnessEffects.h"
 #include "Features/WindFeature.h"
@@ -282,11 +282,11 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::capsuleShadows,
 		&globals::features::hairBacklighting,
 		&globals::features::nightEye,
+		&globals::features::softBody,  // before Fur Shells, whose geometry hooks must wrap Soft Body's
 		&globals::features::furShells,
 		&globals::features::detailMaps,
 		&globals::features::landscapeSeams,
-		&globals::features::snowDeformation,
-		&globals::features::softBody
+		&globals::features::snowDeformation
 	};
 
 	return features;

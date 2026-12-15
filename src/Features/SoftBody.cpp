@@ -3,6 +3,7 @@
 #include <imgui.h>
 
 #include "../I18n/I18n.h"
+#include "Features/FurShells.h"
 #include "Globals.h"
 #include "Profiler.h"
 #include "ShaderCache.h"
@@ -510,7 +511,12 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	auto* shaderCache = globals::shaderCache;
 	const auto type = a_shader.shaderType.get();
 	const uint32_t variantBit = GetVariantBit(type);
-	const bool switchPixel = state->customPixelShader && type == RE::BSShader::Type::Lighting;
+	// Pixel descriptors keep Skinned only with model space normals. Without it the shader has no SOFT_BODY code and the
+	// variant bit would select the world map. A draw-time variant such as Eye Shading's keeps its own shader.
+	const auto& lightingVariant = state->lightingVariant;
+	const bool switchPixel = state->customPixelShader && type == RE::BSShader::Type::Lighting &&
+	                         (state->modifiedPixelDescriptor & static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::Skinned)) != 0 &&
+	                         (!lightingVariant.bound || lightingVariant.bound == lightingVariant.full);
 	const auto* vertexShader = state->customVertexShader ? shaderCache->GetVertexShader(a_shader, state->modifiedVertexDescriptor | variantBit) : nullptr;
 	const auto* pixelShader = switchPixel ? shaderCache->GetPixelShader(a_shader, state->modifiedPixelDescriptor | variantBit) : nullptr;
 	if (!vertexShader || (switchPixel && !pixelShader))
@@ -593,16 +599,27 @@ const SoftBody::CurveStages& SoftBody::GetCurveStages(const RE::BSShader& a_shad
 
 void SoftBody::PreDraw()
 {
-	auto* state = globals::state;
-	if (!curvePending || state->IsTessellating())
-		return;
+	if (curvePending && !globals::state->IsTessellating())
+		BeginCurve(globals::features::furShells.GetBoundVertexFlags());
+}
 
+void SoftBody::SwitchCurve(uint32_t a_vertexFlags)
+{
+	if (!curvePending)
+		return;
+	globals::state->EndTessellation();
+	BeginCurve(a_vertexFlags);
+}
+
+void SoftBody::BeginCurve(uint32_t a_vertexFlags)
+{
+	auto* state = globals::state;
 	// The stages take the vertex shader's output, so the draw must be using this build's vertex shader
 	const auto* shader = state->currentShader;
 	if (!shader || !state->customVertexShader)
 		return;
 	const auto type = shader->shaderType.get();
-	const uint32_t descriptor = state->modifiedVertexDescriptor;
+	const uint32_t descriptor = state->modifiedVertexDescriptor | a_vertexFlags;
 	const bool utility = type == RE::BSShader::Type::Utility;
 	if (utility) {
 		if (!CanCurveUtility(descriptor))

@@ -247,7 +247,11 @@ VS_OUTPUT main(VS_INPUT input
 	float furDroop = FurShells::GetDroop(furShell);
 	worldPosition.z -= furDroop;
 	previousWorldPosition.z -= furDroop;
-	float4 furRootViewPos = mul(ViewProj, float4(mul(furRootPosition, transpose(worldMatrix)), 1));
+	float4 furRootWorldPosition = float4(mul(furRootPosition, transpose(worldMatrix)), 1);
+#			if defined(SOFT_BODY_VS)
+	furRootWorldPosition.xyz += softBody.Offset;
+#			endif
+	float4 furRootViewPos = mul(ViewProj, furRootWorldPosition);
 #		endif
 
 	float4 viewPos = mul(ViewProj, worldPosition);
@@ -417,6 +421,9 @@ VS_OUTPUT main(VS_INPUT input
 		patch[0].WorldPosition.xyz, patch[1].WorldPosition.xyz, patch[2].WorldPosition.xyz, uvw);
 	vsout.Position += bulge.Clip;
 	vsout.WorldPosition.xyz += bulge.World;
+#		if defined(FUR_SHELLS)
+	vsout.FurRoot += bulge.Clip;
+#		endif
 	vsout.PreviousWorldPosition.xyz += SoftBody::GetPreviousBulge(patch[0].SoftBodyCurve, patch[1].SoftBodyCurve, patch[2].SoftBodyCurve,
 		patch[0].PreviousWorldPosition.xyz, patch[1].PreviousWorldPosition.xyz, patch[2].PreviousWorldPosition.xyz, uvw);
 	return vsout;

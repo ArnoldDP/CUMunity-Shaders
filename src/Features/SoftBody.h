@@ -41,6 +41,8 @@ struct SoftBody : Feature
 	void BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a_pass);
 	/** @brief Once the engine has set its state for the draw: switches a shape with surface records to curved triangles. */
 	void PreDraw();
+	/** @brief Rebinds the curved stages of the current draw for a vertex shader built with more descriptor bits. */
+	void SwitchCurve(uint32_t a_vertexFlags);
 	void EndDraw();
 
 	/** @brief Whether the Utility pass can draw curved triangles. */
@@ -171,6 +173,8 @@ private:
 	/// The CPU records of a kind a shape was published with; shapes of one publication given the same records share them.
 	static const void* RecordsOf(const SoftBodyProviders::Shape& a_shape, size_t a_kind);
 	const FrameShape* FindShared(const RE::NiSkinInstance* a_skin, const void* a_skeleton);
+	/** @brief Binds the curved stages that match the bound vertex shader, once they are compiled. */
+	void BeginCurve(uint32_t a_vertexFlags);
 	const CurveStages& GetCurveStages(const RE::BSShader& a_shader, uint32_t a_descriptor);
 
 	std::vector<std::shared_ptr<const SoftBodyProviders::Publication>> publications;
