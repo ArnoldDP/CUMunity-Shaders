@@ -2462,7 +2462,7 @@
     "feature.particle_sim.max_distance": "Max Distance",
     "feature.particle_sim.max_distance_tooltip": "Footsteps, breath and hits further than this from the camera (in game units) spawn nothing.",
     "feature.particle_sim.moth_intensity": "Moths at Lights",
-    "feature.particle_sim.moth_intensity_tooltip": "Moths circling lanterns, torches and campfires outdoors at night, fewer in the cold months. Rain, snow and wind keep them away. 0 turns them off.",
+    "feature.particle_sim.moth_intensity_tooltip": "A few small moths circling lanterns, wall torches and campfires outdoors at night, fewer in the cold months. Lights that someone carries don't draw them. Rain, snow and wind keep them away. 0 turns them off.",
     "feature.particle_sim.movers": "Actors stirring leaves",
     "feature.particle_sim.name": "Particle Simulation",
     "feature.particle_sim.opacity": "Opacity",

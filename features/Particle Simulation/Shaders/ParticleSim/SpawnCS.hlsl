@@ -550,8 +550,8 @@ void SpawnLeaf(ParticleSim::SpawnEvent footstep, uint localIndex)
 		moth.Position = footstep.Position + float3(radial * orbit, lerp(-10.0, 14.0, r3));
 		moth.Velocity = float3(float2(-radial.y, radial.x) * lerp(25.0, 45.0, r4) * spin, 0.0);
 		moth.Lifetime = min(lerp(14.0, 24.0, r6), ParticleSim::LeafMaxAge() - 0.5);
-		moth.Color = lerp(0.85, 1.1, r7);
-		moth.Size = lerp(3.8, 5.2, r8);
+		moth.Color = lerp(0.55, 0.8, r7);
+		moth.Size = lerp(1.7, 2.5, r8);
 		moth.Type = ParticleSim::TypeLeaf | ParticleSim::FlagWinged | ParticleSim::FlagMoth;
 		moth.GroundZ = gsLeafPlane.z;
 		moth.Growth = spin;
