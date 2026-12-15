@@ -46,7 +46,9 @@ namespace Util
 		{
 			Vertex,
 			Pixel,
-			Compute
+			Compute,
+			Hull,
+			Domain
 		};
 
 		template <class T>
@@ -56,8 +58,12 @@ namespace Util
 				return Stage::Vertex;
 			else if constexpr (std::is_same_v<T, ID3D11PixelShader>)
 				return Stage::Pixel;
+			else if constexpr (std::is_same_v<T, ID3D11HullShader>)
+				return Stage::Hull;
+			else if constexpr (std::is_same_v<T, ID3D11DomainShader>)
+				return Stage::Domain;
 			else {
-				static_assert(std::is_same_v<T, ID3D11ComputeShader>, "AsyncShaderSet compiles vertex, pixel and compute shaders");
+				static_assert(std::is_same_v<T, ID3D11ComputeShader>, "AsyncShaderSet compiles vertex, pixel, hull, domain and compute shaders");
 				return Stage::Compute;
 			}
 		}

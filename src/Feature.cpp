@@ -49,6 +49,7 @@
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
+#include "Features/SoftBody.h"
 #include "Features/SnowDeformation.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
@@ -284,7 +285,8 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::furShells,
 		&globals::features::detailMaps,
 		&globals::features::landscapeSeams,
-		&globals::features::snowDeformation
+		&globals::features::snowDeformation,
+		&globals::features::softBody
 	};
 
 	return features;

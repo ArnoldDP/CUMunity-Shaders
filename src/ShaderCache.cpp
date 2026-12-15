@@ -23,6 +23,7 @@
 #include "Features/RenderDoc.h"
 #include "Features/ReverseZ.h"
 #include "Features/SnowCover.h"
+#include "Features/SoftBody.h"
 #include "Features/WetnessEffects.h"
 
 #include "ShaderDDC.h"
@@ -189,7 +190,9 @@ namespace SIE
 		static void GetLightingShaderDefines(uint32_t descriptor, std::span<D3D_SHADER_MACRO> defines)
 		{
 			static REL::Relocation<void(uint32_t, D3D_SHADER_MACRO*)> VanillaGetLightingShaderDefines(RELOCATION_ID(101631, 108698));
-			VanillaGetLightingShaderDefines(descriptor & ~(static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Reflections) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoWetness) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps)), defines.data());
+			constexpr uint32_t softBodyBits = static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Skinned) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::SoftBody);
+			const bool softBody = (descriptor & softBodyBits) == softBodyBits;
+			VanillaGetLightingShaderDefines(descriptor & ~((softBody ? static_cast<uint32_t>(ShaderCache::LightingShaderFlags::SoftBody) : 0u) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Reflections) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoWetness) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps)), defines.data());
 
 			size_t lastIndex = std::ranges::find_if(defines, [](const D3D_SHADER_MACRO& macro) { return macro.Name == nullptr; }) - defines.begin();
 
@@ -218,6 +221,9 @@ namespace SIE
 			}
 			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps)) != 0) {
 				defines[lastIndex++] = { "DETAIL_MAPS", nullptr };
+			}
+			if (softBody) {
+				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
 			}
 
 			const bool noSnowCover = (descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover)) != 0;
@@ -550,6 +556,9 @@ namespace SIE
 			if (descriptor & static_cast<uint32_t>(ShaderCache::EffectShaderFlags::Deferred)) {
 				defines[lastIndex++] = { "DEFERRED", nullptr };
 			}
+			if (descriptor & static_cast<uint32_t>(ShaderCache::EffectShaderFlags::SoftBody)) {
+				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
+			}
 
 			for (auto* feature : Feature::GetFeatureList()) {
 				if (feature->loaded && feature->HasShaderDefine(RE::BSShader::Type::Effect)) {
@@ -755,6 +764,12 @@ namespace SIE
 			}
 			if (descriptor & static_cast<uint32_t>(TruePbr)) {
 				defines[lastIndex++] = { "TRUE_PBR", nullptr };
+			}
+			if (descriptor & static_cast<uint32_t>(SoftBody)) {
+				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
+				if (::SoftBody::CanCurveUtility(descriptor)) {
+					defines[lastIndex++] = { "SOFT_BODY_UTILITY_CURVE", nullptr };
+				}
 			}
 
 			if (hasShadowMask) {
@@ -2643,6 +2658,16 @@ namespace SIE
 					profile = "ps_5_0";
 					cacheExt = L".pso";
 					break;
+				case StandaloneShaderClass::Hull:
+					stageName = "hull";
+					profile = "hs_5_0";
+					cacheExt = L".hso";
+					break;
+				case StandaloneShaderClass::Domain:
+					stageName = "domain";
+					profile = "ds_5_0";
+					cacheExt = L".dso";
+					break;
 				default:
 					stageName = "compute";
 					profile = "cs_5_0";
@@ -2680,6 +2705,10 @@ namespace SIE
 					macros.push_back({ "COMPUTESHADER", "" });
 				else if (shaderClass == StandaloneShaderClass::Pixel)
 					macros.push_back({ "PSHADER", "" });
+				else if (shaderClass == StandaloneShaderClass::Hull)
+					macros.push_back({ "HULLSHADER", "" });
+				else if (shaderClass == StandaloneShaderClass::Domain)
+					macros.push_back({ "DOMAINSHADER", "" });
 				else
 					macros.push_back({ "VSHADER", "" });
 				macros.push_back({ "WINPC", "" });
@@ -2709,6 +2738,20 @@ namespace SIE
 						{
 							ID3D11PixelShader* created = nullptr;
 							HRESULT hr = device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &created);
+							shader = created;
+							return hr;
+						}
+					case StandaloneShaderClass::Hull:
+						{
+							ID3D11HullShader* created = nullptr;
+							HRESULT hr = device->CreateHullShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &created);
+							shader = created;
+							return hr;
+						}
+					case StandaloneShaderClass::Domain:
+						{
+							ID3D11DomainShader* created = nullptr;
+							HRESULT hr = device->CreateDomainShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &created);
 							shader = created;
 							return hr;
 						}
