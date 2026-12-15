@@ -14,7 +14,7 @@ namespace Util::ShaderCompileFlags
 	 * @param a_lightingPixel Shader is a Lighting pixel shader.
 	 * @param a_effectPixel Shader is an Effect pixel shader.
 	 * @param a_waterPixel Shader is a Water pixel shader.
-	 * @param a_debugCompile Developer Mode or RenderDoc compile.
+	 * @param a_debugCompile Shader Debug Info or RenderDoc compile.
 	 * @param a_partialPrecision Partial precision is enabled.
 	 * @param a_avoidFlowControl Avoid flow control is enabled.
 	 */

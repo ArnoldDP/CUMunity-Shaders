@@ -2797,7 +2797,7 @@ namespace SIE
 
 	bool ShaderCache::IsDebugCompile()
 	{
-		return globals::state->IsDeveloperMode() || RenderDoc::IsLoaded();
+		return globals::state->shaderDebugInfoAtStartup || RenderDoc::IsLoaded();
 	}
 
 	void ShaderCache::SetBackgroundCompilation(bool value)

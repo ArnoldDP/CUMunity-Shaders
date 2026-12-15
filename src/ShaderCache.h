@@ -363,7 +363,7 @@ namespace SIE
 		winrt::com_ptr<ID3DBlob> blob;
 		ShaderCompilationTask::Status status;
 		system_clock::time_point compileTime = system_clock::now();
-		bool loadedFromDisk = false;  /**< true when the shader blob was read from the disk cache rather than compiled */
+		bool loadedFromDisk = false; /**< true when the shader blob was read from the disk cache rather than compiled */
 		std::wstring diskPath;
 	};
 
@@ -447,7 +447,7 @@ namespace SIE
 		bool IsDiskCache() const;
 		/** Sets whether the persistent disk cache is enabled. */
 		void SetDiskCache(bool value);
-		/** @brief Whether shaders compile with debug info: Developer Mode, or RenderDoc attached. */
+		/** @brief Whether shaders compile with debug info: Shader Debug Info at startup, or RenderDoc attached. */
 		static bool IsDebugCompile();
 		/** @brief Deletes the entire on-disk shader cache directory. */
 		void DeleteDiskCache();

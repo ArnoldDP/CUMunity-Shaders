@@ -5913,6 +5913,8 @@
     "menu.advanced.shader_blocking_active": "Shader Blocking Active",
     "menu.advanced.shader_class_label": "Class: %s",
     "menu.advanced.shader_compiler_stats": "Shader Compiler : {}",
+    "menu.advanced.shader_debug_info": "Shader Debug Info",
+    "menu.advanced.shader_debug_info_tooltip": "Compile shaders unoptimized with debug symbols. Slower shaders, longer compiles and a separate shader cache. Save and restart the game to apply. RenderDoc enables this automatically.",
     "menu.advanced.shader_defines": "Shader Defines",
     "menu.advanced.shader_defines_tooltip": "Defines for Shader Compiler. Semicolon \";\" separated. Clear with space. Rebuild shaders after making change. Compute Shaders require a restart to recompile.",
     "menu.advanced.shader_descriptor": "Descriptor: 0x%X",

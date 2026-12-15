@@ -188,8 +188,9 @@ PS_OUTPUT main(PS_INPUT input)
 	PS_OUTPUT psout;
 	psout.Color = 0;
 
-#	ifndef ENABLESSR
-	// Disable SSR raymarch
+#	ifdef DYNAMIC_CUBEMAPS
+	[branch] if (!SharedData::cubemapCreatorSettings.EnabledSSR) return psout;
+#	else
 	return psout;
 #	endif
 
