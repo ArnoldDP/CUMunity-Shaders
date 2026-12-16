@@ -10,6 +10,7 @@ struct ExtendedMaterials;
 struct GrassCollision;
 struct GrassLighting;
 struct GrassOptimizations;
+struct TreeInstancing;
 struct HairSpecular;
 struct HiZOcclusion;
 struct HorizonFix;
@@ -129,6 +130,7 @@ namespace globals
 		extern GrassCollision grassCollision;
 		extern GrassLighting grassLighting;
 		extern GrassOptimizations grassOptimizations;
+		extern TreeInstancing treeInstancing;
 		extern HairSpecular hairSpecular;
 		extern HiZOcclusion hiZOcclusion;
 		extern HorizonFix horizonFix;

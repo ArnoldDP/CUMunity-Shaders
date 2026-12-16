@@ -747,6 +747,9 @@ namespace SIE
 			if (descriptor & static_cast<uint32_t>(TreeAnim)) {
 				defines[lastIndex++] = { "TREE_ANIM", nullptr };
 			}
+			if (descriptor & static_cast<uint32_t>(TreeInstancing)) {
+				defines[lastIndex++] = { "TREE_INSTANCING", nullptr };
+			}
 			if (descriptor & static_cast<uint32_t>(LodObject)) {
 				defines[lastIndex++] = { "LOD_OBJECT", nullptr };
 			}

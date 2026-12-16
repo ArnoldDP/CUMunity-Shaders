@@ -40,6 +40,7 @@
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
+#include "Features/TreeInstancing.h"
 #include "Features/Upscaling.h"
 #include "Features/VolumetricLighting.h"
 
@@ -643,6 +644,9 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChain(
 
 void Hooks::BSGraphics_SetDirtyStates::thunk(bool isCompute)
 {
+	// Tree Instancing holds a captured tree pass's commit back; the pass commits when it is replayed
+	if (!isCompute && globals::features::treeInstancing.IsHoldingStateCommit())
+		return;
 	func(isCompute);
 	globals::state->Draw(isCompute);
 	if (!isCompute)
