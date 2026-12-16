@@ -20,6 +20,7 @@
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
+#include "Features/TreeInstancing.h"
 #include "Features/HDRDisplay.h"
 #include "Features/HairBacklighting.h"
 #include "Features/HairSpecular.h"
@@ -98,6 +99,7 @@ namespace globals
 		GrassCollision grassCollision{};
 		GrassLighting grassLighting{};
 		GrassOptimizations grassOptimizations{};
+		TreeInstancing treeInstancing{};
 		IBL ibl{};
 		LightLimitFix lightLimitFix{};
 		LinearLighting linearLighting{};

@@ -24102,6 +24102,25 @@ shaders:
                         - RENDER_SHADOWMAP
                         - RENDER_SHADOWMAP_CLAMPED
                         - TREE_ANIM
+                  - entry: Utility:Vertex:40040BB
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - NORMALS
+                        - ALPHA_TEST
+                        - RENDER_SHADOWMAP
+                        - TREE_ANIM
+                        - TREE_INSTANCING
+                  - entry: Utility:Vertex:400C0BB
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - NORMALS
+                        - ALPHA_TEST
+                        - RENDER_SHADOWMAP
+                        - RENDER_SHADOWMAP_CLAMPED
+                        - TREE_ANIM
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:400E09B
                     defines:
                         - VC
