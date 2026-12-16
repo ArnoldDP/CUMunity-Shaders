@@ -3580,8 +3580,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 directionalAmbientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
 
 #	if defined(IBL)
-	// Eyes keep the game's ambient; IBL would add sky light through the occluding lids.
-	const bool iblAmbient = SharedData::iblSettings.EnableIBL && !IsEyeMaterial();
+	// Outdoors eyes keep the game's ambient; IBL would add sky light through the occluding lids. Interiors have no
+	// sky term, so there eyes take the same ambient as the skin around them.
+	const bool iblAmbient = SharedData::iblSettings.EnableIBL && (!IsEyeMaterial() || (SharedData::InInterior && inWorld));
 	if (iblAmbient) {
 		if (SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection) {
 			directionalAmbientColor = ImageBasedLighting::GetStaticDiffuseIBL(ambientNormal, SampColorSampler);
@@ -3642,6 +3643,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+	float ambientKept = 1.0;
+#	if !defined(DEFERRED)
+	// Eyes are alpha blended, so they draw after the composite that gives way to Radiance Cascades' traced light.
+	if (IsEyeMaterial() && inWorld && !inReflection && SharedData::radianceCascadesSettings.ReplaceAmbient)
+		ambientKept = SharedData::radianceCascadesSettings.AmbientKept;
+#	endif
+
 	float characterLightFill = 0;
 	float3 characterLightIrradiance = 0;
 #	if !defined(LANDSCAPE)
@@ -3652,9 +3660,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::CharacterLightEquipment)
 			characterLightFill *= saturate(CharacterLightParams.w);
 		characterLightIrradiance = directionalAmbientColor * characterLightFill;
-		directionalAmbientColor *= 1.0 + characterLightFill;
 	}
 #	endif
+	// As in the composite, the character light's share stays whole.
+	directionalAmbientColor *= ambientKept + characterLightFill;
 
 	directionalAmbientColor += ShadowSampling::GetCloudScatterLighting(cloudScatterColor, cloudScatter, ambientNormal);
 
