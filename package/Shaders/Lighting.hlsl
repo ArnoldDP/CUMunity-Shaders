@@ -3580,9 +3580,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 directionalAmbientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
 
 #	if defined(IBL)
-	// Outdoors eyes keep the game's ambient; IBL would add sky light through the occluding lids. Interiors have no
-	// sky term, so there eyes take the same ambient as the skin around them.
-	const bool iblAmbient = SharedData::iblSettings.EnableIBL && (!IsEyeMaterial() || (SharedData::InInterior && inWorld));
+	// In the world eyes take the same ambient as the skin around them, or they glow or go dark against it.
+	// Skylighting and the lid occlusion below shade the sky term.
+	const bool iblAmbient = SharedData::iblSettings.EnableIBL && (!IsEyeMaterial() || inWorld);
 	if (iblAmbient) {
 		if (SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection) {
 			directionalAmbientColor = ImageBasedLighting::GetStaticDiffuseIBL(ambientNormal, SampColorSampler);
@@ -3646,7 +3646,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float ambientKept = 1.0;
 #	if !defined(DEFERRED)
 	// Eyes are alpha blended, so they draw after the composite that gives way to Radiance Cascades' traced light.
-	if (IsEyeMaterial() && inWorld && !inReflection && SharedData::radianceCascadesSettings.ReplaceAmbient)
+	// Outdoors they keep it whole: skin gets the cut back as traced light, which eyes never receive.
+	if (IsEyeMaterial() && SharedData::InInterior && inWorld && !inReflection && SharedData::radianceCascadesSettings.ReplaceAmbient)
 		ambientKept = SharedData::radianceCascadesSettings.AmbientKept;
 #	endif
 
