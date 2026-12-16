@@ -71,7 +71,14 @@ void ScreenSpaceShadows::InvalidateRaymarchShaders()
 
 void ScreenSpaceShadows::ClearShaderCache()
 {
-	InvalidateRaymarchShaders();
+	raymarchInvalidateRequested = true;
+	auxShadersInvalidateRequested = true;
+}
+
+void ScreenSpaceShadows::ReleaseAuxShadersIfRequested()
+{
+	if (!auxShadersInvalidateRequested.exchange(false))
+		return;
 	if (shadowMaskFilterCS) {
 		shadowMaskFilterCS->Release();
 		shadowMaskFilterCS = nullptr;
@@ -111,7 +118,18 @@ uint ScreenSpaceShadows::GetScaledSampleCount()
 
 ID3D11ComputeShader* ScreenSpaceShadows::GetComputeRaymarch()
 {
+	if (raymarchInvalidateRequested.exchange(false))
+		InvalidateRaymarchShaders();
 	pendingRaymarchShaders.Publish();
+	// With nothing queued, a null variant is a failed compile. Retry those once the compile failure
+	// memo has been cleared, which the file watcher does on any shader or include edit.
+	if (!pendingRaymarchShaders.Pending()) {
+		const auto failureGeneration = Util::GetShaderCompileFailureGeneration();
+		if (failureGeneration != raymarchFailureGeneration) {
+			raymarchFailureGeneration = failureGeneration;
+			std::erase_if(raymarchShaders, [](const auto& entry) { return !entry.second; });
+		}
+	}
 	const uint scaledSampleCount = GetScaledSampleCount();
 	const auto [slot, inserted] = raymarchShaders.try_emplace(scaledSampleCount);
 	if (inserted) {
@@ -140,6 +158,7 @@ ID3D11ComputeShader* ScreenSpaceShadows::GetComputeRaymarch()
 
 ID3D11ComputeShader* ScreenSpaceShadows::GetDenoiseCS(bool a_crossRay)
 {
+	ReleaseAuxShadersIfRequested();
 	auto& shader = denoiseCS[a_crossRay ? 1 : 0];
 	if (!shader && !denoiseCompileFailed) {
 		std::vector<std::pair<const char*, const char*>> defines;
@@ -194,6 +213,7 @@ void ScreenSpaceShadows::DenoiseShadows(ID3D11ShaderResourceView* a_depthSRV, ui
 
 ID3D11ComputeShader* ScreenSpaceShadows::GetShadowMaskFilterCS()
 {
+	ReleaseAuxShadersIfRequested();
 	if (!shadowMaskFilterCS && !shadowMaskFilterCompileFailed) {
 		std::vector<std::pair<const char*, const char*>> defines;
 		if (globals::features::terrainBlending.loaded)

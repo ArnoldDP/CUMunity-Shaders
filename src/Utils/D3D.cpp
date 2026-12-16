@@ -220,6 +220,12 @@ namespace Util
 		shaderCompileFailures.clear();
 	}
 
+	std::uint64_t GetShaderCompileFailureGeneration()
+	{
+		std::lock_guard lock(shaderCompileFailuresMutex);
+		return shaderCompileGeneration;
+	}
+
 	namespace
 	{
 		std::wstring GetCompileShaderCacheGroup(const std::filesystem::path& a_sourcePath)
