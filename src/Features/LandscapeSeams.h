@@ -12,6 +12,9 @@ struct LandscapeSeams : Feature
 	virtual inline std::string GetName() override { return "Landscape Seams"; }
 	virtual std::string GetDisplayName() override { return T("feature.landscape_seams.name", "Landscape Seam Blending"); }
 	virtual inline std::string GetShortName() override { return "LandscapeSeams"; }
+	virtual inline std::string_view GetShaderDefineName() override { return "LANDSCAPE_SEAMS"; }
+	/** @brief Lighting shaders carry the seams code; each draw runs it only when its pass has the seams bit. */
+	virtual bool HasShaderDefine(RE::BSShader::Type a_type) override { return a_type == RE::BSShader::Type::Lighting; }
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLandscapeAndTextures; }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override

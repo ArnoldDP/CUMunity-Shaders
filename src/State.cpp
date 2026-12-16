@@ -34,8 +34,8 @@
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
-#include "Features/SoftBody.h"
 #include "Features/SnowDeformation.h"
+#include "Features/SoftBody.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
 #include "Features/Upscaling.h"
@@ -579,15 +579,6 @@ void State::Reset()
 	postProcessingFallback = false;
 	// Publish for off-thread readers (e.g. the MCP listener thread).
 	frameCountAtomic.store(frameCount, std::memory_order_relaxed);
-
-	if (auto* imageSpaceManager = globals::game::imageSpaceManager) {
-		auto& BSImagespaceShaderApplyReflections = imageSpaceManager->GetRuntimeData().BSImagespaceShaderApplyReflections;
-
-		// Disable reflections being applied to things other than water
-		if (BSImagespaceShaderApplyReflections.get()) {
-			BSImagespaceShaderApplyReflections->active = false;
-		}
-	}
 
 	// Disable "improved" snow shader, unsupported
 	static RE::Setting* improvedSnow = nullptr;
@@ -1637,6 +1628,13 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::DefShadow |
 									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::CharacterLight |
 									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::BaseObjectIsSnow);
+
+				{
+					// Seams is a runtime branch on landscape; eyes keep the bit as EYE_SHADING.
+					const auto technique = SIE::ShaderCache::GetLightingTechnique(a_pixelDescriptor);
+					if (technique == SIE::ShaderCache::LightingShaderTechniques::MTLand || technique == SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend)
+						a_pixelDescriptor &= ~(uint32_t)SIE::ShaderCache::LightingShaderFlags::LandscapeSeams;
+				}
 
 				{
 					const auto technique = SIE::ShaderCache::GetLightingTechnique(a_pixelDescriptor);

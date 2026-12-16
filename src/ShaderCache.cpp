@@ -207,8 +207,8 @@ namespace SIE
 			}
 			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::LandscapeSeams)) != 0) {
 				const auto technique = ShaderCache::GetLightingTechnique(descriptor);
-				const bool eye = technique == ShaderCache::LightingShaderTechniques::Envmap || technique == ShaderCache::LightingShaderTechniques::Eye;
-				defines[lastIndex++] = { eye ? "EYE_SHADING" : "LANDSCAPE_SEAMS", nullptr };
+				if (technique == ShaderCache::LightingShaderTechniques::Envmap || technique == ShaderCache::LightingShaderTechniques::Eye)
+					defines[lastIndex++] = { "EYE_SHADING", nullptr };
 			}
 			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Reflections)) != 0) {
 				defines[lastIndex++] = { "CUBEMAP_REFLECTIONS", nullptr };
@@ -2986,10 +2986,6 @@ namespace SIE
 			std::ignore = GetPixelShader(shader, descriptor | static_cast<uint32_t>(Flags::DetailMaps), true);
 		if (IsReflectionsCandidate(descriptor))
 			std::ignore = GetPixelShader(shader, descriptor | static_cast<uint32_t>(Flags::Reflections), true);
-
-		if ((descriptor & seams) == 0 && (descriptor & static_cast<uint32_t>(Flags::Deferred)) != 0 && globals::features::landscapeSeams.IsRenderable() &&
-			(technique == Techniques::MTLand || technique == Techniques::MTLandLODBlend))
-			std::ignore = GetPixelShader(shader, descriptor | seams, true);
 	}
 
 	ShaderCache::ShaderCache()

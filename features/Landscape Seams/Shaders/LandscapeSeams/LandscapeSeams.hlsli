@@ -1,11 +1,16 @@
 #ifndef __LANDSCAPE_SEAMS_HLSLI__
 #define __LANDSCAPE_SEAMS_HLSLI__
 
-#define TERRAIN_LAYER_COUNT 10
-#define TERRAIN_LAYER_ZEROS { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+#include "Common/Permutation.hlsli"
 
 namespace LandscapeSeams
 {
+	/** @brief True when this draw's pass carries the seams descriptor bit (set on blended quads). */
+	bool IsActive()
+	{
+		return (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::LandscapeSeams) != 0;
+	}
+
 	struct QuadData
 	{
 		float2 Origin;
@@ -23,7 +28,6 @@ namespace LandscapeSeams
 	static const uint FlagParallax = 1u << 12;
 	static const uint FlagValid = 1u << 31;
 	static const uint AnyDisplacementMask = 0xFu << 4;
-	static const uint AnyParallaxMask = 0xFu << 12;
 
 	static const float QuadSize = 2048.0;
 	static const float GridCells = 16.0;

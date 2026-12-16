@@ -28,7 +28,8 @@ namespace Permutation
 		static const uint VertexColor = (1 << 0);
 		static const uint Skinned = (1 << 1);
 		static const uint ModelSpaceNormals = (1 << 2);
-		// Flags 3 to 8 are unused
+		// Flags 3 to 8 are unused by vanilla
+		static const uint LandscapeSeams = (1 << 5);
 		static const uint Specular = (1 << 9);
 		static const uint SoftLighting = (1 << 10);
 		static const uint RimLighting = (1 << 11);
