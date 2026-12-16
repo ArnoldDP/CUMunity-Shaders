@@ -119,6 +119,7 @@ namespace
 		bool failed{}, shadowPhase{}, receiverBound{}, casterBound{};
 		UINT target{}, slice{};
 		Cascade* current{};
+		uint32_t idleFrames{};
 		winrt::com_ptr<ID3D11PixelShader> savedPS;
 		ID3D11PixelShader* overridePS{};
 	};
@@ -395,6 +396,26 @@ namespace
 		return it->second.get();
 	}
 
+	// Frees the window entry maps once interior sun shadows have stopped drawing; SizeCascade recreates them.
+	void ReleaseCascades()
+	{
+		if (std::exchange(windows.receiverBound, false)) {
+			ID3D11ShaderResourceView* entries[kCascadeCount]{};
+			BindReceivers(entries);
+		}
+		auto release = [](Cascade& cascade) {
+			cascade.rtv = nullptr;
+			cascade.srv = nullptr;
+			cascade.width = cascade.height = 0;
+			cascade.written = false;
+		};
+		for (auto& cascade : windows.cascades)
+			release(cascade);
+		release(windows.volumetricCasterEntry);
+		release(windows.mergedEntry);
+		windows.current = nullptr;
+	}
+
 	void SizeCascade(Cascade& cascade, UINT width, UINT height)
 	{
 		if (cascade.width == width && cascade.height == height && cascade.srv)
@@ -557,8 +578,15 @@ namespace
 			cascade.openings.slice = slice;
 		}
 		const bool written = windows.panes.empty() ? cascade.detectOpenings : Rasterize(cascade, eye, adjust, auxiliary ? nullptr : dsv.get());
-		if (!written)
+		if (!written) {
+			// The shaft cull dropped this cascade's walls, so with no pane in view it must read as closed, not open
+			if (!auxiliary && !cascade.detectOpenings && globals::features::interiorSun.CullsToWindowShafts()) {
+				const float closed[4]{};
+				globals::d3d::context->ClearRenderTargetView(cascade.rtv.get(), closed);
+				cascade.written = true;
+			}
 			return false;
+		}
 		windows.current = &cascade;
 		windows.target = target;
 		windows.slice = slice;
@@ -805,6 +833,13 @@ bool InteriorSun::IsOutsideWindowShafts(const RE::NiCamera* camera, RE::NiAVObje
 	return true;
 }
 
+void InteriorSun::GetWindowEntries(ID3D11ShaderResourceView* (&entries)[3]) const
+{
+	static_assert(kCascadeCount == 3);
+	for (size_t i = 0; i < kCascadeCount; ++i)
+		entries[i] = windows.receiverBound && windows.cascades[i].written ? windows.cascades[i].srv.get() : nullptr;
+}
+
 bool InteriorSun::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 {
 	return renderThread && windows.shadowPhase && !windows.geometries.empty() && IsCurrentTarget() && windows.geometries.contains(pass->geometry);
@@ -816,8 +851,13 @@ void InteriorSun::PostShadowMaps()
 	if (preview)
 		for (auto& cascade : preview->cascades)
 			cascade.drawn = false;
-	if (!windows.shadowPhase)
+	if (!windows.shadowPhase) {
+		constexpr uint32_t kIdleReleaseFrames = 600;
+		if (++windows.idleFrames == kIdleReleaseFrames)
+			ReleaseCascades();
 		return;
+	}
+	windows.idleFrames = 0;
 	UnbindCaster();
 	windows.current = nullptr;
 	windows.shadowPhase = false;

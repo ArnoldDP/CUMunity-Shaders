@@ -141,10 +141,17 @@ public:
 	 * @return True when the caster's bound misses every pane's shaft along the sun direction.
 	 */
 	bool IsOutsideWindowShafts(const RE::NiCamera* camera, RE::NiAVObject* object) const;
+	/**
+	 * @brief Window entry maps drawn into this frame's sun cascades, as the lighting shaders read them.
+	 * @param entries Receives the near, far and distant entry maps, null where a cascade has none.
+	 */
+	void GetWindowEntries(ID3D11ShaderResourceView* (&entries)[3]) const;
 	/** @brief Surface directional-light multiplier for the current cell. */
 	float GetDirectionalIntensity() const { return settings.GetDirectionalIntensity(IsActiveInteriorSun()); }
 	/** @brief Directional scattering multiplier for the current cell. */
 	float GetVolumetricIntensity() const { return settings.GetVolumetricIntensity(IsActiveInteriorSun()); }
+	/** @brief Whether this feature's values replace the Effects 11 preset's GAMEVOLUMETRICRAYS settings in the current cell. */
+	bool OverridesEffects11Volumetrics() const { return settings.OverrideEffects11Volumetrics && IsActiveInteriorSun(); }
 	virtual bool IsCore() const override { return true; };
 
 private:

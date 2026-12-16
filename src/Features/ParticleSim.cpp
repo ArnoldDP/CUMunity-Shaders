@@ -153,7 +153,7 @@ namespace
 	constexpr float kGnatFar = 650.0f;
 	constexpr float kButterflyProbesPerSecond = 1.6f;
 	constexpr float kDragonflyProbesPerSecond = 0.8f;
-	constexpr float kMothProbesPerSecond = 1.5f;
+	constexpr float kMothProbesPerSecond = 0.6f;
 	constexpr float kButterflyNear = 80.0f;
 	constexpr float kButterflyFar = 700.0f;
 	constexpr float kDragonflyNear = 100.0f;
@@ -161,6 +161,9 @@ namespace
 	constexpr float kMothFar = 900.0f;
 	constexpr float kMothMinRadius = 96.0f;
 	constexpr float kMothMaxRadius = 1400.0f;
+	constexpr float kMothLightDrift = 24.0f;
+	constexpr float kMothLightSettle = 3.0f;
+	constexpr float kMothLightForget = 2.0f;
 	constexpr size_t kMaxMothLights = 32;
 	constexpr float kBirdFlocksPerSecond = 1.0f / 30.0f;
 	constexpr float kBirdTestRate = 10.0f;
@@ -2487,6 +2490,7 @@ void ParticleSim::BuildMothEvents(const RE::NiPoint3& a_cameraPosition, float a_
 	auto* shadowSceneNode = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr;
 	if (a_activity <= 0.0f || !shadowSceneNode) {
 		mothBudget = 0.0f;
+		mothLightTracks.clear();
 		return;
 	}
 
@@ -2494,7 +2498,7 @@ void ParticleSim::BuildMothEvents(const RE::NiPoint3& a_cameraPosition, float a_
 	const float reach = std::min(std::max(settings.AmbientDistance, 200.0f), kMothFar);
 	auto consider = [&](RE::BSLight* a_light) {
 		auto* niLight = a_light ? a_light->light.get() : nullptr;
-		if (!niLight || mothLights.size() >= kMaxMothLights || niLight->GetFlags().any(RE::NiAVObject::Flag::kHidden))
+		if (!niLight || niLight->GetFlags().any(RE::NiAVObject::Flag::kHidden))
 			return;
 		const auto& runtime = niLight->GetLightRuntimeData();
 		const float radius = runtime.radius.x;
@@ -2504,6 +2508,18 @@ void ParticleSim::BuildMothEvents(const RE::NiPoint3& a_cameraPosition, float a_
 		const auto& position = niLight->world.translate;
 		if (position.GetDistance(a_cameraPosition) > reach)
 			return;
+		// Only lights that stay put attract moths: not a torch or lantern someone carries, nor a light a script moves around.
+		const auto* owner = niLight->GetUserData();
+		if (owner && owner->IsActor())
+			return;
+		auto& track = mothLightTracks.try_emplace(niLight, MothLightTrack{ position, simulationTime, simulationTime }).first->second;
+		if (track.anchor.GetDistance(position) > kMothLightDrift) {
+			track.anchor = position;
+			track.since = simulationTime;
+		}
+		track.seen = simulationTime;
+		if (simulationTime - track.since < kMothLightSettle || mothLights.size() >= kMaxMothLights)
+			return;
 		mothLights.push_back(position);
 	};
 	auto& runtimeData = shadowSceneNode->GetRuntimeData();
@@ -2511,6 +2527,7 @@ void ParticleSim::BuildMothEvents(const RE::NiPoint3& a_cameraPosition, float a_
 		consider(entry.get());
 	for (auto& entry : runtimeData.activeShadowLights)
 		consider(entry.get());
+	std::erase_if(mothLightTracks, [this](const auto& a_entry) { return simulationTime - a_entry.second.seen > kMothLightForget; });
 	debug.mothLights = static_cast<uint32_t>(mothLights.size());
 	if (mothLights.empty()) {
 		mothBudget = 0.0f;
@@ -2527,7 +2544,7 @@ void ParticleSim::BuildMothEvents(const RE::NiPoint3& a_cameraPosition, float a_
 		return static_cast<float>((eventSeed >> 8) & 0xFFFFu) / 65535.0f;
 	};
 	const auto& light = mothLights[std::min(static_cast<size_t>(random() * static_cast<float>(mothLights.size())), mothLights.size() - 1)];
-	const uint32_t count = 1 + static_cast<uint32_t>(random() * 3.0f);
+	const uint32_t count = random() < 0.35f ? 2u : 1u;
 
 	eventSeed = eventSeed * 1664525u + 1013904223u;
 	SpawnEvent mothEvent{};
@@ -3047,7 +3064,7 @@ void ParticleSim::DrawSettings()
 			ImGui::TextWrapped("%s", T(TKEY("dragonfly_intensity_tooltip"), "Dragonflies hovering and darting over ponds, rivers and marsh on warm days. 0 turns them off."));
 		ImGui::SliderFloat(T(TKEY("moth_intensity"), "Moths at Lights"), &settings.MothIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextWrapped("%s", T(TKEY("moth_intensity_tooltip"), "Moths circling lanterns, torches and campfires outdoors at night, fewer in the cold months. Rain, snow and wind keep them away. 0 turns them off."));
+			ImGui::TextWrapped("%s", T(TKEY("moth_intensity_tooltip"), "A few small moths circling lanterns, wall torches and campfires outdoors at night, fewer in the cold months. Lights that someone carries don't draw them. Rain, snow and wind keep them away. 0 turns them off."));
 		ImGui::SliderFloat(T(TKEY("bird_intensity"), "Bird Flocks"), &settings.BirdIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("bird_intensity_tooltip"), "Distant flocks crossing the sky in formation or circling high up, from dawn to dusk and most of all around sunrise and sunset. Rain, snow and gales keep them down. 0 turns them off."));

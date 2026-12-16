@@ -207,7 +207,7 @@ void SoftBodyPhysics::DataLoaded()
 		Apply();
 		return;
 	}
-	SoftBody::Install();
+	GpuSoftBody::Install();
 	installed = true;
 	Apply();
 }
@@ -215,19 +215,19 @@ void SoftBodyPhysics::DataLoaded()
 void SoftBodyPhysics::GameReset()
 {
 	if (installed)
-		SoftBody::Forget();
+		GpuSoftBody::Forget();
 }
 
 void SoftBodyPhysics::Reset()
 {
 	if (installed) {
 		SOMBody::Xpbd::NewFrame();
-		SoftBody::OnPresent();
+		GpuSoftBody::OnPresent();
 		SOMBody::Perf::EndFrame();
 	}
 }
 
-#define I18N_KEY_PREFIX "feature.soft_body."
+#define I18N_KEY_PREFIX "feature.soft_body_physics."
 
 void SoftBodyPhysics::DrawSettings()
 {
@@ -317,9 +317,9 @@ void SoftBodyPhysics::DrawDebugSection()
 		ImGui::Text("%s", T(TKEY("debug_not_installed"), "Not running."));
 		return;
 	}
-	ImGui::Text(T(TKEY("debug_bodies"), "Bodies held: %d"), SoftBody::BodyCount());
+	ImGui::Text(T(TKEY("debug_bodies"), "Bodies held: %d"), GpuSoftBody::BodyCount());
 	{
-		const auto sp = SoftBody::LastSpringStats();
+		const auto sp = GpuSoftBody::LastSpringStats();
 		ImGui::Text(T(TKEY("debug_springs"), "Bone springs: %d shapes uploaded, %d with XPBD picked, %d with XPBD running; %d bones sprung"), sp.uploads, sp.wanted, sp.ran, sp.bones);
 		ImGui::Text(T(TKEY("debug_springs_move"), "  largest offset now %.2f, peak %.2f (units); fastest sprung bone %.0f units/s"), sp.offset, sp.peak, sp.boneSpeed);
 	}
@@ -334,7 +334,7 @@ void SoftBodyPhysics::DrawDebugSection()
 		ImGui::SliderFloat(T(TKEY("debug_substeps"), "XPBD: substeps per second"), &dc.dbgSubstepRate, 120.0f, 960.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T(TKEY("debug_lattice"), "XPBD: lattice points per part (not breasts)"), &dc.dbgLattice, 200.0f, 1400.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T(TKEY("debug_lattice_breast"), "XPBD: lattice points per breast"), &dc.dbgLatticeBreast, 200.0f, 1400.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-		if (Util::Button(T(TKEY("debug_rebuild"), "Rebuild bodies (applies lattice points)"))) SoftBody::Forget();
+		if (Util::Button(T(TKEY("debug_rebuild"), "Rebuild bodies (applies lattice points)"))) GpuSoftBody::Forget();
 	}
 	{
 		using Zone = SOMBody::Perf::Zone;
@@ -350,7 +350,7 @@ void SoftBodyPhysics::DrawDebugSection()
 		ImGui::Text(T(TKEY("debug_cpu_rest"), "  The rest (buffer copies, constants): %.3f"), std::max(total - capsules - bones - modes - passes - state, 0.0f));
 		ImGui::Text(T(TKEY("debug_cpu_present"), "Once-a-frame bookkeeping: %.3f"), SOMBody::Perf::FrameMs(Zone::SoftPresent));
 	}
-	if (const auto building = SoftBody::Progress(); building.count > 0) {
+	if (const auto building = GpuSoftBody::Progress(); building.count > 0) {
 		const char* stage = building.stage == 0 ? T(TKEY("debug_stage_cage"), "building the cage") : T(TKEY("debug_stage_modes"), "solving the motion");
 		ImGui::Text(T(TKEY("debug_building"), "Preparing %d: %s, %.0f s"), building.count, stage, building.seconds);
 	} else {

@@ -13,6 +13,7 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/ExtendedHorizon.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
 #include "Features/EyeShading.h"
@@ -25,7 +26,6 @@
 #include "Features/HairSpecular.h"
 #include "Features/HeatHaze.h"
 #include "Features/HiZOcclusion.h"
-#include "Features/HorizonFix.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
@@ -53,6 +53,7 @@
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
 #include "Features/SnowDeformation.h"
+#include "Features/SoftBody.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
@@ -267,7 +268,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::effects11,
 		&globals::features::rainRefraction,
 		&globals::features::unifiedWater,
-		&globals::features::horizonFix,
+		&globals::features::extendedHorizon,
 		&globals::features::lightBleedFix,
 		&globals::features::wind,
 		&globals::features::exponentialHeightFog,
@@ -285,6 +286,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::capsuleShadows,
 		&globals::features::hairBacklighting,
 		&globals::features::nightEye,
+		&globals::features::softBody,  // before Fur Shells, whose geometry hooks must wrap Soft Body's
 		&globals::features::furShells,
 		&globals::features::detailMaps,
 		&globals::features::landscapeSeams,

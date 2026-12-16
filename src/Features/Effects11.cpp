@@ -13,6 +13,7 @@
 #include "Deferred.h"
 #include "Globals.h"
 #include "IBL.h"
+#include "InteriorSun.h"
 #include "LinearLighting.h"
 #include "PostProcessing.h"
 #include "PostProcessingMode.h"
@@ -289,9 +290,16 @@ Effects11::PerFrame Effects11::GetCommonBufferData()
 	data.StarsAnimationIntensity = settingManager.GetValue<float>("StarsAnimationIntensity", "SKY");
 	data.FixBlackCrush = settingManager.GetValue<bool>("FixBlackCrush", "SKY");
 
-	data.VolumetricRaysDesaturation = settingManager.GetInterpolatedTimeOfDayValue("Desaturation", "GAMEVOLUMETRICRAYS");
-	auto colorFilter = settingManager.GetInterpolatedColorTimeOfDayValue("ColorFilter", "GAMEVOLUMETRICRAYS");
-	data.VolumetricRaysColorFilter = { colorFilter.x, colorFilter.y, colorFilter.z };
+	const bool interiorSunRays = globals::features::interiorSun.OverridesEffects11Volumetrics();
+	const auto& interiorSunSettings = globals::features::interiorSun.settings;
+	if (interiorSunRays) {
+		data.VolumetricRaysDesaturation = interiorSunSettings.Effects11VolumetricDesaturation;
+		data.VolumetricRaysColorFilter = interiorSunSettings.Effects11VolumetricColorFilter;
+	} else {
+		data.VolumetricRaysDesaturation = settingManager.GetInterpolatedTimeOfDayValue("Desaturation", "GAMEVOLUMETRICRAYS");
+		auto colorFilter = settingManager.GetInterpolatedColorTimeOfDayValue("ColorFilter", "GAMEVOLUMETRICRAYS");
+		data.VolumetricRaysColorFilter = { colorFilter.x, colorFilter.y, colorFilter.z };
+	}
 
 	data.UseProceduralGradientWeights = enableEffect && settingManager.GetValue<bool>("UseProceduralGradientWeights", "SKY");
 	data.ProceduralGradientWeightCurve = settingManager.GetInterpolatedTimeOfDayValue("ProceduralGradientWeightCurve", "SKY");
@@ -301,7 +309,7 @@ Effects11::PerFrame Effects11::GetCommonBufferData()
 
 	data.EnableParticle = enableEffect && !settings.IgnorePresetParticles;
 
-	data.GameVolumetricRaysDisableDithering = settingManager.GetValue<bool>("DisableGameDithering", "GAMEVOLUMETRICRAYS");
+	data.GameVolumetricRaysDisableDithering = interiorSunRays ? interiorSunSettings.Effects11VolumetricDisableDithering : settingManager.GetValue<bool>("DisableGameDithering", "GAMEVOLUMETRICRAYS");
 	const auto& gameVolumetricLighting = VolumetricLighting::GetRenderData();
 	const float gameVolumetricLightFade = globals::features::volumetricLighting.GetLightFade();
 	float3 gameVolumetricSunColor = volumetricSunColor;
@@ -918,13 +926,20 @@ void Effects11::OverrideWeather(RE::Sky* a_sky)
 		auto& volumetricLighting = VolumetricLighting::GetRenderData();
 		// Volumetric Lighting arbitrates the intensity when its own god ray strength slider is set
 		// to win; the sampling range is not contested and always follows the preset.
+		const auto& interiorSun = globals::features::interiorSun;
+		const bool interiorSunRays = interiorSun.OverridesEffects11Volumetrics();
 		if (globals::features::volumetricLighting.ClaimEffects11Intensity()) {
-			volumetricLighting.intensity *= settingManager.GetInterpolatedTimeOfDayValue("Intensity", "GAMEVOLUMETRICRAYS");
-			gameVolumetricRaysIntensityLast = settingManager.GetInterpolatedTimeOfDayValueAtWeatherBlend("Intensity", "GAMEVOLUMETRICRAYS", 0.0f);
-			gameVolumetricRaysIntensityCurrent = settingManager.GetInterpolatedTimeOfDayValueAtWeatherBlend("Intensity", "GAMEVOLUMETRICRAYS", 1.0f);
+			if (interiorSunRays) {
+				volumetricLighting.intensity *= interiorSun.settings.Effects11VolumetricIntensity;
+				gameVolumetricRaysIntensityLast = gameVolumetricRaysIntensityCurrent = interiorSun.settings.Effects11VolumetricIntensity;
+			} else {
+				volumetricLighting.intensity *= settingManager.GetInterpolatedTimeOfDayValue("Intensity", "GAMEVOLUMETRICRAYS");
+				gameVolumetricRaysIntensityLast = settingManager.GetInterpolatedTimeOfDayValueAtWeatherBlend("Intensity", "GAMEVOLUMETRICRAYS", 0.0f);
+				gameVolumetricRaysIntensityCurrent = settingManager.GetInterpolatedTimeOfDayValueAtWeatherBlend("Intensity", "GAMEVOLUMETRICRAYS", 1.0f);
+			}
 			gameVolumetricRaysIntensityApplied = true;
 		}
-		volumetricLighting.samplingRepartition.rangeFactor *= settingManager.GetInterpolatedTimeOfDayValue("RangeFactor", "GAMEVOLUMETRICRAYS");
+		volumetricLighting.samplingRepartition.rangeFactor *= interiorSunRays ? interiorSun.settings.Effects11VolumetricRangeFactor : settingManager.GetInterpolatedTimeOfDayValue("RangeFactor", "GAMEVOLUMETRICRAYS");
 	}
 }
 
@@ -1051,7 +1066,10 @@ void Effects11::FinishSkyUpdateColors(RE::Sky* a_sky)
 
 	const auto& sunlight = a_sky->skyColor[static_cast<uint>(RE::TESWeather::ColorTypes::kSunlight)];
 	volumetricSunColor = NiToF3(sunlight);
-	if (sunlightGraded && !Util::IsInterior()) {
+	if (sunlightGraded && globals::features::interiorSun.OverridesEffects11Volumetrics()) {
+		// Presets can grade interior sunlight to black, which no ratio can undo
+		volumetricSunColor = ungradedSunlight * globals::features::skySync.GetSunlightFactor();
+	} else if (sunlightGraded && !Util::IsInterior()) {
 		auto ungrade = [](float a_final, float a_ungraded, float a_graded) { return a_graded > 1e-6f ? a_final * a_ungraded / a_graded : a_final; };
 		volumetricSunColor = { ungrade(volumetricSunColor.x, ungradedSunlight.x, gradedSunlight.x),
 			ungrade(volumetricSunColor.y, ungradedSunlight.y, gradedSunlight.y),

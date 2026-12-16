@@ -31,9 +31,11 @@ public:
 	struct Settings
 	{
 		bool EnableTerrainShadow = true;
+		bool HalfResShadowMap = true;  ///< Shadow map at half the height map's resolution.
 	} settings;
 
 	bool needPrecompute = false;
+	bool shadowMapHalfRes = false;
 	uint shadowUpdateIdx = 0;
 	std::uint32_t handledTimeJumpRefreshGeneration = 0;
 	std::uint32_t handledHeightMapGeneration = 0;

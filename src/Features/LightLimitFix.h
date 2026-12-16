@@ -117,6 +117,7 @@ public:
 	static constexpr uint32_t MAX_LOCAL_SHADOW_SLOTS = 64;
 	/** @brief Frames to wait before retrying a cache allocation that failed. */
 	static constexpr uint32_t LOCAL_SHADOW_ALLOC_RETRY_FRAMES = 600;
+	static constexpr uint32_t LOCAL_SHADOW_IDLE_RELEASE_FRAMES = 600;
 	static constexpr uint32_t LOCAL_SHADOW_SWEEP_INTERVAL = 30;
 	static constexpr uint32_t LOCAL_SHADOW_EVICT_AGE = 120;
 	static constexpr uint32_t LOCAL_SHADOW_REJECT_MAX_FRAMES = 120;
@@ -273,7 +274,7 @@ public:
 		float LocalShadowFilterRadius;
 		float LocalShadowTexelSize;
 		uint ContactShadowSubSamples;
-		uint ContactShadowBackFaces;
+		uint pad1;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
 
@@ -408,6 +409,7 @@ public:
 	uint32_t localShadowEngineSlices = 0;
 	bool localShadowDirectCopy = false;
 	uint32_t localShadowAllocFailedFrame = 0;
+	uint32_t localShadowLastCasterFrame = 0;
 	RE::Setting* poissonRadiusScaleSetting = nullptr;
 	bool poissonRadiusScaleLookedUp = false;
 
@@ -505,7 +507,6 @@ public:
 		float ContactShadowDepthThickness = 16.0f;
 		float ContactShadowStrength = 1.0f;
 		uint ContactShadowSubSamples = 1;
-		bool ContactShadowBackFaces = true;
 		bool EnableLocalShadows = false;
 		uint LocalShadowSlots = 16;
 		uint LocalShadowResolution = 0;

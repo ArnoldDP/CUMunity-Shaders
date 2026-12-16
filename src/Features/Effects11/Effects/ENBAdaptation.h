@@ -20,7 +20,7 @@ protected:
 
 private:
 	/** @brief Names of the adaptation ping-pong pair for this frame: (previous, output). */
-	static std::pair<const char*, const char*> GetTextureNames();
+	std::pair<const char*, const char*> GetTextureNames() const;
 
 	const char* outputTextureName = nullptr;
 

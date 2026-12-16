@@ -27,6 +27,21 @@ float2 GetInterpolatedHeightRW(float2 pxCoord, bool isVertical)
 	return lerp(heightA, heightB, frac((isVertical ? pxCoord.x : pxCoord.y) - .5));
 }
 
+// Highest terrain under one shadow texel, which covers a block of height texels when the shadow map is smaller.
+float GetTerrainHeight(uint2 pxCoord, uint2 dims)
+{
+	uint2 heightDims;
+	TexHeight.GetDimensions(heightDims.x, heightDims.y);
+	uint2 scale = (heightDims + dims - 1) / dims;
+	float height = 0.0;
+	[loop] for (uint y = 0; y < scale.y; y++)
+	{
+		[loop] for (uint x = 0; x < scale.x; x++)
+			height = max(height, TexHeight[min(pxCoord * scale + uint2(x, y), heightDims - 1)]);
+	}
+	return height;
+}
+
 #define NTHREADS 128
 groupshared float2 g_shadowHeight[NTHREADS];
 
@@ -39,7 +54,7 @@ uint GetWrappedCoord(int coord, uint dimension)
 
 [numthreads(NTHREADS, 1, 1)] void main(const uint gtid : SV_GroupThreadID, const uint gid : SV_GroupID) {
 	uint2 dims;
-	TexHeight.GetDimensions(dims.x, dims.y);
+	RWTexShadowHeights.GetDimensions(dims.x, dims.y);
 
 	bool isVertical = abs(LightPxDir.y) > abs(LightPxDir.x);
 	int majorStep = (isVertical ? LightPxDir.y : LightPxDir.x) > 0.0 ? 1 : -1;
@@ -59,7 +74,7 @@ uint GetWrappedCoord(int coord, uint dimension)
 		if (BlendWeight < 1.0)
 			pastHeights = RWTexShadowHeights[outputPxCoord];
 
-		float terrainHeight = lerp(PosRange.x, PosRange.y, TexHeight[outputPxCoord]);
+		float terrainHeight = lerp(PosRange.x, PosRange.y, GetTerrainHeight(outputPxCoord, dims));
 		float2 heights = ((terrainHeight - ZRange.x) / (ZRange.y - ZRange.x)).xx;
 
 		// fetch last dispatch

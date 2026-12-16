@@ -2,7 +2,7 @@
 
 // The GPU soft body (docs: the XPBD plan). Milestone 1, step 1: find where a body's skinned shapes keep their
 // vertices on the GPU and how they're laid out, before anything is swapped
-namespace SoftBody
+namespace GpuSoftBody
 {
 	// logs every skinned shape of the actor: its partitions, their GPU buffers and the vertex layout.
 	// Runs on the main thread (queued); a_done gets a one-line summary for the menu

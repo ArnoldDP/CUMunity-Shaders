@@ -90,7 +90,8 @@ namespace SharedData
 	struct CubemapCreatorSettings
 	{
 		uint Enabled;
-		float3 pad0;
+		uint EnabledSSR;
+		uint2 pad0;
 
 		float4 CubemapColor;
 	};
@@ -122,7 +123,7 @@ namespace SharedData
 		float LocalShadowFilterRadius;
 		float LocalShadowTexelSize;
 		uint ContactShadowSubSamples;
-		uint ContactShadowBackFaces;
+		uint pad1;
 	};
 
 	struct WetnessEffectsSettings
@@ -621,7 +622,7 @@ namespace SharedData
 		float2 pad0;
 	};
 
-	struct HorizonFixSettings
+	struct ExtendedHorizonSettings
 	{
 		float farWaterDistance;
 		float3 pad;
@@ -861,6 +862,13 @@ namespace SharedData
 		float2 Pad0;
 	};
 
+	struct SoftBodySettings
+	{
+		float PressureBlanch;  // 0 .. 1: how pale fully pressed skin turns
+		uint DebugView;        // 0 off, 1 pressure, 2 stretch, 3 curve weight
+		float2 pad;
+	};
+
 	cbuffer FeatureData : register(b6)
 	{
 		GrassLightingSettings grassLightingSettings;
@@ -885,7 +893,7 @@ namespace SharedData
 		VanillaFresnelSettings vanillaFresnelSettings;
 		SnowCoverSettings snowCoverSettings;
 		VolumetricLightingSettings volumetricLightingSettings;
-		HorizonFixSettings horizonFixSettings;
+		ExtendedHorizonSettings extendedHorizonSettings;
 		HairBacklightingSettings hairBacklightingSettings;
 		RainRefractionSettings rainRefractionSettings;
 		NightEyeSettings nightEyeSettings;
@@ -899,6 +907,7 @@ namespace SharedData
 		WaterEffectsSettings waterEffectsSettings;
 		RadianceCascadesSettings radianceCascadesSettings;
 		PhysicalWaterSettings physicalWaterSettings;
+		SoftBodySettings softBodySettings;
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);

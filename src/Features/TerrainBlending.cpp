@@ -285,8 +285,16 @@ void TerrainBlending::BlendPrepassDepths()
 	context->CopyResource(REX::W32::AsReal(terrainDepth.texture), REX::W32::AsReal(mainDepth.texture));
 	globals::profiler->EndPass();
 
+	context->PSSetShaderResources(55, 1, REX::W32::AsReal(&terrainDepth.depthSRV));
+
 	if (globals::state->frameAnnotations)
 		globals::state->EndPerfEvent();
+}
+
+bool TerrainBlending::IsBlendedTerrainPass(RE::BSRenderPass* a_pass) const
+{
+	auto geometry = a_pass->geometry;
+	return !geometry || (geometry->worldBound.center.GetDistance(eyePosition) - geometry->worldBound.radius) <= 1024.0f;
 }
 
 void TerrainBlending::ClearShaderCache()
@@ -360,13 +368,7 @@ void TerrainBlending::Hooks::BSBatchRenderer__RenderPassImmediately::thunk(RE::B
 	if (shaderCache->IsEnabled() && singleton.settings.Enabled) {
 		if (singleton.renderDepth) {
 			// Entering or exiting terrain depth section
-			bool inTerrain = a_pass->shaderProperty && a_pass->shaderProperty->flags.all(RE::BSShaderProperty::EShaderPropertyFlag::kMultiTextureLandscape);
-
-			if (inTerrain && a_pass->geometry) {
-				if ((a_pass->geometry->worldBound.center.GetDistance(singleton.eyePosition) - a_pass->geometry->worldBound.radius) > 1024.0f) {
-					inTerrain = false;
-				}
-			}
+			bool inTerrain = a_pass->shaderProperty && a_pass->shaderProperty->flags.all(RE::BSShaderProperty::EShaderPropertyFlag::kMultiTextureLandscape) && singleton.IsBlendedTerrainPass(a_pass);
 
 			if (singleton.renderTerrainDepth != inTerrain) {
 				if (!inTerrain)
@@ -382,15 +384,16 @@ void TerrainBlending::Hooks::BSBatchRenderer__RenderPassImmediately::thunk(RE::B
 		} else if (globals::state->inWorld) {
 			if (auto shaderProperty = a_pass->shaderProperty) {
 				if (a_pass->shader->shaderType.get() == RE::BSShader::Type::Lighting) {
-					if (shaderProperty->flags.all(RE::BSShaderProperty::EShaderPropertyFlag::kMultiTextureLandscape)) {
-						RenderPass call{ a_pass, a_technique, a_alphaTest, a_renderFlags };
+					// Far chunks have no offset depth, so their blend factor is 1: draw them opaque in place
+					if (shaderProperty->flags.all(RE::BSShaderProperty::EShaderPropertyFlag::kMultiTextureLandscape) && singleton.IsBlendedTerrainPass(a_pass)) {
+						RenderPass call{ a_pass, a_technique, a_alphaTest, a_renderFlags, globals::game::shadowState->GetRuntimeData().rasterStateCullMode };
 						singleton.terrainRenderPasses.push_back(call);
 						return;
 					}
 
 					// Detect meshes which should not get terrain blending using an unused flag (kNoTransparencyMultiSample)
 					if (shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kNoTransparencyMultiSample)) {
-						RenderPass call{ a_pass, a_technique, a_alphaTest, a_renderFlags };
+						RenderPass call{ a_pass, a_technique, a_alphaTest, a_renderFlags, globals::game::shadowState->GetRuntimeData().rasterStateCullMode };
 						singleton.renderPasses.push_back(call);
 						return;
 					}
@@ -438,6 +441,29 @@ void TerrainBlending::RenderTerrainBlendingPasses()
 		auto& alphaBlendWriteMode = shadowState->GetRuntimeData().alphaBlendWriteMode;
 		auto& depthStencilDepthMode = shadowState->GetRuntimeData().depthStencilDepthMode;
 
+		auto& alphaTestEnabled = shadowState->GetRuntimeData().alphaTestEnabled;
+		auto& cullMode = shadowState->GetRuntimeData().rasterStateCullMode;
+		const auto previousAlphaTestEnabled = alphaTestEnabled;
+		const auto previousCullMode = cullMode;
+
+		// The engine sets these per batch, outside RenderPassImmediately
+		const auto setBatchState = [&](bool a_alphaTest, uint32_t a_cullMode) {
+			if (alphaTestEnabled != a_alphaTest) {
+				alphaTestEnabled = a_alphaTest;
+				stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_ALPHA_TEST_REF);
+			}
+			if (cullMode != a_cullMode) {
+				cullMode = a_cullMode;
+				stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RASTER_CULL_MODE);
+			}
+		};
+		const auto replay = [&](const std::vector<RenderPass>& a_passes) {
+			for (const auto& renderPass : a_passes) {
+				setBatchState(renderPass.a_alphaTest, renderPass.cullMode);
+				Hooks::BSBatchRenderer__RenderPassImmediately::func(renderPass.a_pass, renderPass.a_technique, renderPass.a_alphaTest, renderPass.a_renderFlags);
+			}
+		};
+
 		// Reset alpha write and enable alpha blending
 		alphaBlendWriteMode = 1;
 		alphaBlendMode = 1;
@@ -447,8 +473,7 @@ void TerrainBlending::RenderTerrainBlendingPasses()
 		context->OMSetDepthStencilState(terrainDepthStencilState, 0xFF);
 
 		globals::profiler->BeginPass("TerrainBlending::TerrainPasses");
-		for (auto& renderPass : terrainRenderPasses)
-			Hooks::BSBatchRenderer__RenderPassImmediately::func(renderPass.a_pass, renderPass.a_technique, renderPass.a_alphaTest, renderPass.a_renderFlags);
+		replay(terrainRenderPasses);
 		globals::profiler->EndPass();
 
 		// Reset alpha blending
@@ -460,9 +485,10 @@ void TerrainBlending::RenderTerrainBlendingPasses()
 		stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_DEPTH_MODE);
 
 		globals::profiler->BeginPass("TerrainBlending::NoBlendPasses");
-		for (auto& renderPass : renderPasses)
-			Hooks::BSBatchRenderer__RenderPassImmediately::func(renderPass.a_pass, renderPass.a_technique, renderPass.a_alphaTest, renderPass.a_renderFlags);
+		replay(renderPasses);
 		globals::profiler->EndPass();
+
+		setBatchState(previousAlphaTestEnabled, previousCullMode);
 
 		terrainRenderPasses.clear();
 		renderPasses.clear();

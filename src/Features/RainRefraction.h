@@ -128,6 +128,8 @@ private:
 	bool backgroundUnsupported = false;
 	bool downsampleCompileFailed = false;
 	uint32_t backgroundFrame = UINT32_MAX;
+	uint32_t backgroundIdleFrames = 0;
+	static constexpr uint32_t kBackgroundIdleReleaseFrames = 600;
 
 	// The feature buffer is rebuilt several times per frame and the particle hooks run per pass
 	PerFrame perFrameCache{};

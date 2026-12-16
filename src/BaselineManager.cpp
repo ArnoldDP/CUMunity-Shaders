@@ -189,7 +189,7 @@ size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory
 	return filesProcessed;
 }
 
-size_t BaselineManager::ApplyBaselines(const std::string& featureName, json& featureJson)
+size_t BaselineManager::ApplyBaselines(const std::string& featureName, json& featureJson, std::span<const std::string> packIds)
 {
 	if (!discovered) {
 		return 0;
@@ -202,7 +202,13 @@ size_t BaselineManager::ApplyBaselines(const std::string& featureName, json& fea
 	auto it = featureFileMap.find(featureName);
 	if (it != featureFileMap.end()) {
 		auto* feature = Feature::FindFeatureByShortName(featureName);
-		for (size_t index : it->second) {
+		auto order = it->second;
+		if (!packIds.empty()) {
+			order.clear();
+			for (const auto& packId : packIds)
+				std::ranges::copy_if(it->second, std::back_inserter(order), [&](size_t index) { return files[index].packId == packId; });
+		}
+		for (size_t index : order) {
 			auto& file = files[index];
 			if (feature)
 				feature->MigrateLegacySettings(file.values);

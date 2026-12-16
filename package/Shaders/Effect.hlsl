@@ -179,7 +179,15 @@ float GetProjectedV(float3 worldPosition)
 }
 #	endif
 
+#	if defined(SOFT_BODY)
+#		include "SoftBody/SoftBody.hlsli"
+#	endif
+
+#	if defined(SOFT_BODY_VS)
+VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
+#	else
 VS_OUTPUT main(VS_INPUT input)
+#	endif
 {
 	VS_OUTPUT vsout;
 	precise float4 inputPosition = float4(input.Position.xyz, 1.0);
@@ -210,6 +218,13 @@ VS_OUTPUT main(VS_INPUT input)
 	float3x4 boneTransformMatrix =
 		Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot, input.BoneWeights);
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(boneTransformMatrix)), 1);
+#		if defined(SOFT_BODY_VS)
+	SoftBody::Deformation softBody = SoftBody::Load(vertexID);
+	worldPosition.xyz += softBody.Offset;
+#			if defined(MOTIONVECTORS_NORMALS)
+	previousWorldPosition.xyz += softBody.PreviousOffset;
+#			endif
+#		endif
 	float4 viewPos = mul(viewProj, worldPosition);
 #	else
 	precise float4 worldPosition = float4(mul(World, inputPosition), 1);
@@ -222,6 +237,9 @@ VS_OUTPUT main(VS_INPUT input)
 
 #	if defined(SKINNED)
 	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, actualIndices, input.BoneWeights);
+#		if defined(SOFT_BODY_VS)
+	boneRSMatrix = mul(softBody.Rotation, boneRSMatrix);
+#		endif
 	float3x3 boneRSMatrixTr = transpose(boneRSMatrix);
 #	endif
 
@@ -1142,7 +1160,9 @@ PS_OUTPUT main(PS_INPUT input)
 		const ViewAtmosphere::Medium medium = ViewMedium::SampleViewMedium(input.WorldPosition.xyz, screenUV, SampBaseSampler);
 #		endif
 #		if defined(ADDBLEND)
+#			if !defined(EFFECTS11)
 		blendedColor = Color::AdditiveEffect(blendedColor, isFire, isLightSprite);
+#			endif
 		blendedColor = ColorManagement::SceneColor::ScaleByLinear(blendedColor, medium.transmittance);
 #		elif defined(MULTBLEND) || defined(MULTBLEND_DECAL)
 		blendedColor = lerp(1.0.xxx, lightColor, medium.transmittance);

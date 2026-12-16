@@ -17,7 +17,7 @@
 #include <d3dcompiler.h>
 #include <nlohmann/json.hpp>
 
-namespace SoftBody
+namespace GpuSoftBody
 {
 	namespace
 	{
@@ -2748,7 +2748,7 @@ namespace SoftBody
 
 		// this frame's skin-to-world bone matrices for the shape, as 3 rows each (the game's own skinning: the bone's
 		// world transform times its skin-to-bone)
-		SoftBody::SpringStats g_springNow, g_springLast;  // gathered over a frame's uploads; the frame before's, as shown
+		GpuSoftBody::SpringStats g_springNow, g_springLast;  // gathered over a frame's uploads; the frame before's, as shown
 		// a breast's core, for what presses it: a ball at each of its bones past the base, this share of the bone's length in radius
 		constexpr float kCoreShare = 0.4f;
 		// a_ca, a_cb: what presses the body (capsules, w the radius), from a_from (those before are its own legs) to a_n

@@ -221,9 +221,10 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 #endif
 
 	const bool notSky = abs(depth - FrameBuffer::FarPlaneDepth()) > 1e-6;
-#if defined(IBL)
 	// Eyes (mask profile 4) take the game's ambient and reflections, as in Lighting.hlsl.
-	const bool iblLit = SharedData::iblSettings.EnableIBL && MasksTexture[dispatchID.xy].y < 3.5;
+	const bool eyePixel = MasksTexture[dispatchID.xy].y > 3.5;
+#if defined(IBL)
+	const bool iblLit = SharedData::iblSettings.EnableIBL && !eyePixel;
 #endif
 #if defined(RADIANCE_CASCADES)
 	const bool rcActive = notSky && RcActive();
@@ -369,7 +370,9 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 #	if defined(INTERIOR)
 				float3 envSample = EnvTexture.SampleLevel(LinearSampler, R, level);
 				float specularIrradianceLuminance = Color::RGBToLuminance(EnvTexture.SampleLevel(LinearSampler, R, 15));
-				float3 specularIrradiance = max((envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular, envSample);
+				float3 specularIrradiance = (envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular;
+				if (!eyePixel)
+					specularIrradiance = max(specularIrradiance, envSample);
 				finalIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
 #	elif defined(SKYLIGHTING)
 				float3 specularIrradianceReflections = 0.0;
@@ -392,7 +395,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 				float3 envSample = EnvReflectionsTexture.SampleLevel(LinearSampler, R, level);
 				float specularIrradianceLuminance = Color::RGBToLuminance(EnvReflectionsTexture.SampleLevel(LinearSampler, R, 15));
 				float3 specularIrradiance = (envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular;
-				if (SharedData::InInterior)
+				if (SharedData::InInterior && !eyePixel)
 					specularIrradiance = max(specularIrradiance, envSample);
 				finalIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
 #	endif

@@ -135,7 +135,8 @@ namespace
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	TerrainShadows::Settings,
-	EnableTerrainShadow)
+	EnableTerrainShadow,
+	HalfResShadowMap)
 
 void TerrainShadows::PostPostLoad()
 {
@@ -183,6 +184,9 @@ void TerrainShadows::SaveSettings(json& o_json)
 void TerrainShadows::DrawSettings()
 {
 	ImGui::Checkbox(T(TKEY("enable_terrain_shadow"), "Enable Terrain Shadow"), &settings.EnableTerrainShadow);
+	ImGui::Checkbox(T(TKEY("half_res_shadow_map"), "Half Resolution Shadow Map"), &settings.HalfResShadowMap);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T(TKEY("half_res_shadow_map_tooltip"), "Stores terrain shadows at half the height map's resolution.\nUses a quarter of the video memory; distant terrain shadows are slightly softer."));
 }
 
 void TerrainShadows::DrawDebugSection()
@@ -305,9 +309,11 @@ void TerrainShadows::Precompute()
 
 		auto texHeightMap = globals::terrainHeightMap->GetTexture();
 
+		shadowMapHalfRes = settings.HalfResShadowMap;
+		const uint divisor = shadowMapHalfRes ? 2u : 1u;
 		D3D11_TEXTURE2D_DESC texDesc = {
-			.Width = texHeightMap->desc.Width,
-			.Height = texHeightMap->desc.Height,
+			.Width = (texHeightMap->desc.Width + divisor - 1) / divisor,
+			.Height = (texHeightMap->desc.Height + divisor - 1) / divisor,
 			.MipLevels = 1,
 			.ArraySize = 1,
 			.Format = DXGI_FORMAT_R16G16_UNORM,
@@ -375,8 +381,10 @@ bool TerrainShadows::UpdateShadow(bool a_refreshImmediately)
 	auto texHeightMap = heightMap->GetTexture();
 	auto cachedHeightmap = heightMap->GetCached();
 
-	uint width = texHeightMap->desc.Width;
-	uint height = texHeightMap->desc.Height;
+	if (!texShadowHeight)
+		return false;
+	uint width = texShadowHeight->desc.Width;
+	uint height = texShadowHeight->desc.Height;
 
 	// only update direction at the start of each cycle
 	static uint edgePxCoord;
@@ -484,6 +492,18 @@ void TerrainShadows::EarlyPrepass()
 	heightMap->LoadForCurrentWorldspace();
 	if (heightMap->GetLoadGeneration() != handledHeightMapGeneration) {
 		handledHeightMapGeneration = heightMap->GetLoadGeneration();
+		shadowUpdateIdx = 0;
+		needPrecompute = true;
+		if (!heightMap->GetCached() && texShadowHeight) {
+			auto context = globals::d3d::context;
+			ID3D11ShaderResourceView* nullView = nullptr;
+			context->PSSetShaderResources(60, 1, &nullView);
+			context->CSSetShaderResources(60, 1, &nullView);
+			texShadowHeight.reset();
+		}
+	}
+
+	if (texShadowHeight && shadowMapHalfRes != settings.HalfResShadowMap) {
 		shadowUpdateIdx = 0;
 		needPrecompute = true;
 	}

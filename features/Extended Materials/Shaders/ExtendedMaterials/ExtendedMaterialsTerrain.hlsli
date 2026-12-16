@@ -412,16 +412,15 @@
 	{
 		float shadowStrength = ShadowIntensity * (4.0 / tapCount);
 		float2 rayDir = L.xy * 0.1;
-		float4 multipliers = rcp(float4(1, 2, 3, 4) + noise);
 		float occlusion = 0.0;
-		const uint taps = min(tapCount, 4u);
-		[loop] for (uint i = 0; i < taps; i++)
+		[loop] for (uint i = 0; i < 4; i++)
 		{
-			if (occlusion * shadowStrength >= 1.0)
-				break;
-			float weightsScratch[TERRAIN_LAYER_COUNT] = TERRAIN_LAYER_ZEROS;
-			float shi = TERRAIN_HEIGHT_AT(coords + rayDir * multipliers[i], mipLevel, weightsScratch);
-			occlusion += max(0, shi - sh0);
+			[branch] if (i < tapCount && occlusion * shadowStrength < 1.0)
+			{
+				float weightsScratch[TERRAIN_LAYER_COUNT] = TERRAIN_LAYER_ZEROS;
+				float shi = TERRAIN_HEIGHT_AT(coords + rayDir * rcp(float(i + 1) + noise), mipLevel, weightsScratch);
+				occlusion += max(0, shi - sh0);
+			}
 		}
 		return 1.0 - saturate(occlusion * shadowStrength);
 	}

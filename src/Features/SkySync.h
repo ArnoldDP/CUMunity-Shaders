@@ -86,6 +86,9 @@ public:
 	/** @brief 1 when this frame's sunlight was rebuilt from night colours, else 0, so light grading can follow it. */
 	float GetLightNightWeight() const { return lightNightWeight; }
 
+	/** @brief Scale OnSkyUpdateColors applies to the sunlight colour this frame; 1 while the feature leaves it alone. */
+	float GetSunlightFactor() const { return settings.Enabled && active ? GetLightFactor(settings.DimSunlightUnderHorizon) : 1.0f; }
+
 	/** @brief Installs rendering hooks and detects conflicting mods after plugin load. */
 	virtual void PostPostLoad() override;
 	/** @brief Checks for conflicting ESP files after game data is loaded. */

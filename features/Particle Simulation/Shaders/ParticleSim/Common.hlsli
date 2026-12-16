@@ -212,7 +212,7 @@ namespace ParticleSim
 	{
 		float pick = frac(seed * 13.7);
 		if (type & FlagMoth)
-			return pick < 0.6 ? WingLuna : WingBrownMoth;
+			return pick < 0.3 ? WingLuna : WingBrownMoth;
 		return pick < 0.55 ? WingMonarch : WingMorpho;
 	}
 

@@ -1114,6 +1114,8 @@ void ExponentialHeightFog::UpdateFogIBLColor()
 
 void ExponentialHeightFog::Prepass()
 {
+	if (mapGradeCopy && !globals::state->isMapMenuOpen)
+		mapGradeCopy.reset();
 	if (settings.enabled && !FollowsVanillaFog() && settings.originalFogColorAmount > 0.0f && globals::features::ibl.loaded && !globals::state->isMapMenuOpen)
 		UpdateFogIBLColor();
 
