@@ -1145,7 +1145,11 @@ bool UseSkylightingShadowVisibility()
 #	endif
 
 #	if defined(PHYSICAL_WATER)
-#		include "PhysicalWater/MeshCover.hlsli"
+// Rapids meshes are never landscape, whose seams use the cover's slot
+#		if !defined(LANDSCAPE)
+#			define PHYSICAL_WATER_MESH_COVER
+#			include "PhysicalWater/MeshCover.hlsli"
+#		endif
 // Waterfall meshes are env-mapped
 #		if defined(ENVMAP) && !defined(TRUE_PBR) && !defined(LANDSCAPE)
 #			define PHYSICAL_WATER_FALLS
@@ -2057,7 +2061,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
 	alpha *= input.Color.w;
 #		endif  // !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
-#		if defined(PHYSICAL_WATER)
+#		if defined(PHYSICAL_WATER_MESH_COVER)
 	// Rapids foam the flow simulation draws instead
 	[branch] if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::ShallowWaterMesh)
 		alpha *= 1.0 - PhysicalWater::GetMeshCover(input.WorldPosition.xyz);
@@ -4220,7 +4224,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
 	alpha *= input.Color.w;
 #			endif  // !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
-#			if defined(PHYSICAL_WATER)
+#			if defined(PHYSICAL_WATER_MESH_COVER)
 	// Rapids foam and water the flow simulation draws instead
 	[branch] if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::ShallowWaterMesh)
 	{

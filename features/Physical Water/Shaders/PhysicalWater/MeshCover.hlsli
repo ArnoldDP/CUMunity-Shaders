@@ -11,8 +11,10 @@
 
 namespace PhysicalWater
 {
-	// Mirrors PhysicalWater::kMeshCoverSlot: the simulation's cover (ShallowWaterCS.hlsl's CoverOut)
-	Texture2D<float4> ShallowMeshCover : register(t29);
+	// Mirrors PhysicalWater::kMeshCoverSlot: the simulation's cover (ShallowWaterCS.hlsl's CoverOut). The slot is
+	// Landscape Seams' Normal0, which only landscape shaders read; Lighting.hlsl leaves the cover out of those, and
+	// each feature binds the slot right before its own draws.
+	Texture2D<float4> ShallowMeshCover : register(t107);
 
 	static const float kMeshLevelTolerance = 1.0;  // metres a mesh may lie off the simulated water level and still float on it
 

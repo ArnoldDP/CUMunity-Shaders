@@ -985,8 +985,7 @@ void PhysicalWater::Prepass()
 	RunSimulation();
 	if (displacementActive)
 		UpdateTessellationData(previousValid);
-	// The Lighting and Effect shaders read the simulation's cover to fade the rapids it takes over; unbound while the
-	// simulation writes it
+	// The last rapids draw left the cover bound (SetupGeometry); unbound while the simulation writes it
 	auto context = globals::d3d::context;
 	ID3D11ShaderResourceView* meshCover = nullptr;
 	context->PSSetShaderResources(kMeshCoverSlot, 1, &meshCover);
@@ -994,8 +993,6 @@ void PhysicalWater::Prepass()
 		shallowWater.Update(deltaTime, settings.Whitewater, settings.RiverSpeed, settings.SimulateRapids);
 	else
 		shallowWater.Deactivate();
-	meshCover = shallowWater.IsActive() ? shallowWater.GetCoverSRV() : nullptr;
-	context->PSSetShaderResources(kMeshCoverSlot, 1, &meshCover);
 
 	WaterCB water{};
 	for (uint32_t cascade = 0; cascade < kCascades; ++cascade)
@@ -1225,8 +1222,12 @@ void PhysicalWater::SetupGeometry(RE::BSRenderPass* a_pass, bool a_effectShader)
 	permutation.ExtraShaderDescriptor &= ~(meshFlag | waterfallFlag);
 	if (!a_pass)
 		return;
-	if (shallowWater.ReplacesMesh(a_pass->geometry, a_pass->shaderProperty, a_effectShader))
+	if (shallowWater.ReplacesMesh(a_pass->geometry, a_pass->shaderProperty, a_effectShader)) {
 		permutation.ExtraShaderDescriptor |= meshFlag;
+		// The cover's slot is shared with landscape draws (kMeshCoverSlot), so it is bound for each rapids draw
+		auto* meshCover = shallowWater.GetCoverSRV();
+		globals::d3d::context->PSSetShaderResources(kMeshCoverSlot, 1, &meshCover);
+	}
 	if (!a_effectShader && settings.DrawWaterfalls) {
 		const auto waterfall = waterfalls.Describe(a_pass);
 		if (waterfall.kind != Waterfalls::Kind::None) {

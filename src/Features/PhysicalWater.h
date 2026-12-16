@@ -70,8 +70,13 @@ struct PhysicalWater : Feature
 	static constexpr uint32_t kDomainSnowMapSlot = 44;
 	/** @brief Waves after which a water body's shore clock starts over. Mirrors ShoreWaves::kWaveIndexPeriod. */
 	static constexpr double kShorePhaseLoop = 4096.0;
-	/** @brief Pixel shader slot of the flow simulation's cover for the Lighting and Effect shaders, which fade the rapids meshes it takes over; free in both. */
-	static constexpr uint32_t kMeshCoverSlot = 29;
+	/**
+	 * @brief Pixel shader slot of the flow simulation's cover for the Lighting and Effect shaders, which fade the rapids
+	 * meshes it takes over. Every pixel slot is taken, so it shares Landscape Seams' Normal0 (LandscapeSeams::FirstPSTexture
+	 * + 3), which only landscape draws read: SetupGeometry binds the cover right before each rapids draw, and Landscape
+	 * Seams binds its textures right before each landscape draw.
+	 */
+	static constexpr uint32_t kMeshCoverSlot = 107;
 	/**
 	 * @brief Largest share of a cascade's waves a water body may carry beyond the simulated sea's. A short fetch puts
 	 * more energy in the shortest waves than a long one, so a lake's ripples are rougher than the sea's.
@@ -317,8 +322,8 @@ struct PhysicalWater : Feature
 	CommonBufferData GetCommonBufferData() const;
 	/**
 	 * @brief Flags a Lighting or Effect draw that is a foam or water shape of a rapids mesh the flow simulation takes over,
-	 * so its shader fades it where the simulation covers the water (State::ExtraShaderDescriptors::ShallowWaterMesh), and a
-	 * Lighting draw of a waterfall shape, whose water the shader draws itself (State::ExtraShaderDescriptors::Waterfall,
+	 * so its shader fades it where the simulation covers the water (State::ExtraShaderDescriptors::ShallowWaterMesh, with
+	 * the cover bound at kMeshCoverSlot), and a Lighting draw of a waterfall shape, whose water the shader draws itself (State::ExtraShaderDescriptors::Waterfall,
 	 * with the falls' lip in PermutationCB::WaterfallData).
 	 * @param a_pass The draw
 	 * @param a_effectShader The draw uses the Effect shader rather than the Lighting shader
