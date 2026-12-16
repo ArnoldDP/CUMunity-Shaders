@@ -984,6 +984,29 @@ void InteriorVoxels::TakeShadowMap(RE::BSShadowLight* a_light, Slot& a_slot) con
 	a_slot.mapTransform = descriptor.lightTransform;
 }
 
+bool InteriorVoxels::NeedsFullUpdate() const
+{
+	if (sidesDirty) {
+		return true;
+	}
+	for (const auto& light : globals::game::smState->shadowSceneNode[0]->GetRuntimeData().activeShadowLights) {
+		const auto entry = slotOf.find(light.get());
+		if (entry == slotOf.end()) {
+			continue;
+		}
+		const auto& slot = slots[entry->second];
+		if (slot.mapTraced && !slot.retracePending) {
+			continue;
+		}
+		Slot drawn{};
+		TakeShadowMap(light.get(), drawn);
+		if (drawn.mapSlice != kNoMap) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // one group per brick in the box around the light's reach
 void InteriorVoxels::QueueJob(uint a_slot, std::vector<Job>& a_jobs, uint& a_groups) const
 {

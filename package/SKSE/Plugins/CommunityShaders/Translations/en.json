@@ -4305,7 +4305,7 @@
     "feature.radiance_cascades.interior_enabled": "Interior Layer",
     "feature.radiance_cascades.interior_enabled_tooltip": "Indoors, lights the scene from the cell's own geometry, so light from lamps, fires and windows reaches what is off screen.",
     "feature.radiance_cascades.interior_half_rate": "Half-Rate Interior Update",
-    "feature.radiance_cascades.interior_half_rate_tooltip": "Relights the interior voxels every other frame, halving their cost. Light changes show one frame later.",
+    "feature.radiance_cascades.interior_half_rate_tooltip": "Relights the interior voxels on one frame and spreads the bounced light on the next, which about halves their cost. Flickering and moving lights bounce up to two frames later.",
     "feature.radiance_cascades.interior_layer": "Interior Layer",
     "feature.radiance_cascades.interior_screen_reach": "Interior Screen Reach",
     "feature.radiance_cascades.interior_screen_reach_tooltip": "Indoors, how far in game units light is gathered from what is on screen. Past it, light comes from the interior voxels, so it no longer changes with where the camera looks. 0 gathers from the whole screen.",

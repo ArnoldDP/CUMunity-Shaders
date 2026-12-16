@@ -97,7 +97,8 @@ public:
 	// frees the per-cell buffers and forgets the grid; the next build makes them again
 	void Release();
 
-	bool WarmThisFrame() const { return warm; }
+	// half rate runs both steps when the grid changed, or when the engine just drew a shadow map a light waits for
+	bool NeedsFullUpdate() const;
 	bool Built() const { return built; }
 	ID3D11Buffer* CB() const { return voxelCB->CB(); }
 	ID3D11ShaderResourceView* BrickMapSRV() const { return brickMap ? brickMap->srv.get() : nullptr; }
