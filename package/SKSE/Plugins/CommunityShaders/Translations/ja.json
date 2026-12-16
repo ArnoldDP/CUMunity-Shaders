@@ -2822,7 +2822,6 @@
     "feature.post_processing.color_grading.tonemapper.reinhard_extended.description": "Reinhard ら 2002 年の「Photographic Tone Reproduction for Digital Images」で提案された拡張マッピングです。追加のユーザーパラメータで、1 に割り当てられる最小の輝度を指定します。これにより、高い輝度を飛ばすことができます。",
     "feature.post_processing.color_grading.tonemapper.uchimura_filmic.description": "Hajime Uchimura のフィルム調の曲線です。彼の CEDEC の講演「HDR Theory and Practice」で説明されています。中央の線形の区間が特徴です。「Gran Turismo の曲線」とも呼ばれます。",
     "feature.post_processing.color_grading.tonemapping": "トーンマッピング",
-    "feature.post_processing.color_grading.use_open_drt": "OpenDRT を使用",
     "feature.post_processing.color_grading.vibrance": "ヴィブランス",
     "feature.post_processing.color_grading.white_clip": "ホワイトのクリップ",
     "feature.post_processing.color_grading.white_point": "白色点",

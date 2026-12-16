@@ -2828,7 +2828,6 @@
     "feature.post_processing.color_grading.tonemapper.reinhard_extended.description": "Rozszerzone mapowanie zaproponowane w \"Photographic Tone Reproduction for Digital Images\" przez Reinharda i in., 2002. Dodatkowy parametr użytkownika określa najmniejszą luminancję mapowaną na 1, co pozwala wypalać wysokie luminancje.",
     "feature.post_processing.color_grading.tonemapper.uchimura_filmic.description": "Filmowa krzywa Hajime Uchimury, opisana w jego wystąpieniu na CEDEC \"HDR Theory and Practice\". Charakteryzuje ją środkowa sekcja liniowa. Znana także jako \"krzywa Gran Turismo\".",
     "feature.post_processing.color_grading.tonemapping": "Mapowanie tonów",
-    "feature.post_processing.color_grading.use_open_drt": "Użyj OpenDRT",
     "feature.post_processing.color_grading.vibrance": "Żywość",
     "feature.post_processing.color_grading.white_clip": "Przycięcie bieli",
     "feature.post_processing.color_grading.white_point": "Punkt bieli",

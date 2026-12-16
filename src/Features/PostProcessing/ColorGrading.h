@@ -1,4 +1,5 @@
 #pragma once
+#include "AgXFormation.h"
 #include "OpenDRT.h"
 #include "PostProcessFeature.h"
 
@@ -21,6 +22,15 @@ struct ColorGrading : public PostProcessFeature
 	}
 
 	const std::string outputPath = "SKSE\\Plugins\\CommunityShaders\\PostProcessing\\ColorGrading";
+
+	/// What turns scene light into display light: a curve from the tonemapper list, or a full display transform.
+	enum class DisplayTransform : uint32_t
+	{
+		Tonemapper = 0,
+		OpenDRT = 1,
+		AgX = 2,
+		Count
+	};
 
 	struct Settings
 	{
@@ -66,6 +76,8 @@ struct ColorGrading : public PostProcessFeature
 		float4 midtonesOffset = { 0.f, 0.f, 0.f, 0.f };
 		float4 highlightsOffset = { 0.f, 0.f, 0.f, 0.f };
 
+		/// DisplayTransform value. Saved next to useOpenDrt, which mirrors it for older builds and presets.
+		uint32_t displayTransform = static_cast<uint32_t>(DisplayTransform::Tonemapper);
 		bool useOpenDrt = false;
 		std::string currentTonemapper = "GT7";
 		std::array<float4, 2> tonemapParams = { float4{ 1.f, 1e-4f, 0.f, 0.f }, float4{ 0.f, 0.f, 0.f, 0.f } };
@@ -81,6 +93,16 @@ struct ColorGrading : public PostProcessFeature
 		int processColorSpace = 5;
 
 		OpenDRTSettings odrtConfig;
+
+		// AgX look, applied in AgX Log like Blender's contrast looks; 1 and 1 is Blender's plain AgX.
+		float agxContrast = 1.f;
+		float agxSaturation = 1.f;
+		// AgX formation (AgXFormation.h); the defaults are Blender's.
+		float agxHueRestore = AgXFormation::kDefaultHueRestore;
+		float agxHighlightDesaturation = AgXFormation::kDefaultHighlightDesaturation;
+		float agxWhitePoint = AgXFormation::kDefaultWhitePoint;
+		float agxToePower = AgXFormation::kDefaultToePower;
+		float agxShoulderPower = AgXFormation::kDefaultShoulderPower;
 	} settings;
 
 	// Computed matrices (not serialized)
@@ -144,6 +166,12 @@ struct ColorGrading : public PostProcessFeature
 		float hdrPaperWhiteNits;  // Reference white brightness in nits for HDR
 
 		OpenDRTSettings odrtConfig;
+
+		float4 agxLook;       // .x = contrast, .y = saturation, .z = hue restore
+		float4 agxCurve;      // .x = min EV, .y = 1 / (max EV - min EV), .z = sigmoid pivot x
+		float4 agxSigmoid;    // .x = toe scale, .y = shoulder scale, .z = toe power, .w = shoulder power
+		float4 agxInset[3];   // BT.2020 to the AgX working space, rows
+		float4 agxOutset[3];  // AgX working space back to BT.2020, rows
 	};
 	std::unique_ptr<ConstantBuffer> colorCB = nullptr;
 
@@ -182,9 +210,12 @@ struct ColorGrading : public PostProcessFeature
 	void FinishDraw(const Texture2D& colorOutput);
 	void UpdateColorSpaceTransforms(bool hdrEnabled = false);
 
+	/** @brief The active display transform, read from settings.displayTransform. */
+	DisplayTransform GetDisplayTransform() const;
+
 	/**
-	 * @brief True when HDR Display is on, tonemapping is enabled, the active tonemapper is
-	 *        SDR-only (not OpenDRT / not supportsHDR), and the user enabled AutoHDR.
+	 * @brief True when HDR Display is on, tonemapping is enabled, the active transform is
+	 *        SDR-only (AgX, or a list tonemapper without supportsHDR), and the user enabled AutoHDR.
 	 */
 	bool WantsAutoHDR() const;
 

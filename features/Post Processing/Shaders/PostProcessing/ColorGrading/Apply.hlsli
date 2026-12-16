@@ -63,6 +63,12 @@ cbuffer ColorCB : register(COLOR_GRADING_CB)
 	float hdrPaperWhiteNits;  // Reference white brightness in nits for HDR
 
 	OpenDRTConfig odrtConfig;
+
+	float4 agxLook;       // .x = contrast, .y = saturation of the AgX look, .z = hue restore
+	float4 agxCurve;      // .x = min EV, .y = 1 / (max EV - min EV), .z = sigmoid pivot x
+	float4 agxSigmoid;    // .x = toe scale, .y = shoulder scale, .z = toe power, .w = shoulder power
+	float4 agxInset[3];   // BT.2020 to the AgX working space, rows
+	float4 agxOutset[3];  // AgX working space back to BT.2020, rows
 };
 #undef COLOR_GRADING_CB
 

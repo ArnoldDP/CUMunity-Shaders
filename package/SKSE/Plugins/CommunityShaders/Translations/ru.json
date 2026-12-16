@@ -2822,7 +2822,6 @@
     "feature.post_processing.color_grading.tonemapper.reinhard_extended.description": "Расширенное отображение, предложенное в «Photographic Tone Reproduction for Digital Images» Рейнхардом и др., 2002. Дополнительный пользовательский параметр задаёт наименьшую яркость, отображаемую в 1, что позволяет выжигать высокие яркости.",
     "feature.post_processing.color_grading.tonemapper.uchimura_filmic.description": "Плёночная кривая Хадзимэ Учимуры, описанная в его докладе на CEDEC «HDR Theory and Practice». Характеризуется средним линейным участком. Также известна как «кривая Gran Turismo».",
     "feature.post_processing.color_grading.tonemapping": "Тональное отображение",
-    "feature.post_processing.color_grading.use_open_drt": "Использовать OpenDRT",
     "feature.post_processing.color_grading.vibrance": "Сочность",
     "feature.post_processing.color_grading.white_clip": "Обрезка белого",
     "feature.post_processing.color_grading.white_point": "Точка белого",

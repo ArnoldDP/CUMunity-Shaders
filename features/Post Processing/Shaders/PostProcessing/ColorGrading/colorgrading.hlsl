@@ -3,6 +3,7 @@
 
 Texture2D<float4> TexColor : register(t0);
 
+#include "PostProcessing/ColorGrading/Include/AgX.hlsli"
 #include "PostProcessing/ColorGrading/Include/GT7ToneMapping.hlsli"
 #include "PostProcessing/ColorGrading/Include/OpenDRT.hlsli"
 #include "PostProcessing/ColorGrading/Include/RenoDXToneMapping.hlsli"

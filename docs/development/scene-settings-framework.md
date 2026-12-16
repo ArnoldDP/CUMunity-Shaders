@@ -399,8 +399,8 @@ are **blocked** rather than clobbering it, and unknown fields on an entry are pr
     - all of `GrassOptimizations`, `TerrainVariation` and `VolumetricLighting`.
     - upstream's `PostProcessing` entries, kept identical for on-disk compatibility: all of `Border` and
       `LUT` (`LUT::LoadSettings` rereads its texture from disk), DoF `HighlightShape`, Motion Blur
-      `VelocityScale`, and the Color Grading tonemapper selection (`enableTonemap`, `useOpenDrt`,
-      `currentTonemapper`, `tonemapParams`), which recompiles shaders.
+      `VelocityScale`, and the Color Grading tonemapper selection (`enableTonemap`, `displayTransform`,
+      `useOpenDrt`, `currentTonemapper`, `tonemapParams`), which recompiles shaders.
 - `kLocationFeatureWhitelist` (10) and `kTimeOfDayFeatureWhitelist` (11): which features those scene types
   may target. An entry longer than a feature name narrows the grant to those settings: Physical Water
   takes location and interior values only for its water's tint and turbidity.

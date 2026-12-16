@@ -46,6 +46,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	shadowsOffset,
 	midtonesOffset,
 	highlightsOffset,
+	displayTransform,
 	useOpenDrt,
 	currentTonemapper,
 	tonemapParams,
@@ -57,7 +58,14 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	invertLog,
 	enableTonemap,
 	enableAutoHDR,
-	processColorSpace)
+	processColorSpace,
+	agxContrast,
+	agxSaturation,
+	agxHueRestore,
+	agxHighlightDesaturation,
+	agxWhitePoint,
+	agxToePower,
+	agxShoulderPower)
 
 template <int num = 1>
 bool exposureSlider(float* val)
@@ -419,16 +427,111 @@ void ColorGrading::DrawSettings()
 		auto& hdrRef = globals::features::hdrDisplay;
 		const bool hdrActive = hdrRef.loaded && hdrRef.settings.enableHDR;
 
-		if (ImGui::Checkbox(T(TKEY("use_open_drt"), "Use OpenDRT"), &settings.useOpenDrt))
-			recompileFlag = true;
+		{
+			const char* displayTransforms[] = {
+				T(TKEY("display_transform_tonemapper"), "Tonemapper"),
+				T(TKEY("display_transform_opendrt"), "OpenDRT"),
+				T(TKEY("display_transform_agx"), "AgX"),
+			};
+			static_assert(IM_ARRAYSIZE(displayTransforms) == static_cast<int>(DisplayTransform::Count));
+			if (ImGui::Combo(T(TKEY("display_transform"), "Display Transform"), (int*)&settings.displayTransform, displayTransforms, IM_ARRAYSIZE(displayTransforms))) {
+				settings.useOpenDrt = GetDisplayTransform() == DisplayTransform::OpenDRT;
+				recompileFlag = true;
+			}
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("display_transform_tooltip"),
+					"Tonemapper applies a curve from the list. OpenDRT and AgX are complete display transforms "
+					"that also handle hue and how bright colours desaturate."));
+		}
 
-		if (settings.useOpenDrt) {
+		if (GetDisplayTransform() == DisplayTransform::OpenDRT) {
 			ImGui::PushID("OpenDRT");
 			OpenDRTDrawSettings(
 				settings.odrtConfig,
 				hdrActive,
 				static_cast<float>(hdrRef.settings.hdrPaperWhite),
 				static_cast<float>(hdrRef.settings.hdrPeakNits));
+			ImGui::PopID();
+		} else if (GetDisplayTransform() == DisplayTransform::AgX) {
+			ImGui::PushID("AgX");
+			Util::DrawHdrSdrCapabilityPill(false);
+			Util::SettingHint(T(TKEY("agx_description"),
+								  "Blender's AgX view transform (Troy Sobotka's AgX as developed for Blender by Eary Chow, "
+								  "Mark Faderbauer and Sakari Kapanen), evaluated in the shader. "
+								  "With Contrast and Saturation at 1 it matches Blender's AgX view with no look."),
+				false);
+			ImGui::Spacing();
+
+			if (hdrActive) {
+				ImGui::Checkbox(T(TKEY("enable_auto_hdr"), "Enable AutoHDR"), &settings.enableAutoHDR);
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::TextUnformatted(T(TKEY("agx_auto_hdr_tooltip"),
+						"AgX outputs SDR (0-1), like Blender's AgX view. AutoHDR expands highlights toward your HDR peak brightness. "
+						"Disable if you prefer a strictly SDR look on an HDR display."));
+				ImGui::Spacing();
+			}
+
+			if (Util::LabeledButton("##ResetAgX", Icons::TI(MenuIcons::kRestore), T(TKEY("reset"), "Reset"))) {
+				settings.agxContrast = 1.f;
+				settings.agxSaturation = 1.f;
+			}
+			Util::AddTooltip(T(TKEY("agx_reset_tooltip"), "Reset the AgX look to Blender's plain AgX."));
+			ImGui::Spacing();
+
+			ImGui::SliderFloat(T(TKEY("agx_contrast"), "Contrast"), &settings.agxContrast, 0.5f, 2.f, "%.2f");
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("agx_contrast_tooltip"),
+					"Contrast around middle grey, applied before the AgX curve as Blender's looks do. "
+					"Blender's contrast looks: Very High 1.57, High 1.4, Medium High 1.2, Base 1, Medium Low 0.9, Low 0.8, Very Low 0.7."));
+			ImGui::SliderFloat(T(TKEY("agx_saturation"), "Saturation"), &settings.agxSaturation, 0.f, 2.f, "%.2f");
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("agx_saturation_tooltip"),
+					"Saturation in AgX's log encoding, before the AgX curve. "
+					"Blender pairs its contrast looks with: Very High 0.9, High 0.95, Medium High 1, Base 1, Medium Low 1.05, Low 1.1, Very Low 1.15."));
+
+			if (ImGui::TreeNode(T(TKEY("agx_advanced"), "Advanced"))) {
+				Util::SettingHint(T(TKEY("agx_advanced_description"),
+									  "The AgX curve and colour handling itself. Away from their defaults the result no longer matches Blender."),
+					false);
+				if (Util::LabeledButton("##ResetAgXFormation", Icons::TI(MenuIcons::kRestore), T(TKEY("reset"), "Reset"))) {
+					settings.agxHueRestore = AgXFormation::kDefaultHueRestore;
+					settings.agxHighlightDesaturation = AgXFormation::kDefaultHighlightDesaturation;
+					settings.agxWhitePoint = AgXFormation::kDefaultWhitePoint;
+					settings.agxToePower = AgXFormation::kDefaultToePower;
+					settings.agxShoulderPower = AgXFormation::kDefaultShoulderPower;
+				}
+				Util::AddTooltip(T(TKEY("agx_advanced_reset_tooltip"), "Reset the advanced settings to Blender's AgX."));
+				ImGui::Spacing();
+
+				ImGui::SliderFloat(T(TKEY("agx_hue_restore"), "Hue Restore"), &settings.agxHueRestore, 0.f, 1.f, "%.2f");
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::TextUnformatted(T(TKEY("agx_hue_restore_tooltip"),
+						"How much of each colour's original hue survives the curve. At 0 hues drift as they brighten: "
+						"fire turns yellow, bright blue turns cyan. At 1 the hue holds all the way to white. Blender: 0.6."));
+				ImGui::SliderFloat(T(TKEY("agx_highlight_desaturation"), "Highlight Desaturation"), &settings.agxHighlightDesaturation,
+					AgXFormation::kMinHighlightDesaturation, AgXFormation::kMaxHighlightDesaturation, "%.2f");
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::TextUnformatted(T(TKEY("agx_highlight_desaturation_tooltip"),
+						"How soon bright, saturated light turns white. Higher whitens fire, sunlight and spells sooner; lower keeps them "
+						"coloured longer, at the risk of looking clipped. Mid-tones keep their saturation, and blue changes least. Blender: 1."));
+				ImGui::SliderFloat(T(TKEY("agx_white_point"), "White Point"), &settings.agxWhitePoint,
+					AgXFormation::kMinWhitePoint, AgXFormation::kMaxWhitePoint, "%.1f EV");
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::TextUnformatted(T(TKEY("agx_white_point_tooltip"),
+						"Stops above middle grey that reach white. Lower brightens highlights and adds contrast; higher keeps more highlight "
+						"detail and looks flatter. Middle grey stays where it is. Blender: 6.5."));
+				ImGui::SliderFloat(T(TKEY("agx_toe_power"), "Toe"), &settings.agxToePower, AgXFormation::kMinPower, AgXFormation::kMaxPower, "%.2f");
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::TextUnformatted(T(TKEY("agx_toe_power_tooltip"),
+						"How sharply the curve bends into black. Higher keeps shadows contrasty closer to black; lower fades them out "
+						"gradually. Blender: 1.5."));
+				ImGui::SliderFloat(T(TKEY("agx_shoulder_power"), "Shoulder"), &settings.agxShoulderPower, AgXFormation::kMinPower, AgXFormation::kMaxPower, "%.2f");
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::TextUnformatted(T(TKEY("agx_shoulder_power_tooltip"),
+						"How sharply the curve bends into white. Higher keeps highlights contrasty until close to white; lower rolls them "
+						"off gradually. Blender: 1.5."));
+				ImGui::TreePop();
+			}
 			ImGui::PopID();
 		} else {
 			auto& tonemappers = TonemapperInfo::GetTonemappers();
@@ -672,13 +775,29 @@ void ColorGrading::ApplyContextualDefaults(json& a_settings) const
 	a_settings["tonemapParams"] = tonemappers[tonemapperType].default_settings;
 }
 
+ColorGrading::DisplayTransform ColorGrading::GetDisplayTransform() const
+{
+	return settings.displayTransform < static_cast<uint32_t>(DisplayTransform::Count) ?
+	           static_cast<DisplayTransform>(settings.displayTransform) :
+	           DisplayTransform::Tonemapper;
+}
+
 bool ColorGrading::WantsAutoHDR() const
 {
 	auto& hdr = globals::features::hdrDisplay;
 	if (!hdr.loaded || !hdr.settings.enableHDR)
 		return false;
-	if (!settings.enableTonemap || settings.useOpenDrt || !settings.enableAutoHDR)
+	if (!settings.enableTonemap || !settings.enableAutoHDR)
 		return false;
+
+	switch (GetDisplayTransform()) {
+	case DisplayTransform::OpenDRT:
+		return false;
+	case DisplayTransform::AgX:
+		return true;
+	default:
+		break;
+	}
 
 	auto& tonemappers = TonemapperInfo::GetTonemappers();
 	if (tonemapperType < 0 || tonemapperType >= (int)tonemappers.size())
@@ -689,13 +808,31 @@ bool ColorGrading::WantsAutoHDR() const
 
 void ColorGrading::LoadSettings(json& o_json)
 {
-	const bool oldUseOpenDrt = settings.useOpenDrt;
+	const uint32_t oldDisplayTransform = settings.displayTransform;
 	const int oldTonemapperType = tonemapperType;
 
 	try {
 		settings = o_json;
 		auto& spaces = getAvailableColorSpaces();
 		settings.processColorSpace = std::clamp(settings.processColorSpace, 0, static_cast<int>(spaces.size()) - 1);
+
+		// Saves from before the display transform choice only carry useOpenDrt.
+		if (!o_json.contains("displayTransform"))
+			settings.displayTransform = static_cast<uint32_t>(settings.useOpenDrt ? DisplayTransform::OpenDRT : DisplayTransform::Tonemapper);
+		if (settings.displayTransform >= static_cast<uint32_t>(DisplayTransform::Count))
+			settings.displayTransform = static_cast<uint32_t>(DisplayTransform::Tonemapper);
+		settings.useOpenDrt = GetDisplayTransform() == DisplayTransform::OpenDRT;
+		// Same ranges as the sliders; a non-finite hand-edited value falls back to the default.
+		settings.agxContrast = std::isfinite(settings.agxContrast) ? std::clamp(settings.agxContrast, 0.5f, 2.f) : 1.f;
+		settings.agxSaturation = std::isfinite(settings.agxSaturation) ? std::clamp(settings.agxSaturation, 0.f, 2.f) : 1.f;
+		auto clampAgX = [](float& value, float lo, float hi, float fallback) {
+			value = std::isfinite(value) ? std::clamp(value, lo, hi) : fallback;
+		};
+		clampAgX(settings.agxHueRestore, 0.f, 1.f, AgXFormation::kDefaultHueRestore);
+		clampAgX(settings.agxHighlightDesaturation, AgXFormation::kMinHighlightDesaturation, AgXFormation::kMaxHighlightDesaturation, AgXFormation::kDefaultHighlightDesaturation);
+		clampAgX(settings.agxWhitePoint, AgXFormation::kMinWhitePoint, AgXFormation::kMaxWhitePoint, AgXFormation::kDefaultWhitePoint);
+		clampAgX(settings.agxToePower, AgXFormation::kMinPower, AgXFormation::kMaxPower, AgXFormation::kDefaultToePower);
+		clampAgX(settings.agxShoulderPower, AgXFormation::kMinPower, AgXFormation::kMaxPower, AgXFormation::kDefaultShoulderPower);
 
 		auto& tonemappers = TonemapperInfo::GetTonemappers();
 		if (auto it = std::ranges::find_if(tonemappers, [&](TonemapperInfo& x) { return settings.currentTonemapper == x.name; });
@@ -741,13 +878,14 @@ void ColorGrading::LoadSettings(json& o_json)
 	}
 
 	// Recompiling drops the shaders until the async compile lands, so scene blends must not trigger it.
-	recompileFlag = recompileFlag || settings.useOpenDrt != oldUseOpenDrt || tonemapperType != oldTonemapperType;
+	recompileFlag = recompileFlag || settings.displayTransform != oldDisplayTransform || tonemapperType != oldTonemapperType;
 }
 
 void ColorGrading::SaveSettings(json& o_json)
 {
 	auto& tonemappers = TonemapperInfo::GetTonemappers();
 	settings.currentTonemapper = tonemappers[tonemapperType].name.data();
+	settings.useOpenDrt = GetDisplayTransform() == DisplayTransform::OpenDRT;
 	o_json = settings;
 
 	OpenDRTSettingsPart1 part1;
@@ -775,19 +913,23 @@ void ColorGrading::UpdateColorSpaceTransforms(bool hdrEnabled)
 	constexpr int kSDRColorSpace = 0;                      // sRGB / BT709 gamut
 	const int outputColorSpace = hdrEnabled ? kHDRColorSpace : kSDRColorSpace;
 	// OpenDRT consumes XYZ D65 and outputs linear Rec.709 (SDR) or Rec.2020 (HDR).
+	// AgX consumes BT.2020 and outputs SDR Rec.709, which AutoHDR expands on an HDR display.
 	// Bypassing tonemapping keeps both intermediate spaces in the working gamut.
-	const int tonemapInputSpace =
-		!settings.enableTonemap ? settings.processColorSpace :
-		settings.useOpenDrt     ? 4 :
-								  ((hdrEnabled && tonemappers[tonemapperType].supportsHDR) ?
-										  tonemappers[tonemapperType].nativeInputSpaceHDR :
-										  tonemappers[tonemapperType].nativeInputSpace);
-	const int tonemapOutputSpace =
-		!settings.enableTonemap ? settings.processColorSpace :
-		settings.useOpenDrt     ? outputColorSpace :
-								  ((hdrEnabled && tonemappers[tonemapperType].supportsHDR) ?
-										  tonemappers[tonemapperType].nativeOutputSpaceHDR :
-										  tonemappers[tonemapperType].nativeOutputSpace);
+	const DisplayTransform displayTransform = GetDisplayTransform();
+	const auto& tonemapper = tonemappers[tonemapperType];
+	const bool tonemapperHDR = hdrEnabled && tonemapper.supportsHDR;
+	int tonemapInputSpace = tonemapperHDR ? tonemapper.nativeInputSpaceHDR : tonemapper.nativeInputSpace;
+	int tonemapOutputSpace = tonemapperHDR ? tonemapper.nativeOutputSpaceHDR : tonemapper.nativeOutputSpace;
+	if (!settings.enableTonemap) {
+		tonemapInputSpace = settings.processColorSpace;
+		tonemapOutputSpace = settings.processColorSpace;
+	} else if (displayTransform == DisplayTransform::OpenDRT) {
+		tonemapInputSpace = 4;  // XYZ
+		tonemapOutputSpace = outputColorSpace;
+	} else if (displayTransform == DisplayTransform::AgX) {
+		tonemapInputSpace = kHDRColorSpace;  // BT2020
+		tonemapOutputSpace = kSDRColorSpace;
+	}
 
 	auto storeMatrix = [](const DirectX::SimpleMath::Matrix& mat, std::array<float3, 3>& out) {
 		out = {
@@ -968,7 +1110,11 @@ void ColorGrading::CompileShaders()
 {
 	const auto& tonemappers = TonemapperInfo::GetTonemappers();
 
-	auto tonemapFuncName = settings.useOpenDrt ? "OpenDRTTransform" : tonemappers[tonemapperType].func_name.data();
+	const char* tonemapFuncName = tonemappers[tonemapperType].func_name.data();
+	if (GetDisplayTransform() == DisplayTransform::OpenDRT)
+		tonemapFuncName = "OpenDRTTransform";
+	else if (GetDisplayTransform() == DisplayTransform::AgX)
+		tonemapFuncName = "AgXTransform";
 
 	const std::vector<ComputeShaderCompileInfo> shaderInfos = {
 		{ &lutgenCS, "colorgrading.hlsl", { { "TONEMAP_FUNC", tonemapFuncName } }, "CSLUTGen" },
@@ -1023,6 +1169,14 @@ void ColorGrading::UpdateConstantsAndLUT()
 		storeMatrix(getWhiteAdaptedRGBMatrix("XYZ", spaces[wsIdx]), xyzToWorkingMatrix);
 	}
 
+	const auto agx = AgXFormation::Compute({ .highlightDesaturation = settings.agxHighlightDesaturation,
+		.whitePoint = settings.agxWhitePoint,
+		.toePower = settings.agxToePower,
+		.shoulderPower = settings.agxShoulderPower });
+	auto agxRow = [](const AgXFormation::Matrix3& m, int row) {
+		return float4{ static_cast<float>(m[row][0]), static_cast<float>(m[row][1]), static_cast<float>(m[row][2]), 0.f };
+	};
+
 	ColorCB colorCBData = {
 		.asccdl = { settings.slope, settings.power, settings.cdlOffset },
 		.liftgammagain = { settings.lift, settings.gamma, settings.gain },
@@ -1066,6 +1220,11 @@ void ColorGrading::UpdateConstantsAndLUT()
 			return hdrEnabled ? static_cast<float>(hdr.settings.hdrPaperWhite) : 203.f;
 		}(),
 		.odrtConfig = settings.odrtConfig,
+		.agxLook = float4{ settings.agxContrast, settings.agxSaturation, 1.f - settings.agxHueRestore, 0.f },
+		.agxCurve = float4{ static_cast<float>(agx.minEV), static_cast<float>(1.0 / (agx.maxEV - agx.minEV)), static_cast<float>(agx.pivotX), 0.f },
+		.agxSigmoid = float4{ static_cast<float>(agx.toeScale), static_cast<float>(agx.shoulderScale), static_cast<float>(agx.toePower), static_cast<float>(agx.shoulderPower) },
+		.agxInset = { agxRow(agx.inset, 0), agxRow(agx.inset, 1), agxRow(agx.inset, 2) },
+		.agxOutset = { agxRow(agx.outset, 0), agxRow(agx.outset, 1), agxRow(agx.outset, 2) },
 	};
 	colorCB->Update(colorCBData);
 

@@ -220,6 +220,20 @@
                 ]
             },
             {
+                "profile": "cs_5_0",
+                "entry": "CSLUTGen",
+                "defines": [
+                    "TONEMAP_FUNC=AgXTransform"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "PSColorGrading",
+                "defines": [
+                    "TONEMAP_FUNC=AgXTransform"
+                ]
+            },
+            {
                 "profile": "vs_5_0",
                 "entry": "VSColorGrading",
                 "defines": [

@@ -2822,7 +2822,6 @@
     "feature.post_processing.color_grading.tonemapper.reinhard_extended.description": "Reinhard 等人在 2002 年的《Photographic Tone Reproduction for Digital Images》中提出的扩展映射。额外的用户参数指定映射为 1 的最小亮度，从而允许高亮度区域过曝。",
     "feature.post_processing.color_grading.tonemapper.uchimura_filmic.description": "Hajime Uchimura 的电影曲线，见其 CEDEC 演讲“HDR Theory and Practice”。其特点是中间的线性区段，也称为“Gran Turismo 曲线”。",
     "feature.post_processing.color_grading.tonemapping": "色调映射",
-    "feature.post_processing.color_grading.use_open_drt": "使用 OpenDRT",
     "feature.post_processing.color_grading.vibrance": "鲜艳度",
     "feature.post_processing.color_grading.white_clip": "白色裁剪",
     "feature.post_processing.color_grading.white_point": "白点",

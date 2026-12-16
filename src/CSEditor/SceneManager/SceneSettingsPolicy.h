@@ -69,6 +69,7 @@ namespace SceneSettingsPolicy
 		{ "PostProcessing", "Depth of Field", "HighlightShape" },
 		{ "PostProcessing", "Color Grading and Tone Mapping", "enabled" },
 		{ "PostProcessing", "Color Grading and Tone Mapping", "enableTonemap" },
+		{ "PostProcessing", "Color Grading and Tone Mapping", "displayTransform" },
 		{ "PostProcessing", "Color Grading and Tone Mapping", "useOpenDrt" },
 		{ "PostProcessing", "Color Grading and Tone Mapping", "currentTonemapper" },
 		{ "PostProcessing", "Color Grading and Tone Mapping", "tonemapParams" },

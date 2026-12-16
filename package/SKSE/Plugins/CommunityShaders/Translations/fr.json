@@ -2828,7 +2828,6 @@
     "feature.post_processing.color_grading.tonemapper.reinhard_extended.description": "Mapping étendu proposé dans « Photographic Tone Reproduction for Digital Images » par Reinhard et al. 2002. Un paramètre utilisateur supplémentaire définit la plus petite luminance mappée sur 1, ce qui permet aux luminances élevées de brûler.",
     "feature.post_processing.color_grading.tonemapper.uchimura_filmic.description": "Courbe filmique de Hajime Uchimura, décrite dans sa conférence CEDEC « HDR Theory and Practice ». Caractérisée par sa section linéaire médiane. Aussi connue sous le nom de « courbe Gran Turismo ».",
     "feature.post_processing.color_grading.tonemapping": "Tonemapping",
-    "feature.post_processing.color_grading.use_open_drt": "Utiliser OpenDRT",
     "feature.post_processing.color_grading.vibrance": "Vibrance",
     "feature.post_processing.color_grading.white_clip": "Écrêtage du blanc",
     "feature.post_processing.color_grading.white_point": "Point blanc",

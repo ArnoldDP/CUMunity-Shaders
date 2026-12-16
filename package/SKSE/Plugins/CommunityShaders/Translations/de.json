@@ -2828,7 +2828,6 @@
     "feature.post_processing.color_grading.tonemapper.reinhard_extended.description": "Erweiterte Abbildung, vorgeschlagen in „Photographic Tone Reproduction for Digital Images“ von Reinhard et al. 2002. Ein zusätzlicher Parameter legt die kleinste Leuchtdichte fest, die auf 1 abgebildet wird, wodurch hohe Leuchtdichten ausbrennen können.",
     "feature.post_processing.color_grading.tonemapper.uchimura_filmic.description": "Filmische Kurve von Hajime Uchimura, beschrieben in seinem CEDEC-Vortrag „HDR Theory and Practice“. Gekennzeichnet durch ihren linearen Mittelabschnitt. Auch als „Gran-Turismo-Kurve“ bekannt.",
     "feature.post_processing.color_grading.tonemapping": "Tonemapping",
-    "feature.post_processing.color_grading.use_open_drt": "OpenDRT verwenden",
     "feature.post_processing.color_grading.vibrance": "Lebendigkeit",
     "feature.post_processing.color_grading.white_clip": "Weiß-Clipping",
     "feature.post_processing.color_grading.white_point": "Weißpunkt",
