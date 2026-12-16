@@ -35,6 +35,13 @@ bool Effects11::HasShaderDefine(RE::BSShader::Type)
 
 namespace
 {
+	/** @brief Reads the live cell, since sky updates can run before Interior Sun's prepass on a cell change. */
+	bool IsInteriorSunCell()
+	{
+		const auto* tes = globals::game::tes;
+		return globals::features::interiorSun.loaded && tes && InteriorSun::IsInteriorWithSun(tes->interiorCell);
+	}
+
 	/** @brief A screen-sized 2D texture with an SRV, plus an RTV and/or UAV on request. */
 	std::unique_ptr<Texture2D> CreateScreenTexture(uint32_t a_width, uint32_t a_height, DXGI_FORMAT a_format, bool a_renderTarget, bool a_unorderedAccess, const char* a_name)
 	{
@@ -642,7 +649,7 @@ float3 Effects11::GradeSkyColors(std::span<RE::NiColor, RE::TESWeather::ColorTyp
 
 	float rawSunMean = 0.0f;
 	float sunGradingRatio = 1.0f;
-	{
+	if (!IsInteriorSunCell()) {
 		auto& dirLightColor = a_colors[(uint)RE::TESWeather::ColorTypes::kSunlight];
 
 		auto dirLightColorF3 = NiToF3(dirLightColor);
@@ -927,7 +934,7 @@ void Effects11::OverrideWeather(RE::Sky* a_sky)
 		// Volumetric Lighting arbitrates the intensity when its own god ray strength slider is set
 		// to win; the sampling range is not contested and always follows the preset.
 		const auto& interiorSun = globals::features::interiorSun;
-		const bool interiorSunRays = interiorSun.OverridesEffects11Volumetrics();
+		const bool interiorSunRays = interiorSun.settings.OverrideEffects11Volumetrics && IsInteriorSunCell();
 		if (globals::features::volumetricLighting.ClaimEffects11Intensity()) {
 			if (interiorSunRays) {
 				volumetricLighting.intensity *= interiorSun.settings.Effects11VolumetricIntensity;
@@ -1066,7 +1073,7 @@ void Effects11::FinishSkyUpdateColors(RE::Sky* a_sky)
 
 	const auto& sunlight = a_sky->skyColor[static_cast<uint>(RE::TESWeather::ColorTypes::kSunlight)];
 	volumetricSunColor = NiToF3(sunlight);
-	if (sunlightGraded && globals::features::interiorSun.OverridesEffects11Volumetrics()) {
+	if (sunlightGraded && globals::features::interiorSun.settings.OverrideEffects11Volumetrics && IsInteriorSunCell()) {
 		// Presets can grade interior sunlight to black, which no ratio can undo
 		volumetricSunColor = ungradedSunlight * globals::features::skySync.GetSunlightFactor();
 	} else if (sunlightGraded && !Util::IsInterior()) {
