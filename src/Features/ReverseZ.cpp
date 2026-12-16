@@ -507,6 +507,16 @@ bool ReverseZ::IsReverseDepthView(ID3D11DepthStencilView* a_view) const
 	return reverse;
 }
 
+bool ReverseZ::GetRequestedRasterization(ID3D11RasterizerState*& a_state, D3D11_VIEWPORT* a_viewports, UINT& a_count) const
+{
+	if (!runtimeHooksInstalled || g_requestedViewportCount == 0)
+		return false;
+	a_state = g_requestedRasterState;
+	a_count = std::min(a_count, g_requestedViewportCount);
+	std::memcpy(a_viewports, g_requestedViewports, sizeof(D3D11_VIEWPORT) * a_count);
+	return true;
+}
+
 ID3D11DepthStencilView* ReverseZ::ResolveCubemapFaceDepthView(ID3D11RenderTargetView* a_renderTarget, ID3D11DepthStencilView* a_depthView) const
 {
 	if (!a_renderTarget || !a_depthView || !IsReverseDepthView(a_depthView))

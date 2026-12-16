@@ -15,7 +15,6 @@ namespace
 	// behind coplanar water without changing the distance used for fog appreciably.
 	constexpr int kDepthSteps = 8;
 	constexpr float kBackdropDepth = 1.0f - kDepthSteps / 16777216.0f;
-	constexpr float kBackdropDepthReversed = kDepthSteps / 16777216.0f;
 	RE::BSFixedString tileName;
 
 	// VanillaBinding supplies FeatureData to PS and CS. The water VS also needs it to
@@ -53,27 +52,38 @@ namespace
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	ID3D11RasterizerState* GetSkirtState(ID3D11RasterizerState* source, bool reversed)
+	// Reverse Z mirrors raster state and viewports as they are set, so work in the requested values.
+	void GetRasterization(ComPtr<ID3D11RasterizerState>& state, D3D11_VIEWPORT* viewports, UINT& count)
+	{
+		ID3D11RasterizerState* requested = nullptr;
+		if (globals::features::reverseZ.GetRequestedRasterization(requested, viewports, count)) {
+			state = requested;
+			return;
+		}
+		globals::d3d::context->RSGetState(state.ReleaseAndGetAddressOf());
+		globals::d3d::context->RSGetViewports(&count, viewports);
+	}
+
+	ID3D11RasterizerState* GetSkirtState(ID3D11RasterizerState* source)
 	{
 		struct Entry
 		{
 			ComPtr<ID3D11RasterizerState> original;
 			ComPtr<ID3D11RasterizerState> biased;
-			bool reversed = false;
 		};
 		static std::array<Entry, 8> cache;
 		static size_t next = 0;
 		for (auto& entry : cache)
-			if (entry.biased && entry.original.Get() == source && entry.reversed == reversed)
+			if (entry.biased && entry.original.Get() == source)
 				return entry.biased.Get();
 
 		CD3D11_RASTERIZER_DESC desc(D3D11_DEFAULT);
 		if (source)
 			source->GetDesc(&desc);
 		desc.DepthClipEnable = FALSE;
-		desc.DepthBias = reversed ? -(kDepthSteps + 4) : kDepthSteps + 4;
+		desc.DepthBias = kDepthSteps + 4;
 		desc.DepthBiasClamp = 0.0f;
-		desc.SlopeScaledDepthBias = reversed ? -1.0f : 1.0f;
+		desc.SlopeScaledDepthBias = 1.0f;
 		ComPtr<ID3D11RasterizerState> state;
 		if (FAILED(globals::d3d::device->CreateRasterizerState(&desc, state.GetAddressOf())))
 			return nullptr;
@@ -81,7 +91,6 @@ namespace
 		auto& entry = cache[next++ % cache.size()];
 		entry.original = source;
 		entry.biased = std::move(state);
-		entry.reversed = reversed;
 		return entry.biased.Get();
 	}
 
@@ -105,23 +114,18 @@ namespace
 
 			const auto context = globals::d3d::context;
 			depth.count = static_cast<UINT>(depth.viewports.size());
-			context->RSGetViewports(&depth.count, depth.viewports.data());
-			if (!depth.count)
+			GetRasterization(depth.saved, depth.viewports.data(), depth.count);
+			if (!depth.count) {
+				depth.saved.Reset();
 				return;
-			ComPtr<ID3D11DepthStencilView> depthView;
-			context->OMGetRenderTargets(0, nullptr, depthView.GetAddressOf());
-			const bool reversed = globals::features::reverseZ.IsActive() && globals::features::reverseZ.IsReverseDepthView(depthView.Get());
-			context->RSGetState(depth.saved.ReleaseAndGetAddressOf());
-			depth.bound = GetSkirtState(depth.saved.Get(), reversed);
+			}
+			depth.bound = GetSkirtState(depth.saved.Get());
 			if (!depth.bound) {
 				depth.saved.Reset();
 				return;
 			}
 			depth.adjusted = depth.viewports.front();
-			if (reversed)
-				depth.adjusted.MinDepth = kBackdropDepthReversed;
-			else
-				depth.adjusted.MaxDepth = kBackdropDepth;
+			depth.adjusted.MaxDepth = kBackdropDepth;
 			context->RSSetState(depth.bound);
 			context->RSSetViewports(1, &depth.adjusted);
 		}
@@ -137,11 +141,10 @@ namespace
 				const auto context = globals::d3d::context;
 				UINT count = 1;
 				D3D11_VIEWPORT current{};
-				context->RSGetViewports(&count, &current);
+				ComPtr<ID3D11RasterizerState> state;
+				GetRasterization(state, &current, count);
 				if (count == 1 && current == depth.adjusted)
 					context->RSSetViewports(depth.count, depth.viewports.data());
-				ComPtr<ID3D11RasterizerState> state;
-				context->RSGetState(state.GetAddressOf());
 				if (state.Get() == depth.bound)
 					context->RSSetState(depth.saved.Get());
 				depth.saved.Reset();
