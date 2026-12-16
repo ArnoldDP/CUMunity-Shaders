@@ -210,10 +210,13 @@ bool CapturedHeight(float2 position, float referenceZ, out float height)
 	bool seen = false;
 #	if defined(SKYLIGHTING)
 	const float3 positionMS = float3(position - FrameBuffer::CameraPosAdjust.xy, referenceZ - FrameBuffer::CameraPosAdjust.z);
-	float depth = 0.0;
-	float occluder = 0.0;
-	[branch] if (Skylighting::SampleZenith(ZenithDepth, positionMS, depth, occluder))
+	float gap = 0.0;
+	uint2 dims = 0;
+	[branch] if (Skylighting::SampleZenith(ZenithDepth, positionMS, gap, dims))
 	{
+		// The capture's depth there is the point's own, less the gap down to it
+		const float depth = Skylighting::ZenithProject(positionMS).z;
+		const float occluder = depth - gap;
 		// Depth is linear in height in the orthographic capture; the cleared far and near planes mean nothing was drawn
 		const float depthPerUnit = (Skylighting::ZenithProject(positionMS + float3(0.0, 0.0, 64.0)).z - depth) / 64.0;
 		seen = abs(depthPerUnit) >= 1e-9 && occluder > 0.0 && occluder < 1.0;
