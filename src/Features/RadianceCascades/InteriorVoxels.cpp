@@ -644,7 +644,7 @@ void InteriorVoxels::Voxelize(const Collection& a_collection)
 		if (a_collection.pbr[i] != 0 || !linearLighting.IsLinearLightingActive() || !property->emissiveColor) {
 			continue;
 		}
-		const auto color = linearLighting.SRGBToWorking(*property->emissiveColor) * (property->emissiveMult * linearLighting.settings.emitColorMult);
+		const auto color = linearLighting.EmissiveToWorking(*property);
 		emit.color[0] = color.red;
 		emit.color[1] = color.green;
 		emit.color[2] = color.blue;
