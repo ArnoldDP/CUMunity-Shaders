@@ -3092,7 +3092,6 @@
     "feature.post_processing.lut.map_per_channel": "Mapear por canal",
     "feature.post_processing.lut.name": "LUT",
     "feature.post_processing.lut.relative_path_starts_from_game_executable_directory_supports": "La ruta relativa parte de la carpeta del ejecutable del juego. Admite los formatos dds/bmp/png.",
-    "feature.post_processing.lut.scene_scope_tooltip": "Las LUT no pueden mezclarse, así que solo pueden establecerse para Solo interiores y para conjuntos de ubicaciones sin hora del día.",
     "feature.post_processing.lut.scene_texture": "Textura de escena: %s",
     "feature.post_processing.lut.scene_texture_inherited": "Textura de escena: heredada",
     "feature.post_processing.lut.section_mapping": "Mapeo",

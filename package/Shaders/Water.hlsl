@@ -77,6 +77,16 @@ PS_OUTPUT main(PS_INPUT input)
 #		include "Common/ExtendedHorizon.hlsli"
 #	endif
 
+/** Unified Water resources are validated at runtime, so the permutation alone does not mean they are active. */
+bool UseUnifiedWater()
+{
+#	if defined(UNIFIED_WATER)
+	return SharedData::unifiedWaterRuntime.x != 0;
+#	else
+	return false;
+#	endif
+}
+
 #	if defined(VSHADER)
 struct VS_INPUT
 {
@@ -103,9 +113,7 @@ struct VS_OUTPUT
 {
 #	if defined(SPECULAR) || defined(UNDERWATER)
 	float4 HPosition: SV_POSITION0;
-#		if !defined(UNIFIED_WATER)
 	float4 FogParam: COLOR0;
-#		endif
 	float4 WPosition: TEXCOORD0;
 	float4 TexCoord1: TEXCOORD1;
 	float4 TexCoord2: TEXCOORD2;
@@ -198,11 +206,11 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.PreviousWorldPosition = mul(PreviousWorld, inputPosition);
 #		else
 
-#			if !defined(UNIFIED_WATER)
-	float fogDistanceFactor = min(VSFogFarColor.w, pow(saturate(length(FrameBuffer::ToStandardClip(worldViewPos)) * VSFogParam.y - VSFogParam.x), NormalsScale.w));
-	vsout.FogParam.xyz = lerp(ColorManagement::SRGBToWorking(VSFogNearColor.xyz), ColorManagement::SRGBToWorking(VSFogFarColor.xyz), fogDistanceFactor);
-	vsout.FogParam.w = fogDistanceFactor;
-#			endif
+	if (!UseUnifiedWater()) {
+		float fogDistanceFactor = min(VSFogFarColor.w, pow(saturate(length(FrameBuffer::ToStandardClip(worldViewPos)) * VSFogParam.y - VSFogParam.x), NormalsScale.w));
+		vsout.FogParam.xyz = lerp(ColorManagement::SRGBToWorking(VSFogNearColor.xyz), ColorManagement::SRGBToWorking(VSFogFarColor.xyz), fogDistanceFactor);
+		vsout.FogParam.w = fogDistanceFactor;
+	}
 
 	vsout.WPosition.xyz = worldPos.xyz;
 	vsout.WPosition.w = length(worldPos.xyz);
@@ -266,26 +274,32 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.TexCoord3 = 0.0;
 #					elif defined(WADING)
 #						if defined(UNIFIED_WATER)
-	float2 wadingUV = (input.TexCoord0.xy - 0.5f) * 0.5f;
-	vsout.TexCoord2.zw = (CellTexCoordOffset.xy + wadingUV) / ObjectUV.xy;
-	vsout.TexCoord3.xy = CellTexCoordOffset.zw + wadingUV;
-#						else
-	vsout.TexCoord2.zw = ((-0.5 + input.TexCoord0.xy) * 0.1 + CellTexCoordOffset.xy) +
-	                     float2(CellTexCoordOffset.z, -CellTexCoordOffset.w + ObjectUV.x) / ObjectUV.xx;
-	vsout.TexCoord3.xy = -0.25 + (input.TexCoord0.xy * 0.5 + ObjectUV.yz);
+	if (UseUnifiedWater()) {
+		float2 wadingUV = (input.TexCoord0.xy - 0.5f) * 0.5f;
+		vsout.TexCoord2.zw = (CellTexCoordOffset.xy + wadingUV) / ObjectUV.xy;
+		vsout.TexCoord3.xy = CellTexCoordOffset.zw + wadingUV;
+	} else
 #						endif
+	{
+		vsout.TexCoord2.zw = ((-0.5 + input.TexCoord0.xy) * 0.1 + CellTexCoordOffset.xy) +
+		                     float2(CellTexCoordOffset.z, -CellTexCoordOffset.w + ObjectUV.x) / ObjectUV.xx;
+		vsout.TexCoord3.xy = -0.25 + (input.TexCoord0.xy * 0.5 + ObjectUV.yz);
+	}
 	vsout.TexCoord3.zw = input.TexCoord0.xy;
 #					elif (defined(REFRACTIONS) || NUM_SPECULAR_LIGHTS == 0 || defined(BLEND_NORMALS))
 #						if defined(UNIFIED_WATER)
-	float2 dims = float2(ObjectUV.x, ObjectUV.y);
-	vsout.TexCoord2.zw = (CellTexCoordOffset.xy + scaledUV) / dims;
-	vsout.TexCoord3.xy = CellTexCoordOffset.zw + scaledUV;
-	vsout.TexCoord3.zw = scaledUV;
-#						else
-	vsout.TexCoord2.zw = (CellTexCoordOffset.xy + input.TexCoord0.xy) / ObjectUV.xx;
-	vsout.TexCoord3.xy = CellTexCoordOffset.zw + input.TexCoord0.xy;
-	vsout.TexCoord3.zw = input.TexCoord0.xy;
+	if (UseUnifiedWater()) {
+		float2 dims = float2(ObjectUV.x, ObjectUV.y);
+		vsout.TexCoord2.zw = (CellTexCoordOffset.xy + scaledUV) / dims;
+		vsout.TexCoord3.xy = CellTexCoordOffset.zw + scaledUV;
+		vsout.TexCoord3.zw = scaledUV;
+	} else
 #						endif
+	{
+		vsout.TexCoord2.zw = (CellTexCoordOffset.xy + input.TexCoord0.xy) / ObjectUV.xx;
+		vsout.TexCoord3.xy = CellTexCoordOffset.zw + input.TexCoord0.xy;
+		vsout.TexCoord3.zw = input.TexCoord0.xy;
+	}
 #					endif
 	vsout.TexCoord4 = ObjectUV.xy;
 #				else
@@ -802,7 +816,7 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 
 #			if defined(FLOWMAP)
 #				if defined(UNIFIED_WATER)
-	float2 flowmapDimensions = input.TexCoord4.xy;
+	float2 flowmapDimensions = UseUnifiedWater() ? input.TexCoord4.xy : input.TexCoord4.xx;
 #				else
 	float2 flowmapDimensions = input.TexCoord4.xx;
 #				endif
@@ -1334,7 +1348,8 @@ PS_OUTPUT main(PS_INPUT input)
 	float4 distanceMul = saturate(lerp(VarAmounts.z, 1, -(distanceFactor - 1))).xxxx;
 	float distanceBlendFactor = distanceFactor;
 #			if defined(UNIFIED_WATER)
-	distanceBlendFactor = 1.0f;
+	if (UseUnifiedWater())
+		distanceBlendFactor = 1.0f;
 #			endif
 
 	bool isSpecular = false;
@@ -1602,12 +1617,13 @@ PS_OUTPUT main(PS_INPUT input)
 #						endif
 
 	if (!SharedData::PostWaterComposite) {
-#						if !defined(UNIFIED_WATER)
 		float fogDistanceFactor = input.FogParam.w;
 		float3 fogColor = input.FogParam.xyz;
-#						else
-		float fogDistanceFactor = min(FogFarColor.w, pow(saturate(length(input.WPosition.xyz) * FogParam.y - FogParam.x), FresnelRI.y));
-		float3 fogColor = lerp(ColorManagement::SRGBToWorking(FogNearColor.xyz), ColorManagement::SRGBToWorking(FogFarColor.xyz), fogDistanceFactor);
+#						if defined(UNIFIED_WATER)
+		if (UseUnifiedWater()) {
+			fogDistanceFactor = min(FogFarColor.w, pow(saturate(length(input.WPosition.xyz) * FogParam.y - FogParam.x), FresnelRI.y));
+			fogColor = lerp(ColorManagement::SRGBToWorking(FogNearColor.xyz), ColorManagement::SRGBToWorking(FogFarColor.xyz), fogDistanceFactor);
+		}
 #						endif
 
 #						if defined(IBL)
@@ -1680,12 +1696,13 @@ PS_OUTPUT main(PS_INPUT input)
 #						endif
 
 	if (!SharedData::PostWaterComposite) {
-#						if !defined(UNIFIED_WATER)
 		float fogDistanceFactor = input.FogParam.w;
 		float3 preFogColor = input.FogParam.xyz;
-#						else
-		float fogDistanceFactor = min(FogFarColor.w, pow(saturate(length(input.WPosition.xyz) * FogParam.y - FogParam.x), FresnelRI.y));
-		float3 preFogColor = lerp(ColorManagement::SRGBToWorking(FogNearColor.xyz), ColorManagement::SRGBToWorking(FogFarColor.xyz), fogDistanceFactor);
+#						if defined(UNIFIED_WATER)
+		if (UseUnifiedWater()) {
+			fogDistanceFactor = min(FogFarColor.w, pow(saturate(length(input.WPosition.xyz) * FogParam.y - FogParam.x), FresnelRI.y));
+			preFogColor = lerp(ColorManagement::SRGBToWorking(FogNearColor.xyz), ColorManagement::SRGBToWorking(FogFarColor.xyz), fogDistanceFactor);
+		}
 #						endif
 
 #						if defined(IBL)

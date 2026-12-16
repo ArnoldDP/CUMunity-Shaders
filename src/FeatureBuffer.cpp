@@ -28,6 +28,7 @@
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainShadows.h"
 #include "Features/TerrainVariation.h"
+#include "Features/UnifiedWater.h"
 #include "Features/VanillaFresnel.h"
 #include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricLighting.h"
@@ -95,5 +96,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::snowCover.ice.GetCommonBufferData(),
 		globals::features::waterEffects.GetCommonBufferData(),
 		globals::features::radianceCascades.GetCommonBufferData(),
-		globals::features::softBody.GetCommonBufferData());
+		globals::features::softBody.GetCommonBufferData(),
+		globals::features::unifiedWater.GetRuntimeData());
 }

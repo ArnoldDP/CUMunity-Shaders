@@ -15,6 +15,9 @@
 
 using namespace SceneSettingsInternal;
 
+static const SceneSettingsManager::SettingIdentity kLutPathSetting{ "PostProcessing", { "LUT", "settings" }, "LutPath" };
+static const SceneSettingsManager::SettingIdentity kLutBlendSetting{ "PostProcessing", { "LUT", "settings" }, "LutBlend" };
+
 template <class Resolve>
 static json BlendScenePeriods(const json& baseline,
 	const std::array<float, SceneSettingsManager::kPeriodCount>& factors, Resolve&& resolve)
@@ -584,9 +587,13 @@ SceneSettingsManager::ResolvedSettingMap& SceneSettingsManager::BuildResolvedSet
 				continue;
 			for (const auto& entry : config->entries)
 				if (config->IsPeriodActive(entry.period) &&
-					IsResolvableEntry(entry, SceneType::Location))
-					if (auto address = GetEntryAddress(entry); !baselineSettings.contains(address))
+					IsResolvableEntry(entry, SceneType::Location)) {
+					auto address = GetEntryAddress(entry);
+					if (address == kLutPathSetting && !baselineSettings.contains(kLutBlendSetting))
+						requiredBaselines.push_back(kLutBlendSetting);
+					if (!baselineSettings.contains(address))
 						requiredBaselines.push_back(std::move(address));
+				}
 		}
 	}
 	std::sort(requiredBaselines.begin(), requiredBaselines.end());
@@ -924,7 +931,13 @@ void SceneSettingsManager::ResolveLocationLink(const std::vector<SettingEntry>& 
 	std::map<SettingAddress, float>* transitionDurations) const
 {
 	if (!timeOfDayEnabled) {
-		OverlayAllEntries(resolved, linkEntries, SceneType::Location, transitionDurations);
+		ResolvedSettingMap linkValues;
+		OverlayAllEntries(linkValues, linkEntries, SceneType::Location, transitionDurations);
+		// The base LUT only gets the weight LutBlend leaves, so a link's own LUT has to empty the blend beneath it.
+		if (linkValues.contains(kLutPathSetting))
+			linkValues.try_emplace(kLutBlendSetting, json(SceneBlend{}));
+		for (auto& [address, value] : linkValues)
+			resolved.insert_or_assign(address, std::move(value));
 		// A narrower flat link replaces any blend a broader per-period link started.
 		std::erase_if(periodValues, [&](const auto& item) { return resolved.contains(item.first); });
 		return;

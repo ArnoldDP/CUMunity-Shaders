@@ -78,13 +78,7 @@ namespace SharedData
 		bool EnableHeightBlending;
 		bool EnableShadows;
 		bool EnableParallaxWarpingFix;
-		float ParallaxQuality;
-		bool EnableNormalMapShadows;
-
-		float NormalMapShadowHeightScale;
-		float NormalMapShadowLength;
-		float NormalMapShadowHardness;
-		uint HeightMapShadowMode;
+		uint2 pad0;
 	};
 
 	struct CubemapCreatorSettings
@@ -895,6 +889,7 @@ namespace SharedData
 		WaterEffectsSettings waterEffectsSettings;
 		RadianceCascadesSettings radianceCascadesSettings;
 		SoftBodySettings softBodySettings;
+		uint4 unifiedWaterRuntime;
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);

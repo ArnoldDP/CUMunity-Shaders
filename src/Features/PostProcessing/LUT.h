@@ -3,6 +3,7 @@
 #include "PostProcessFeature.h"
 
 #include "Buffer.h"
+#include "Utils/SceneBlend.h"
 
 struct LUT : PostProcessFeature
 {
@@ -15,6 +16,14 @@ struct LUT : PostProcessFeature
 
 	std::string errMsg = "";
 	std::string tempPath = "";
+	/// Typed path per page (baseline, or one scene context) and the stored path it was filled from. The main menu and
+	/// the Scene Manager window can both draw this page in one frame, so each page keeps its own edit.
+	struct PagePath
+	{
+		std::string stored;
+		std::string typed;
+	};
+	std::unordered_map<std::string, PagePath> pagePaths;
 	/// Source of the last disk read, so scene applies reload only when the path or the packs it resolves against change.
 	std::string attemptedPath;
 	std::string attemptedPackId;
@@ -27,7 +36,11 @@ struct LUT : PostProcessFeature
 		float3 InputMax{ 1.f };
 		float Strength = 1.f;
 		int Mapping = 0;  // 1D LUTs only: 0 - luma, 1 - per channel
+		/// Weather and time-of-day scene LUTs: each state's value is { "Path": ... }. LutPath takes the weight they leave.
+		SceneBlend LutBlend;
 	} settings;
+
+	static constexpr size_t kBlendSlots = 4;
 
 	struct alignas(16) LUTCB
 	{
@@ -35,11 +48,37 @@ struct LUT : PostProcessFeature
 		float Strength;
 		float3 InputMax;
 		int LutType;
+		float4 SlotWeights;
+		int SlotTypes[kBlendSlots];
+		float BaseWeight;
+		float3 pad;
 	};
+	static_assert(sizeof(LUTCB) == 80, "LUTCB must match lut.ps.hlsl");
 	eastl::unique_ptr<ConstantBuffer> lutCB = nullptr;
 
 	eastl::unique_ptr<Texture2D> texLUT2D = nullptr;
 	eastl::unique_ptr<Texture3D> texLUT3D = nullptr;
+
+	struct LoadedLut
+	{
+		int type = -1;
+		eastl::unique_ptr<Texture2D> tex2D;
+		eastl::unique_ptr<Texture3D> tex3D;
+		std::string error;
+	};
+	std::unordered_map<std::string, LoadedLut> blendCache;
+	std::string blendCachePackId;
+	std::vector<std::string> blendCacheScenePackIds;
+
+	struct BlendSlot
+	{
+		const LoadedLut* lut = nullptr;
+		float weight = 0.f;
+	};
+	/** @brief The heaviest loaded scene LUTs, at most kBlendSlots, keeping the blend's total weight. */
+	std::vector<BlendSlot> ResolveBlendSlots();
+	/** @brief Loads one LUT file, resolved against the enabled packs. On failure only error is set. */
+	static LoadedLut LoadLutFile(const std::string& requestedPath);
 
 	winrt::com_ptr<ID3D11PixelShader> lutPS = nullptr;
 

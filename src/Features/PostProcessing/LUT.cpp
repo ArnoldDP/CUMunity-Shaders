@@ -24,7 +24,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	InputMin,
 	InputMax,
 	Strength,
-	Mapping)
+	Mapping,
+	LutBlend)
 
 namespace
 {
@@ -61,6 +62,15 @@ namespace
 
 void LUT::DrawSettings()
 {
+	// Each page keeps its own typed path, refilled when the path stored for that page changes.
+	auto [page, stored] = CustomSceneControls::GetLutPage(*this);
+	auto& pagePath = pagePaths[page];
+	if (pagePath.stored != stored) {
+		pagePath.typed = stored;
+		pagePath.stored = std::move(stored);
+	}
+	tempPath = pagePath.typed;
+
 	ImGui::SeparatorText(T("feature.post_processing.lut.section_texture", "Texture"));
 	ImGui::InputText(T("feature.post_processing.lut.lut_texture_path", "LUT Texture Path"), &tempPath);
 	if (auto _tt = Util::HoverTooltipWrapper())
@@ -69,6 +79,7 @@ void LUT::DrawSettings()
 	const bool editingScene = CustomSceneControls::DrawLutSceneControls(*this);
 	if (!editingScene)
 		DrawBaseLutControls(*this);
+	pagePath.typed = tempPath;
 
 	{
 		// The format rules only matter while authoring a LUT, so they stay folded away
@@ -102,16 +113,14 @@ void LUT::RestoreDefaultSettings()
 {
 	settings = {};
 	tempPath = {};
+	pagePaths.clear();
 	Clear();
 }
 
 void LUT::LoadSettings(json& o_json)
 {
-	const auto previousPath = settings.LutPath;
 	settings = o_json;
 	settings.Mapping = std::clamp(settings.Mapping, 0, 1);
-	if (settings.LutPath != previousPath)
-		tempPath = settings.LutPath;
 }
 
 void LUT::UpdateTexture()
@@ -162,9 +171,95 @@ std::string LUT::ValidateLutFile(const std::filesystem::path& resolvedPath)
 	return {};
 }
 
-void LUT::ReadTexture(std::string requestedPath)
+LUT::LoadedLut LUT::LoadLutFile(const std::string& requestedPath)
 {
 	auto device = globals::d3d::device;
+	LoadedLut loaded;
+	const auto path = UnifiedPresetCatalog::GetSingleton().ResolveActivePackPath(requestedPath);
+	loaded.error = ValidateLutFile(path);
+	if (!loaded.error.empty()) {
+		logger::warn("LUT '{}': {}", requestedPath, loaded.error);
+		return loaded;
+	}
+	const auto extension = GetLowercaseExtension(path);
+	const auto fail = [&](const char* what) {
+		loaded.error = I18n::GetSingleton()->Format(
+			"feature.post_processing.lut.failed_to_create_texture",
+			{ { "error", what } },
+			"Failed to create texture! Error: {error}");
+		logger::warn("Failed to create texture! Error: {}", what);
+	};
+
+	if (extension == ".dds") {
+		ID3D11Resource* pRsrc = nullptr;
+		ID3D11ShaderResourceView* pSrv = nullptr;
+		try {
+			DX::ThrowIfFailed(DirectX::CreateDDSTextureFromFile(device, path.c_str(), &pRsrc, &pSrv));
+		} catch (const std::exception& e) {
+			fail(e.what());
+			return loaded;
+		}
+
+		D3D11_RESOURCE_DIMENSION texType;
+		pRsrc->GetType(&texType);
+		if (texType == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+			loaded.tex2D = eastl::make_unique<Texture2D>(reinterpret_cast<ID3D11Texture2D*>(pRsrc));
+			loaded.tex2D->srv.attach(pSrv);
+			loaded.type = loaded.tex2D->desc.Height == 1 ? 0 : 2;
+		} else if (texType == D3D11_RESOURCE_DIMENSION_TEXTURE3D) {
+			loaded.tex3D = eastl::make_unique<Texture3D>(reinterpret_cast<ID3D11Texture3D*>(pRsrc));
+			loaded.tex3D->srv.attach(pSrv);
+			loaded.type = 3;
+		} else {
+			loaded.error = I18n::GetSingleton()->Format(
+				"feature.post_processing.lut.invalid_texture_dimension",
+				{ { "dimension", std::string(magic_enum::enum_name(texType)) } },
+				"Invalid texture dimension: {dimension}! Only 2D/3D textures are supported.");
+			logger::warn("Invalid texture dimension: {}! Only 2D/3D textures are supported.", magic_enum::enum_name(texType));
+			if (pSrv)
+				pSrv->Release();
+			pRsrc->Release();
+		}
+		return loaded;
+	}
+
+	DirectX::ScratchImage image;
+	try {
+		DX::ThrowIfFailed(DirectX::LoadFromWICFile(path.c_str(), DirectX::WIC_FLAGS_NONE, nullptr, image));
+	} catch (const std::exception& e) {
+		fail(e.what());
+		return loaded;
+	}
+
+	ID3D11Resource* pRsrc = nullptr;
+	try {
+		DX::ThrowIfFailed(CreateTexture(device, image.GetImages(), image.GetImageCount(), image.GetMetadata(), &pRsrc));
+	} catch (const std::exception& e) {
+		fail(e.what());
+		return loaded;
+	}
+
+	loaded.tex2D = eastl::make_unique<Texture2D>(reinterpret_cast<ID3D11Texture2D*>(pRsrc));
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {
+		.Format = loaded.tex2D->desc.Format,
+		.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+		.Texture2D = {
+			.MostDetailedMip = 0,
+			.MipLevels = 1 }
+	};
+	try {
+		loaded.tex2D->CreateSRV(srvDesc);
+	} catch (const std::exception& e) {
+		loaded.tex2D.reset();
+		fail(e.what());
+		return loaded;
+	}
+	loaded.type = loaded.tex2D->desc.Height == 1 ? 0 : 2;
+	return loaded;
+}
+
+void LUT::ReadTexture(std::string requestedPath)
+{
 	auto& catalog = UnifiedPresetCatalog::GetSingleton();
 
 	Clear();
@@ -173,86 +268,56 @@ void LUT::ReadTexture(std::string requestedPath)
 	attemptedPackId = catalog.GetActivePackId();
 	attemptedScenePackIds = catalog.GetEnabledScenePackIds();
 
-	const auto path = catalog.ResolveActivePackPath(requestedPath);
-	errMsg = ValidateLutFile(path);
-	if (!errMsg.empty()) {
-		logger::warn("LUT '{}': {}", requestedPath, errMsg);
-		return;
+	auto loaded = LoadLutFile(requestedPath);
+	errMsg = std::move(loaded.error);
+	texLUT2D = std::move(loaded.tex2D);
+	texLUT3D = std::move(loaded.tex3D);
+	LutType = loaded.type;
+}
+
+std::vector<LUT::BlendSlot> LUT::ResolveBlendSlots()
+{
+	const auto& catalog = UnifiedPresetCatalog::GetSingleton();
+	if (catalog.GetActivePackId() != blendCachePackId || catalog.GetEnabledScenePackIds() != blendCacheScenePackIds) {
+		blendCache.clear();
+		blendCachePackId = catalog.GetActivePackId();
+		blendCacheScenePackIds = catalog.GetEnabledScenePackIds();
 	}
-	const auto extension = GetLowercaseExtension(path);
 
-	if (extension == ".dds") {
-		ID3D11Resource* pRsrc = nullptr;
-		ID3D11ShaderResourceView* pSrv = nullptr;
-		try {
-			DX::ThrowIfFailed(DirectX::CreateDDSTextureFromFile(device, path.c_str(), &pRsrc, &pSrv));
-		} catch (std::runtime_error& e) {
-			errMsg = I18n::GetSingleton()->Format(
-				"feature.post_processing.lut.failed_to_create_texture",
-				{ { "error", e.what() } },
-				"Failed to create texture! Error: {error}");
-			logger::warn("Failed to create texture! Error: {}", e.what());
-			return;
-		}
-
-		D3D11_RESOURCE_DIMENSION texType;
-		pRsrc->GetType(&texType);
-		if (texType == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
-			texLUT2D = eastl::make_unique<Texture2D>(reinterpret_cast<ID3D11Texture2D*>(pRsrc));
-			texLUT2D->srv.attach(pSrv);
-			LutType = texLUT2D->desc.Height == 1 ? 0 : 2;
-		} else if (texType == D3D11_RESOURCE_DIMENSION_TEXTURE3D) {
-			texLUT3D = eastl::make_unique<Texture3D>(reinterpret_cast<ID3D11Texture3D*>(pRsrc));
-			texLUT3D->srv.attach(pSrv);
-			LutType = 3;
-		} else {
-			pSrv->Release();
-			pRsrc->Release();
-			errMsg = I18n::GetSingleton()->Format(
-				"feature.post_processing.lut.invalid_texture_dimension",
-				{ { "dimension", std::string(magic_enum::enum_name(texType)) } },
-				"Invalid texture dimension: {dimension}! Only 2D/3D textures are supported.");
-			logger::warn("Invalid texture dimension: {}! Only 2D/3D textures are supported.", magic_enum::enum_name(texType));
-			return;
-		}
-	} else {
-		DirectX::ScratchImage image;
-		try {
-			DX::ThrowIfFailed(DirectX::LoadFromWICFile(path.c_str(), DirectX::WIC_FLAGS_NONE, nullptr, image));
-		} catch (std::runtime_error& e) {
-			errMsg = I18n::GetSingleton()->Format(
-				"feature.post_processing.lut.failed_to_create_texture",
-				{ { "error", e.what() } },
-				"Failed to create texture! Error: {error}");
-			logger::warn("Failed to create texture! Error: {}", e.what());
-			return;
-		}
-
-		ID3D11Resource* pRsrc = nullptr;
-		try {
-			DX::ThrowIfFailed(CreateTexture(device, image.GetImages(), image.GetImageCount(), image.GetMetadata(), &pRsrc));
-		} catch (std::runtime_error& e) {
-			errMsg = I18n::GetSingleton()->Format(
-				"feature.post_processing.lut.failed_to_create_texture",
-				{ { "error", e.what() } },
-				"Failed to create texture! Error: {error}");
-			logger::warn("Failed to create texture! Error: {}", e.what());
-			return;
-		}
-
-		texLUT2D = eastl::make_unique<Texture2D>(reinterpret_cast<ID3D11Texture2D*>(pRsrc));
-
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {
-			.Format = texLUT2D->desc.Format,
-			.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
-			.Texture2D = {
-				.MostDetailedMip = 0,
-				.MipLevels = 1 }
-		};
-		texLUT2D->CreateSRV(srvDesc);
-
-		LutType = texLUT2D->desc.Height == 1 ? 0 : 2;
+	std::vector<std::pair<std::string, float>> states;
+	float total = 0.f;
+	for (const auto& state : settings.LutBlend.states) {
+		const auto& value = state["value"];
+		const float weight = state["weight"].get<float>();
+		if (!(weight > 0.f) || !value.contains("Path") || !value["Path"].is_string())
+			continue;
+		const auto& path = value["Path"].get_ref<const std::string&>();
+		if (path.empty())
+			continue;
+		states.emplace_back(path, weight);
+		total += weight;
 	}
+	if (states.empty())
+		return {};
+
+	std::ranges::sort(states, std::greater{}, &std::pair<std::string, float>::second);
+
+	// A LUT that fails to load gives up its slot, and the base LUT takes its weight.
+	std::vector<BlendSlot> slots;
+	float kept = 0.f;
+	for (const auto& [path, weight] : states) {
+		if (slots.size() == kBlendSlots)
+			break;
+		auto it = blendCache.find(path);
+		if (it == blendCache.end())
+			it = blendCache.emplace(path, LoadLutFile(path)).first;
+		kept += weight;
+		if (it->second.type >= 0)
+			slots.push_back({ &it->second, weight });
+	}
+	for (auto& slot : slots)
+		slot.weight *= std::min(total, 1.f) / kept;
+	return slots;
 }
 
 void LUT::ClearShaderCache()
@@ -285,7 +350,8 @@ void LUT::CompileRasterShaders()
 
 void LUT::Draw(TextureInfo& inout_tex)
 {
-	if (LutType == -1)
+	const auto slots = ResolveBlendSlots();
+	if (LutType == -1 && slots.empty())
 		return;
 
 	if (!owner || !owner->GetFullscreenVS())
@@ -307,31 +373,43 @@ void LUT::Draw(TextureInfo& inout_tex)
 		.InputMin = settings.InputMin,
 		.Strength = settings.Strength,
 		.InputMax = settings.InputMax,
-		.LutType = LutType == 0 ? settings.Mapping : LutType
+		.LutType = LutType == 0 ? settings.Mapping : LutType,
+		.SlotWeights = { 0.f, 0.f, 0.f, 0.f },
+		.SlotTypes = { -1, -1, -1, -1 },
+		.BaseWeight = 1.f
 	};
+	constexpr size_t kSrvCount = 3 + 2 * kBlendSlots;
+	ID3D11ShaderResourceView* srv[kSrvCount] = {
+		inout_tex.srv,
+		texLUT2D ? texLUT2D->srv.get() : nullptr,
+		texLUT3D ? texLUT3D->srv.get() : nullptr
+	};
+	float* weights = &data.SlotWeights.x;
+	for (size_t i = 0; i < slots.size(); ++i) {
+		weights[i] = slots[i].weight;
+		data.SlotTypes[i] = slots[i].lut->type == 0 ? settings.Mapping : slots[i].lut->type;
+		data.BaseWeight -= slots[i].weight;
+		srv[3 + i] = slots[i].lut->tex2D ? slots[i].lut->tex2D->srv.get() : nullptr;
+		srv[3 + kBlendSlots + i] = slots[i].lut->tex3D ? slots[i].lut->tex3D->srv.get() : nullptr;
+	}
+	data.BaseWeight = std::max(data.BaseWeight, 0.f);
 	lutCB->Update(data);
 
 	{
-		PostProcessingRaster::RasterPass pass(context);
-
-		ID3D11ShaderResourceView* srv[3] = {
-			inout_tex.srv,
-			LutType == 3 ? nullptr : texLUT2D->srv.get(),
-			LutType == 3 ? texLUT3D->srv.get() : nullptr
-		};
+		PostProcessingRaster::RasterPass pass(context, static_cast<UINT>(kSrvCount));
 
 		ID3D11Buffer* cb = lutCB->CB();
 
 		context->PSSetConstantBuffers(1, 1, &cb);
-		context->PSSetShaderResources(0, 3, srv);
+		context->PSSetShaderResources(0, kSrvCount, srv);
 		pass.SetTargets({ texOutput->rtv.get() }, res.x, res.y);
 		pass.SetShaders(owner->GetFullscreenVS(), lutPS.get());
 		pass.Draw();
 
 		// clean up
-		std::fill(srv, srv + 3, nullptr);
+		std::fill(srv, srv + kSrvCount, nullptr);
 		cb = nullptr;
-		context->PSSetShaderResources(0, 3, srv);
+		context->PSSetShaderResources(0, kSrvCount, srv);
 		context->PSSetConstantBuffers(1, 1, &cb);
 	}
 

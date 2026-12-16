@@ -77,6 +77,8 @@ public:
 	bool IsBuildRunning() const { return async.running.load(); }
 	/** @brief Returns whether the last asynchronous cache build failed. */
 	bool HasBuildFailed() const { return async.failed.load(); }
+	/** @brief Returns whether at least one worldspace cache is loaded. */
+	bool HasCaches() const { return !cacheMap.load(std::memory_order_acquire)->empty(); }
 	/** @brief Returns a thread-safe snapshot of the current build progress. */
 	BuildProgressSnapshot GetBuildProgressSnapshot() const { return buildProgress.Snapshot(); }
 
