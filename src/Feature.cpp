@@ -59,6 +59,7 @@
 #include "Features/TerrainShadows.h"
 #include "Features/TreeWind.h"
 #include "Features/TerrainVariation.h"
+#include "Features/TreeInstancing.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
 #include "Features/VanillaFresnel.h"
@@ -290,7 +291,8 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::furShells,
 		&globals::features::detailMaps,
 		&globals::features::landscapeSeams,
-		&globals::features::snowDeformation
+		&globals::features::snowDeformation,
+		&globals::features::treeInstancing  // last, so its Utility geometry hook wraps the others
 	};
 
 	return features;

@@ -9,6 +9,9 @@
 #if defined(SOFT_BODY)
 #	include "SoftBody/SoftBody.hlsli"
 #endif
+#if defined(TREE_INSTANCING) && defined(VSHADER)
+#	include "TreeInstancing/TreeInstancing.hlsli"
+#endif
 #if defined(RENDER_SHADOWMASK) || defined(RENDER_SHADOWMASKSPOT) || defined(RENDER_SHADOWMASKPB) || defined(RENDER_SHADOWMASKDPB)
 #	define RENDER_SHADOWMASK_ANY
 #endif
@@ -129,11 +132,22 @@ float2 SmoothSaturate(float2 value)
 
 #	if defined(SOFT_BODY_VS) || defined(TREE_WIND_VS)
 VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
+#	elif defined(TREE_INSTANCING)
+VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 #	else
 VS_OUTPUT main(VS_INPUT input)
 #	endif
 {
 	VS_OUTPUT vsout;
+#	if defined(TREE_INSTANCING)
+	// One draw covers a batch of trees: each reads the constants the engine wrote for it
+	const TreeInstancing::Instance treeInstance = TreeInstancing::Load(instanceID);
+	const float4x4 world = treeInstance.World;
+	const float4 treeParams = treeInstance.TreeParams;
+#	else
+	const float4x4 world = World;
+	const float4 treeParams = TreeParams;
+#	endif
 #	if defined(SOFT_BODY_VS) && defined(SOFT_BODY_UTILITY_CURVE)
 	vsout.SoftBodyCurve = (SoftBody::CurvePoint)0;
 	vsout.SoftBodyWorldPosition = 0.0;
@@ -164,8 +178,8 @@ VS_OUTPUT main(VS_INPUT input)
 #		endif
 
 #		if defined(VC) && defined(NORMALS) && defined(TREE_ANIM)
-	float2 treeTmp1 = SmoothSaturate(abs(2 * frac(float2(0.1, 0.25) * (TreeParams.w * TreeParams.y * TreeParams.x) + dot(input.PositionMS.xyz, 1.0.xxx) + 0.5) - 1));
-	float normalMult = (treeTmp1.x + 0.1 * treeTmp1.y) * (input.Color.w * TreeParams.z);
+	float2 treeTmp1 = SmoothSaturate(abs(2 * frac(float2(0.1, 0.25) * (treeParams.w * treeParams.y * treeParams.x) + dot(input.PositionMS.xyz, 1.0.xxx) + 0.5) - 1));
+	float normalMult = (treeTmp1.x + 0.1 * treeTmp1.y) * (input.Color.w * treeParams.z);
 	positionMS.xyz += normalMS.xyz * normalMult;
 #		endif
 
@@ -178,7 +192,7 @@ VS_OUTPUT main(VS_INPUT input)
 #		endif
 
 #		if defined(LOD_LANDSCAPE)
-	positionMS = LodLandscape::AdjustLodLandscapeVertexPositionMS(positionMS, World, HighDetailRange);
+	positionMS = LodLandscape::AdjustLodLandscapeVertexPositionMS(positionMS, world, HighDetailRange);
 #		endif
 
 #		if defined(SKINNED)
@@ -199,7 +213,7 @@ VS_OUTPUT main(VS_INPUT input)
 
 	positionCS = mul(FrameBuffer::CameraViewProj, positionWS);
 #		else
-	precise float4x4 modelViewProj = mul(FrameBuffer::CameraViewProj, World);
+	precise float4x4 modelViewProj = mul(FrameBuffer::CameraViewProj, world);
 	positionCS = mul(modelViewProj, positionMS);
 #		endif
 
@@ -233,7 +247,7 @@ VS_OUTPUT main(VS_INPUT input)
 	normalMS = normalize(mul(normalMS, transpose(boneRSMatrix)));
 	normalVS = mul(FrameBuffer::CameraView, float4(normalMS, 0)).xyz;
 #			else
-	normalVS = mul(mul(FrameBuffer::CameraView, World), float4(normalMS, 0)).xyz;
+	normalVS = mul(mul(FrameBuffer::CameraView, world), float4(normalMS, 0)).xyz;
 #			endif
 #			if defined(RENDER_NORMAL_CLAMP)
 	normalVS = max(min(normalVS, 0.1), -0.1);
