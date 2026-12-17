@@ -5,7 +5,8 @@
 
 /**
  * @brief Draws trees that share a mesh with one instanced draw per group: in the sun shadow cascades and the main
- * depth prepass (Utility shader), and in the main deferred pass (Lighting shader).
+ * depth prepass (Utility shader), and in the main deferred pass (Lighting shader). Static objects that share a mesh
+ * batch the same way in the two Utility views.
  *
  * Inside one of those renders, each tree pass runs the engine's own setup while its state commit and draw are held
  * back, and the per-tree constants the engine writes are kept: World and TreeParams for Utility; World,
@@ -25,7 +26,7 @@ public:
 	/** @brief Returns a description and list of key features for the UI summary. */
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
-		return { T("feature.tree_instancing.description", "Draws trees with one instanced draw per tree mesh instead of one draw per tree, in the sun shadows, the depth prepass and the main pass."),
+		return { T("feature.tree_instancing.description", "Draws trees with one instanced draw per tree mesh instead of one draw per tree, in the sun shadows, the depth prepass and the main pass. Static objects that share a mesh are batched the same way in the sun shadows and the depth prepass."),
 			{ T("feature.tree_instancing.key_feature_1", "Groups trees that share a mesh, material and render state into instanced draws"),
 				T("feature.tree_instancing.key_feature_2", "Keeps each tree's own transform, wind animation and motion vectors"),
 				T("feature.tree_instancing.key_feature_3", "Falls back to the engine's draws for anything it cannot group") } };
@@ -36,9 +37,10 @@ public:
 		bool Enabled = true;
 		// Groups with fewer trees than this draw as normal passes
 		std::uint32_t MinInstances = 2;
-		bool Shadows = true;       // the sun shadow cascades
-		bool DepthPrepass = true;  // the main depth prepass
-		bool MainPass = true;      // the main deferred pass
+		bool Shadows = true;        // the sun shadow cascades
+		bool DepthPrepass = true;   // the main depth prepass
+		bool MainPass = true;       // the main deferred pass
+		bool StaticObjects = true;  // static objects that share a mesh, in the sun shadows and the depth prepass
 	};
 
 	Settings settings;
@@ -62,6 +64,8 @@ public:
 		std::uint32_t scopedPasses = 0;            // of those, inside a render scope
 		std::uint32_t shaderPasses = 0;            // of those, drawn with the view's shader
 		std::uint32_t treeFlagPasses = 0;          // of those, with a tree shader property
+		std::uint32_t staticPasses = 0;            // of those, static objects this feature may batch
+		std::uint32_t staticUnrepeated = 0;        // of the static objects, whose mesh did not repeat lately
 		std::uint32_t skinnedPasses = 0;           // of those, skinned
 		std::uint32_t otherGeometryPasses = 0;     // of those, not a tri shape or mesh LOD tri shape
 		std::uint32_t blendedPasses = 0;           // of those, in an alpha-blended pass list
@@ -248,6 +252,11 @@ private:
 	View scopeView = View::Shadow;      // the view the outermost scope opened in
 	DWORD renderThread = 0;
 
+	// Static objects are captured only while their mesh and material keep repeating inside one render scope
+	std::unordered_map<std::uint64_t, std::uint32_t> scopeMeshCounts;  // passes per mesh in the open outermost scope
+	std::unordered_map<std::uint64_t, std::uint32_t> repeatedMeshes;   // frame each mesh last repeated in
+	std::uint32_t frameIndex = 0;
+
 	Capture capture;
 	Replay replay;
 	std::vector<CapturedPass> captured;
@@ -274,8 +283,9 @@ private:
 	/** @brief The view the calling thread is drawing, if it is one this feature batches in. */
 	[[nodiscard]] std::optional<View> CurrentView() const;
 	/**
-	 * @brief Captures a_pass when it is a static, unskinned tree shape drawn with the view's shader inside a render
-	 * scope, counting where every other pass of the view stopped. Returns true when it was captured.
+	 * @brief Captures a_pass when it is an unskinned tree shape drawn with the view's shader inside a render scope, or
+	 * in a Utility view a static object whose mesh keeps repeating, counting where every other pass of the view
+	 * stopped. Returns true when it was captured.
 	 */
 	bool TryCapture(View a_view, RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags);
 
@@ -285,6 +295,8 @@ private:
 	void OnScopeEnter(View a_view, bool a_persistent);
 	/** @brief Leaves one; the outermost exit draws everything captured inside it. */
 	void OnScopeExit(bool a_persistent);
+	/** @brief Marks the static meshes that repeated in the closing render scope, and forgets the scope's counts. */
+	void RecordRepeatedMeshes();
 
 	/** @brief Runs one tree pass through the engine with its state commit and draw held back, and keeps what it set up. */
 	void CapturePass(View a_view, RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags);
