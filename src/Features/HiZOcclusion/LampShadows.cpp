@@ -954,6 +954,23 @@ namespace LampShadows
 		sliceWriter[a_descriptor->shadowmapIndex] = { nullptr, ++sliceSerial };
 	}
 
+	bool NeedsOwnPass(const RE::BSGeometry* a_geometry)
+	{
+		const auto* lamp = drawing.lamp;
+		if (!lamp) {
+			return false;
+		}
+		switch (lamp->mode) {
+		case Mode::Build:
+		case Mode::Hidden:
+			return true;
+		case Mode::Cached:
+			return !a_geometry || lamp->staticSet.contains(a_geometry);
+		default:
+			return false;
+		}
+	}
+
 	bool SkipPass(RE::BSRenderPass* a_pass)
 	{
 		auto* lamp = drawing.lamp;

@@ -22887,12 +22887,26 @@ shaders:
                         - TEXTURE
                         - ALPHA_TEST
                         - RENDER_DEPTH
+                  - entry: Utility:Vertex:20A3
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - ALPHA_TEST
+                        - RENDER_DEPTH
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:4083
                     defines:
                         - VC
                         - TEXTURE
                         - ALPHA_TEST
                         - RENDER_SHADOWMAP
+                  - entry: Utility:Vertex:40A3
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - ALPHA_TEST
+                        - RENDER_SHADOWMAP
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:6083
                     defines:
                         - VC
@@ -22907,6 +22921,14 @@ shaders:
                         - ALPHA_TEST
                         - RENDER_SHADOWMAP
                         - RENDER_SHADOWMAP_CLAMPED
+                  - entry: Utility:Vertex:C0A3
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - ALPHA_TEST
+                        - RENDER_SHADOWMAP
+                        - RENDER_SHADOWMAP_CLAMPED
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:E083
                     defines:
                         - VC
@@ -23045,10 +23067,21 @@ shaders:
                     defines:
                         - RENDER_SHADOWMAP
                         - NO_PIXEL_SHADER
+                  - entry: Utility:Vertex:4020
+                    defines:
+                        - RENDER_SHADOWMAP
+                        - TREE_INSTANCING
+                        - NO_PIXEL_SHADER
                   - entry: Utility:Vertex:C000
                     defines:
                         - RENDER_SHADOWMAP
                         - RENDER_SHADOWMAP_CLAMPED
+                        - NO_PIXEL_SHADER
+                  - entry: Utility:Vertex:C020
+                    defines:
+                        - RENDER_SHADOWMAP
+                        - RENDER_SHADOWMAP_CLAMPED
+                        - TREE_INSTANCING
                         - NO_PIXEL_SHADER
                   - entry: Utility:Vertex:6000
                     defines:
@@ -23064,6 +23097,11 @@ shaders:
                   - entry: Utility:Vertex:2000
                     defines:
                         - RENDER_DEPTH
+                        - NO_PIXEL_SHADER
+                  - entry: Utility:Vertex:2020
+                    defines:
+                        - RENDER_DEPTH
+                        - TREE_INSTANCING
                         - NO_PIXEL_SHADER
                   - entry: Utility:Vertex:1000002
                     defines:
@@ -23657,6 +23695,12 @@ shaders:
                         - TEXTURE
                         - ALPHA_TEST
                         - RENDER_DEPTH
+                  - entry: Utility:Vertex:20A2
+                    defines:
+                        - TEXTURE
+                        - ALPHA_TEST
+                        - RENDER_DEPTH
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:20002086
                     defines:
                         - TEXTURE
@@ -23888,12 +23932,26 @@ shaders:
                         - NORMALS
                         - ALPHA_TEST
                         - RENDER_DEPTH
+                  - entry: Utility:Vertex:20BA
+                    defines:
+                        - TEXTURE
+                        - NORMALS
+                        - ALPHA_TEST
+                        - RENDER_DEPTH
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:409A
                     defines:
                         - TEXTURE
                         - NORMALS
                         - ALPHA_TEST
                         - RENDER_SHADOWMAP
+                  - entry: Utility:Vertex:40BA
+                    defines:
+                        - TEXTURE
+                        - NORMALS
+                        - ALPHA_TEST
+                        - RENDER_SHADOWMAP
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:C09A
                     defines:
                         - TEXTURE
@@ -23901,6 +23959,14 @@ shaders:
                         - ALPHA_TEST
                         - RENDER_SHADOWMAP
                         - RENDER_SHADOWMAP_CLAMPED
+                  - entry: Utility:Vertex:C0BA
+                    defines:
+                        - TEXTURE
+                        - NORMALS
+                        - ALPHA_TEST
+                        - RENDER_SHADOWMAP
+                        - RENDER_SHADOWMAP_CLAMPED
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:E09A
                     defines:
                         - TEXTURE
@@ -24017,6 +24083,14 @@ shaders:
                         - NORMALS
                         - ALPHA_TEST
                         - RENDER_DEPTH
+                  - entry: Utility:Vertex:20BB
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - NORMALS
+                        - ALPHA_TEST
+                        - RENDER_DEPTH
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:409B
                     defines:
                         - VC
@@ -24024,6 +24098,14 @@ shaders:
                         - NORMALS
                         - ALPHA_TEST
                         - RENDER_SHADOWMAP
+                  - entry: Utility:Vertex:40BB
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - NORMALS
+                        - ALPHA_TEST
+                        - RENDER_SHADOWMAP
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:609B
                     defines:
                         - VC
@@ -24040,6 +24122,15 @@ shaders:
                         - ALPHA_TEST
                         - RENDER_SHADOWMAP
                         - RENDER_SHADOWMAP_CLAMPED
+                  - entry: Utility:Vertex:C0BB
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - NORMALS
+                        - ALPHA_TEST
+                        - RENDER_SHADOWMAP
+                        - RENDER_SHADOWMAP_CLAMPED
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:E09B
                     defines:
                         - VC
