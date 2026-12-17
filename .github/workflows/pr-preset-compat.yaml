@@ -1,0 +1,33 @@
+name: "PR: Community Shaders Preset Compatibility"
+
+on:
+    pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
+        paths:
+            - "src/**"
+            - "features/**"
+            - "cmake/generate_scene_settings_catalog.py"
+            - "package/SKSE/Plugins/CommunityShaders/CommunityShadersCompat.json"
+            - "tools/check-preset-compat.py"
+            - "tools/cs-settings-snapshot.json"
+
+permissions:
+    contents: read
+
+jobs:
+    preset-compat:
+        name: Verify every Bottled Shaders-only setting has a parity value or exemption
+        if: ${{ !github.event.pull_request.draft }}
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v6
+              with:
+                  ref: ${{ github.event.pull_request.head.sha }}
+                  persist-credentials: false
+
+            - uses: actions/setup-python@v6
+              with:
+                  python-version: "3.11"
+
+            - name: Check CommunityShadersCompat.json
+              run: python tools/check-preset-compat.py
