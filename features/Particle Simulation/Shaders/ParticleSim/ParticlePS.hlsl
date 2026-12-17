@@ -337,6 +337,7 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 	bool needle = (input.Type & ParticleSim::FlagNeedle) != 0;
 	bool fluff = (input.Type & ParticleSim::FlagFluff) != 0;
 	bool firefly = (input.Type & ParticleSim::FlagFirefly) != 0;
+	bool ember = (input.Type & ParticleSim::FlagEmber) != 0;
 	bool gnat = (input.Type & ParticleSim::FlagGnat) != 0;
 	bool winged = (input.Type & ParticleSim::FlagWinged) != 0;
 	bool dragonfly = (input.Type & ParticleSim::FlagDragonfly) != 0;
@@ -473,7 +474,7 @@ float4 ShadeLeaf(PS_INPUT input, float aaWidth)
 		if (glow <= 0.002)
 			discard;
 		float peak = max(input.Color.r, max(input.Color.g, input.Color.b));
-		float3 tint = lerp(input.Color.rgb, peak * float3(1.0, 1.0, 0.82), saturate(fireflyCore) * 0.75);
+		float3 tint = lerp(input.Color.rgb, peak * float3(1.0, 1.0, 0.82), saturate(fireflyCore) * 0.75 * (ember ? saturate(input.SphereCoord.y) : 1.0));
 		return Finish(input, 0.0, tint, 0.0, glow);
 	}
 	coverage = saturate(coverage * softness);

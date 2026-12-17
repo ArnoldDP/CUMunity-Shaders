@@ -46,33 +46,6 @@ struct LightLimitFix : OverlayFeature
 
 	bool IsParticleLightEmitter(RE::BSGeometry* a_geometry);
 
-	struct GlowLightEntry
-	{
-		bool valid = false;
-		bool fire = false;
-		uint32_t lastFrame = UINT32_MAX;
-	};
-
-	struct QueuedGlowLight
-	{
-		RE::NiPoint3 position;
-		RE::NiColor color;
-		float radius;
-		float emissiveMult;
-		bool fire;
-		uint32_t frame;
-	};
-
-	eastl::hash_map<RE::BSGeometry*, GlowLightEntry> glowLightCache;
-	eastl::hash_map<RE::BSGeometry*, QueuedGlowLight> recentGlowLights;
-	eastl::vector<QueuedGlowLight> currentGlowLights;
-	std::uint32_t glowLightCount = 0;
-
-	/** @brief Queues a light for glow-mapped, self-lit geometry whose textures name a glowing material. */
-	void QueueGlowLight(const RE::BSRenderPass* a_pass);
-	/** @brief Glowing meshes drawn last frame, refreshed in Prepass on the render thread. */
-	const eastl::vector<QueuedGlowLight>& GetGlowLights() const { return currentGlowLights; }
-
 	struct FireEffectEntry
 	{
 		bool fire = false;
@@ -271,8 +244,8 @@ public:
 	};
 
 	void AddParticleLightsToBuffer(eastl::vector<LightData>& a_lightsData);
-	/** @brief Adds this frame's glow lights, skipping any that sit on a light already in the list. */
-	void AddGlowLightsToBuffer(eastl::vector<LightData>& a_lightsData);
+	/** @brief Drops flame effect meshes not drawn for a few frames and publishes the rest to GetFireEffects(). */
+	void RefreshFireEffects();
 
 	struct ClusterAABB
 	{
@@ -547,9 +520,6 @@ public:
 	{
 		bool EnableParticleLights = true;
 		bool EnableParticleLightsCulling = true;
-		bool EnableGlowLights = false;
-		float GlowLightStrength = 1.0f;
-		float GlowLightRadius = 1.0f;
 		bool EnableLightsVisualisation = false;
 		uint LightsVisualisationMode = 0;
 		bool EnableContactShadows = false;

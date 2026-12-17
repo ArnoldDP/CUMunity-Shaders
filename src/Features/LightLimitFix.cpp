@@ -25,9 +25,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	LightLimitFix::Settings,
 	EnableParticleLights,
 	EnableParticleLightsCulling,
-	EnableGlowLights,
-	GlowLightStrength,
-	GlowLightRadius,
 	EnableLightsVisualisation,
 	LightsVisualisationMode,
 	EnableContactShadows,
@@ -128,17 +125,6 @@ void LightLimitFix::DrawSettings()
 {
 	ImGui::Checkbox(T(TKEY("enable_particle_lights"), "Enable Particle Lights"), &settings.EnableParticleLights);
 
-	ImGui::Checkbox(T(TKEY("enable_glow_lights"), "Enable Glow Lights"), &settings.EnableGlowLights);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("enable_glow_lights_tooltip"), "Glowing meshes such as lava, embers, braziers, candles, lanterns, glowing mushrooms and crystals light their surroundings. Skipped where a placed light already sits on the mesh."));
-	{
-		Util::DisableGuard disable(!settings.EnableGlowLights);
-		ImGui::SliderFloat(T(TKEY("glow_light_strength"), "Glow Light Brightness"), &settings.GlowLightStrength, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat(T(TKEY("glow_light_radius"), "Glow Light Reach"), &settings.GlowLightRadius, 0.25f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::Text("%s", T(TKEY("glow_light_radius_tooltip"), "How far a glowing mesh's light reaches, relative to its size."));
-	}
-
 	ImGui::Spacing();
 
 	DrawLightAttachSettings();
@@ -206,7 +192,6 @@ void LightLimitFix::DrawDebugSection()
 
 	ImGui::Text("%s", std::vformat(T(TKEY("clustered_light_count"), "Clustered Light Count : {}"), std::make_format_args(lightCount)).c_str());
 	ImGui::Text("%s", std::vformat(T(TKEY("particle_light_count"), "Particle Lights : {}"), std::make_format_args(particleLightCount)).c_str());
-	ImGui::Text("%s", std::vformat(T(TKEY("glow_light_count"), "Glow Lights : {}"), std::make_format_args(glowLightCount)).c_str());
 	if (IsLocalShadowsEnabled()) {
 		ImGui::Text("%s", std::vformat(T(TKEY("shadow_casters_stats"), "Shadow Casters : {} tracked, {} cached, {} rendered this frame"),
 							  std::make_format_args(localShadowStatTracked, localShadowStatCached, localShadowStatRendered))
@@ -414,8 +399,6 @@ void LightLimitFix::LoadSettings(json& o_json)
 {
 	settings = o_json;
 	settings.LightSourceSize = std::isfinite(settings.LightSourceSize) ? std::clamp(settings.LightSourceSize, 0.0f, MaxLightSourceSize) : 1.0f;
-	settings.GlowLightStrength = std::isfinite(settings.GlowLightStrength) ? std::clamp(settings.GlowLightStrength, 0.0f, 4.0f) : 1.0f;
-	settings.GlowLightRadius = std::isfinite(settings.GlowLightRadius) ? std::clamp(settings.GlowLightRadius, 0.25f, 4.0f) : 1.0f;
 }
 
 void LightLimitFix::RestoreDefaultSettings()
@@ -846,7 +829,7 @@ void LightLimitFix::UpdateLights()
 	}
 
 	AddParticleLightsToBuffer(lightsData);
-	AddGlowLightsToBuffer(lightsData);
+	RefreshFireEffects();
 	const auto& flash = globals::features::physicalSky.cbData;
 	if (flash.enabled && flash.lightningControl.w > 0.f && flash.lightningColorIntensity.w > 0.f) {
 		for (uint32_t i = 0; i < 2 && lightsData.size() < MAX_LIGHTS; ++i) {
@@ -1224,8 +1207,6 @@ bool LightLimitFix::ShouldSkipRenderPass(const RE::BSRenderPass* a_pass)
 	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 	if (!a_pass || !a_pass->geometry || !a_pass->shaderProperty)
 		return false;
-	if (settings.EnableGlowLights)
-		QueueGlowLight(a_pass);
 	if (collectFireEffects)
 		QueueFireEffect(a_pass);
 	if (!settings.EnableParticleLights || !a_pass->shaderProperty->flags.all(Flag::kSoftEffect, Flag::kZBufferTest))
@@ -1305,32 +1286,43 @@ void LightLimitFix::AddParticleLightsToBuffer(eastl::vector<LightData>& a_lights
 
 namespace
 {
-	enum class GlowMaterial
+	/** Ordinary burning fire: a flame texture with no cold or magical tint named in its textures, its shape or model nodes, and a red-dominant colour, so Dwemer green flames, frost, shock, soul and magic fires are left out. */
+	bool IsWarmFlameEffect(RE::BSGeometry* a_geometry, RE::BSEffectShaderProperty* a_property)
 	{
-		None,
-		Glow,
-		Fire
-	};
+		static constexpr std::array<std::string_view, 3> kFlameWords{ "fire", "flame", "ember" };
+		static constexpr std::array<std::string_view, 17> kColdWords{ "magic", "green", "blue", "cyan", "teal", "purple", "violet", "pink", "frost", "cold", "shock", "lightning", "soul", "ghost", "spectral", "spirit", "aether" };
+		auto* material = static_cast<RE::BSEffectShaderMaterial*>(a_property->GetMaterial());
+		if (!material || material->sourceTexturePath.empty())
+			return false;
 
-	/** Glow-mapped meshes whose diffuse or glow texture path names a material that gives off light; burning ones count as fire. */
-	GlowMaterial ClassifyGlowMaterial(RE::BSLightingShaderMaterialBase* a_material)
-	{
-		static constexpr std::array<std::string_view, 9> kFireKeywords{ "lava", "magma", "ember", "coal", "brazier", "fire", "flame", "torch", "forge" };
-		static constexpr std::array<std::string_view, 5> kGlowKeywords{ "candle", "lantern", "lamp", "mushroom", "crystal" };
-		if (!a_material->textureSet)
-			return GlowMaterial::None;
-		std::string paths;
-		for (auto slot : { RE::BSTextureSet::Texture::kDiffuse, RE::BSTextureSet::Texture::kGlowMap }) {
-			if (const char* path = a_material->textureSet->GetTexturePath(slot))
-				paths.append(path).push_back('|');
+		auto lower = [](std::string a_text) {
+			std::transform(a_text.begin(), a_text.end(), a_text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return a_text;
+		};
+		auto containsAny = [](const std::string& a_text, const auto& a_words) {
+			return std::any_of(a_words.begin(), a_words.end(), [&](std::string_view a_word) { return a_text.find(a_word) != std::string::npos; });
+		};
+		std::string names = lower(material->sourceTexturePath.c_str());
+		if (!containsAny(names, kFlameWords))
+			return false;
+
+		names += '|' + lower(material->greyscaleTexturePath.c_str());
+		RE::NiAVObject* node = a_geometry;
+		for (int depth = 0; node && depth < 8; ++depth, node = node->parent) {
+			names += '|' + lower(node->name.c_str());
+			if (node->AsFadeNode())
+				break;
 		}
-		std::transform(paths.begin(), paths.end(), paths.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-		auto contains = [&](std::string_view a_keyword) { return paths.find(a_keyword) != std::string::npos; };
-		if (std::any_of(kFireKeywords.begin(), kFireKeywords.end(), contains))
-			return GlowMaterial::Fire;
-		if (std::any_of(kGlowKeywords.begin(), kGlowKeywords.end(), contains) || paths.find("soulgem") != std::string::npos)
-			return GlowMaterial::Glow;
-		return GlowMaterial::None;
+		if (containsAny(names, kColdWords))
+			return false;
+
+		RE::NiColor color{ material->baseColor.red, material->baseColor.green, material->baseColor.blue };
+		if (const auto* emittance = a_property->emittanceColor) {
+			color.red *= emittance->red;
+			color.green *= emittance->green;
+			color.blue *= emittance->blue;
+		}
+		return color.red > 0.0f && color.green <= color.red * 1.05f && color.blue <= color.red * 1.05f;
 	}
 }
 
@@ -1348,17 +1340,8 @@ void LightLimitFix::QueueFireEffect(const RE::BSRenderPass* a_pass)
 	const uint32_t frame = globals::state->frameCount;
 	std::unique_lock lock{ particleLightsMutex };
 	auto it = fireEffectCache.find(geometry);
-	if (it == fireEffectCache.end()) {
-		auto* material = static_cast<RE::BSEffectShaderMaterial*>(static_cast<RE::BSEffectShaderProperty*>(property)->GetMaterial());
-		bool fire = false;
-		if (material && !material->sourceTexturePath.empty()) {
-			std::string path = material->sourceTexturePath.c_str();
-			std::transform(path.begin(), path.end(), path.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			fire = path.find("magic") == std::string::npos &&
-			       (path.find("fire") != std::string::npos || path.find("flame") != std::string::npos || path.find("ember") != std::string::npos);
-		}
-		it = fireEffectCache.insert(eastl::make_pair(geometry, FireEffectEntry{ fire, UINT32_MAX })).first;
-	}
+	if (it == fireEffectCache.end())
+		it = fireEffectCache.insert(eastl::make_pair(geometry, FireEffectEntry{ IsWarmFlameEffect(geometry, static_cast<RE::BSEffectShaderProperty*>(property)), UINT32_MAX })).first;
 	if (!it->second.fire || it->second.lastFrame == frame)
 		return;
 	it->second.lastFrame = frame;
@@ -1368,107 +1351,18 @@ void LightLimitFix::QueueFireEffect(const RE::BSRenderPass* a_pass)
 	recentFireEffects[geometry] = { { bound.center.x, bound.center.y, bound.center.z, bound.radius }, frame };
 }
 
-void LightLimitFix::QueueGlowLight(const RE::BSRenderPass* a_pass)
+void LightLimitFix::RefreshFireEffects()
 {
-	auto* property = a_pass->shaderProperty;
-	if (!property->flags.all(RE::BSShaderProperty::EShaderPropertyFlag::kOwnEmit) || property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
-		return;
-	auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
-	if (!material || material->GetFeature() != RE::BSShaderMaterial::Feature::kGlowMap)
-		return;
-	auto* lighting = static_cast<RE::BSLightingShaderProperty*>(property);
-	if (!lighting->emissiveColor || lighting->emissiveMult <= 0.0f)
-		return;
-
-	auto* geometry = a_pass->geometry;
+	constexpr uint32_t kFireEffectGraceFrames = 2;
 	const uint32_t frame = globals::state->frameCount;
 	std::unique_lock lock{ particleLightsMutex };
-	auto it = glowLightCache.find(geometry);
-	if (it == glowLightCache.end()) {
-		const auto glowMaterial = ClassifyGlowMaterial(material);
-		it = glowLightCache.insert(eastl::make_pair(geometry, GlowLightEntry{ glowMaterial != GlowMaterial::None, glowMaterial == GlowMaterial::Fire, UINT32_MAX })).first;
-	}
-	if (!it->second.valid || it->second.lastFrame == frame)
-		return;
-	it->second.lastFrame = frame;
-
-	recentGlowLights[geometry] = { geometry->worldBound.center, *lighting->emissiveColor, geometry->worldBound.radius, lighting->emissiveMult, it->second.fire, frame };
-}
-
-void LightLimitFix::AddGlowLightsToBuffer(eastl::vector<LightData>& a_lightsData)
-{
-	constexpr float kGlowRadiusPerSize = 6.0f;
-	constexpr float kMinGlowRadius = 64.0f;
-	constexpr float kMaxGlowRadius = 1536.0f;
-	constexpr float kPlacedLightReach = 0.35f;
-	constexpr float kMinPlacedLightReach = 128.0f;
-	constexpr uint32_t kGlowLightGraceFrames = 2;
-
-	glowLightCount = 0;
-	{
-		const uint32_t frame = globals::state->frameCount;
-		std::unique_lock lock{ particleLightsMutex };
-		currentGlowLights.clear();
-		for (auto it = recentGlowLights.begin(); it != recentGlowLights.end();) {
-			if (frame - it->second.frame > kGlowLightGraceFrames) {
-				it = recentGlowLights.erase(it);
-			} else {
-				currentGlowLights.push_back(it->second);
-				++it;
-			}
-		}
-		currentFireEffects.clear();
-		for (auto it = recentFireEffects.begin(); it != recentFireEffects.end();) {
-			if (frame - it->second.frame > kGlowLightGraceFrames) {
-				it = recentFireEffects.erase(it);
-			} else {
-				currentFireEffects.push_back(it->second.bound);
-				++it;
-			}
-		}
-	}
-	if (!settings.EnableGlowLights || settings.GlowLightStrength <= 0.0f)
-		return;
-
-	auto& linearLighting = globals::features::linearLighting;
-	auto& effects11 = globals::features::effects11;
-	const float emitterUnitsSq = ScaledUnitsSq * 0.5f;
-	const size_t placedLights = a_lightsData.size();
-	for (const auto& glow : currentGlowLights) {
-		if (a_lightsData.size() >= MAX_LIGHTS)
-			break;
-
-		LightData light{};
-		const auto color = linearLighting.SRGBToWorking(glow.color);
-		light.color = { color.red, color.green, color.blue };
-		if (effects11.enableEffect)
-			effects11.OverridePointLightColor(light.color);
-
-		const float size = std::clamp(glow.radius / std::sqrt(emitterUnitsSq), 0.25f, 4.0f);
-		const float reach = std::clamp(glow.radius * kGlowRadiusPerSize * settings.GlowLightRadius, kMinGlowRadius, kMaxGlowRadius);
-		const float intensity = DefaultCutoff * (reach * reach / ScaledUnitsSq + size * size * 0.5f) * settings.GlowLightStrength * std::clamp(glow.emissiveMult, 0.5f, 2.0f);
-		light.radius = CalculateRadius(intensity, false, 1.0f, size);
-		light.fadeZone = 1.0f / (light.radius * std::clamp(FadeZoneBase / light.radius, 0.0f, 1.0f));
-		light.sizeBias = emitterUnitsSq * size * size;
-		light.sourceRadius = GetSourceRadius(light.radius);
-		light.lightFlags.set(LightFlags::InverseSquare, LightFlags::Simple);
-		SetLightPosition(light, glow.position);
-
-		const auto& p = light.positionWS.data;
-		const bool placed = std::any_of(a_lightsData.begin(), a_lightsData.begin() + placedLights, [&](const LightData& a_other) {
-			const auto& o = a_other.positionWS.data;
-			const float otherReach = std::max(kMinPlacedLightReach, a_other.radius * kPlacedLightReach);
-			const float dx = p.x - o.x, dy = p.y - o.y, dz = p.z - o.z;
-			return dx * dx + dy * dy + dz * dz < otherReach * otherReach;
-		});
-		if (placed)
-			continue;
-
-		light.fade = intensity * GetLightLODDimmer(p.x * p.x + p.y * p.y + p.z * p.z - light.radius * light.radius);
-		if ((light.color.x + light.color.y + light.color.z) * light.fade > 1e-4f) {
-			light.invRadius = 1.0f / light.radius;
-			a_lightsData.push_back(light);
-			glowLightCount++;
+	currentFireEffects.clear();
+	for (auto it = recentFireEffects.begin(); it != recentFireEffects.end();) {
+		if (frame - it->second.frame > kFireEffectGraceFrames) {
+			it = recentFireEffects.erase(it);
+		} else {
+			currentFireEffects.push_back(it->second.bound);
+			++it;
 		}
 	}
 }
@@ -1478,8 +1372,6 @@ void LightLimitFix::Hooks::BSGeometry_Destroy::thunk(RE::BSGeometry* This)
 	{
 		std::unique_lock lock{ globals::features::lightLimitFix.particleLightsMutex };
 		globals::features::lightLimitFix.vertexColorCache.erase(This);
-		globals::features::lightLimitFix.glowLightCache.erase(This);
-		globals::features::lightLimitFix.recentGlowLights.erase(This);
 		globals::features::lightLimitFix.fireEffectCache.erase(This);
 		globals::features::lightLimitFix.recentFireEffects.erase(This);
 	}

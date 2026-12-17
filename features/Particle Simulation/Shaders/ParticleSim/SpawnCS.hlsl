@@ -489,16 +489,17 @@ void SpawnLeaf(ParticleSim::SpawnEvent footstep, uint localIndex)
 	}
 	if (kind == ParticleSim::LeafKindEmber) {
 		float spread = max(footstep.Clearance, 4.0);
+		bool spark = ParticleSim::Hash(seed, 10) < footstep.Strength;
 		ParticleSim::Particle ember = (ParticleSim::Particle)0;
 		ember.Position = footstep.Position + float3(radial * sqrt(r2) * spread, lerp(-0.2, 0.3, r3) * spread);
-		ember.Velocity = float3(radial * lerp(5.0, 25.0, r4), lerp(60.0, 140.0, r5));
-		ember.Lifetime = lerp(1.6, 3.4, r6);
-		ember.Color = lerp(float3(1.0, 0.55, 0.18), float3(1.0, 0.38, 0.08), r7) * lerp(2.0, 4.0, r8);
-		ember.Size = lerp(0.35, 0.6, r9);
+		ember.Velocity = spark ? float3(radial * lerp(40.0, 110.0, r4), lerp(170.0, 330.0, r5)) : float3(radial * lerp(5.0, 25.0, r4), lerp(50.0, 130.0, r5));
+		ember.Lifetime = spark ? lerp(0.5, 1.2, r6) : lerp(1.8, 4.2, r6);
+		ember.Color = lerp(2.5, 5.0, r8) * (spark ? 1.4 : 1.0);
+		ember.Size = spark ? lerp(0.2, 0.32, r9) : lerp(0.35, 0.65, r9);
 		ember.Type = ParticleSim::TypeLeaf | ParticleSim::FlagFirefly | ParticleSim::FlagEmber;
 		ember.GroundZ = footstep.Position.z;
 		ember.Opacity = 1.0;
-		ember.Extra = float4(0.0, 0.0, footstep.WaterZ, 0.0);
+		ember.Extra = float4(spark ? 0.0 : lerp(0.6, 1.2, r7), spark ? lerp(1.2, 2.0, r7) : lerp(0.35, 0.8, ParticleSim::Hash(seed, 11)), footstep.WaterZ, 0.0);
 		Particles[slot] = ember;
 		return;
 	}

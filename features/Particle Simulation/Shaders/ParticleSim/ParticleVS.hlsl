@@ -131,8 +131,9 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	float fireflyFlash = 0.0;
 	if (firefly && !highlight) {
 		if (ember) {
-			float life = saturate(particle.Age / max(particle.Lifetime, 1e-3));
-			fireflyFlash = (1.0 - life) * (1.0 - life) * (0.75 + 0.25 * sin(particle.Age * 23.0 + seed * 50.0));
+			float heat = exp(-particle.Age * particle.Extra.y);
+			float twinkle = 0.72 + 0.28 * sin(particle.Age * 17.0 + seed * 50.0) * sin(particle.Age * 29.3 + yawSeed * 40.0);
+			fireflyFlash = heat * twinkle;
 		} else {
 			fireflyFlash = ParticleSim::FireflyFlash(seed, ParticleSim::Hash(asuint(particle.GroundZ)), ParticleSim::Time, fireflyKind);
 		}
@@ -142,7 +143,7 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 		if (speed > 1.0) {
 			lengthAxis = motion / speed;
 			widthAxis = cross(normal, lengthAxis);
-			streak = min(speed * 0.045 / halfLength, 1.2);
+			streak = min(speed * 0.045 / halfLength, ember ? 3.0 : 1.2);
 			halfLength *= 1.0 + streak;
 		}
 		puff = float2(streak, fireflyFlash);
@@ -204,8 +205,10 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 		float fadeInOut = smoothstep(0.0, 1.5, particle.Age) * (1.0 - smoothstep(particle.Lifetime - 1.5, particle.Lifetime, particle.Age));
 		output.Color = float4(tint * (0.02 + fireflyFlash) * ParticleSim::FireflyParams.x, fadeInOut * footprint * (1.0 - smoothstep(3500.0, 5000.0, distance)));
 		if (ember) {
-			float cooling = lerp(0.35, 1.0, fireflyFlash);
-			output.Color = float4(particle.Color * float3(1.0, cooling, cooling * cooling) * fireflyFlash, smoothstep(0.0, 0.15, particle.Age) * footprint * (1.0 - smoothstep(2500.0, 4000.0, distance)));
+			float heat = exp(-particle.Age * particle.Extra.y);
+			float3 blackbody = heat > 0.5 ? lerp(float3(1.0, 0.38, 0.07), float3(1.0, 0.7, 0.34), heat * 2.0 - 1.0) : lerp(float3(0.9, 0.1, 0.01), float3(1.0, 0.38, 0.07), heat * 2.0);
+			float burnOut = 1.0 - smoothstep(particle.Lifetime - 0.3, particle.Lifetime, particle.Age);
+			output.Color = float4(particle.Color.x * blackbody * heat * fireflyFlash, smoothstep(0.0, 0.1, particle.Age) * burnOut * footprint * (1.0 - smoothstep(2500.0, 4000.0, distance)));
 		}
 	}
 	output.WorldPosition = positionWS;

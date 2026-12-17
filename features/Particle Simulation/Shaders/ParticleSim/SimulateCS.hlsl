@@ -115,12 +115,24 @@ void SimulateFish(inout ParticleSim::Particle particle)
 void SimulateEmber(inout ParticleSim::Particle particle, uint index, float3 force)
 {
 	float deltaTime = ParticleSim::DeltaTime;
-	float phase = ParticleSim::Hash(index, asuint(particle.GroundZ)) * 6.28318530718;
+	uint salt = asuint(particle.GroundZ);
+	float phase = ParticleSim::Hash(index, salt) * 6.28318530718;
 	float time = particle.Age;
-	float2 swirl = float2(sin(time * 4.3 + phase * 1.9), cos(time * 3.7 + phase * 2.7)) * 35.0;
-	float3 target = float3(ParticleSim::Wind * ParticleSim::LeafWind * 0.8 + swirl, 90.0 * exp(-time * 0.6));
-	particle.Velocity = lerp(particle.Velocity, target, 1.0 - exp(-1.8 * deltaTime)) + force;
+	float buoyancy = particle.Extra.x;
+	float heat = exp(-time * particle.Extra.y);
+	float2 eddy = float2(sin(time * 4.3 + phase * 1.9), cos(time * 3.7 + phase * 2.7)) + 0.5 * float2(sin(time * 9.7 + phase * 3.3), cos(time * 8.9 + phase * 4.1));
+	float lift = 120.0 * buoyancy * exp(-time * 0.5) - 30.0 * (1.0 - heat);
+	float3 air = float3(ParticleSim::Wind * ParticleSim::LeafWind * 0.8 + eddy * 32.0 * buoyancy, lift);
+	particle.Velocity = lerp(particle.Velocity, air, 1.0 - exp(-lerp(0.7, 1.8, saturate(buoyancy)) * deltaTime)) + force;
+	particle.Velocity.z -= ParticleSim::Gravity * 0.3 * saturate(1.0 - buoyancy) * deltaTime;
+	uint tick = (uint)(time * 10.0);
+	if (buoyancy > 0.0 && ParticleSim::Hash(index, salt + tick * 7u) > 0.97) {
+		float3 kick = float3(ParticleSim::Hash(index, salt + tick * 7u + 1u), ParticleSim::Hash(index, salt + tick * 7u + 2u), ParticleSim::Hash(index, salt + tick * 7u + 3u)) * 2.0 - 1.0;
+		particle.Velocity += kick * 500.0 * deltaTime;
+	}
 	particle.Position += particle.Velocity * deltaTime;
+	if (particle.Velocity.z < 0.0 && particle.Position.z < particle.GroundZ - 60.0)
+		particle.Lifetime = 0.0;
 }
 
 void SimulateButterfly(inout ParticleSim::Particle particle, uint index, float3 force)

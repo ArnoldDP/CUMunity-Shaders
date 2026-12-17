@@ -190,6 +190,7 @@ namespace
 	constexpr float kEmberMergeDistance = 60.0f;
 	constexpr uint32_t kMaxEmberSources = 24;
 	constexpr float kEmberSourcesPerSecond = 2.5f;
+	constexpr float kEmberCrackleChance = 0.08f;
 	bool GetNodePosition(RE::NiAVObject* a_root, const RE::BSFixedString& a_name, RE::NiPoint3& o_position)
 	{
 		const auto node = a_root ? a_root->GetObjectByName(a_name) : nullptr;
@@ -2685,21 +2686,18 @@ void ParticleSim::BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a
 	}
 
 	emberSources.clear();
-	auto add = [&](const RE::NiPoint3& a_position, float a_radius, float a_spread, float a_lift) {
-		if (emberSources.size() >= kMaxEmberSources || a_position.GetDistance(a_cameraPosition) > kEmberReach)
-			return;
+	for (const auto& flame : lightLimitFix.GetFireEffects()) {
+		if (emberSources.size() >= kMaxEmberSources)
+			break;
+		const RE::NiPoint3 position{ flame.x, flame.y, flame.z };
+		if (position.GetDistance(a_cameraPosition) > kEmberReach)
+			continue;
 		const bool merged = std::any_of(emberSources.begin(), emberSources.end(), [&](const RE::NiPoint4& a_source) {
-			const float dx = a_source.x - a_position.x, dy = a_source.y - a_position.y;
+			const float dx = a_source.x - position.x, dy = a_source.y - position.y;
 			return dx * dx + dy * dy < kEmberMergeDistance * kEmberMergeDistance;
 		});
 		if (!merged)
-			emberSources.push_back({ a_position.x, a_position.y, a_position.z + a_radius * a_lift, a_spread });
-	};
-	for (const auto& flame : lightLimitFix.GetFireEffects())
-		add({ flame.x, flame.y, flame.z }, flame.w, std::clamp(flame.w * 0.5f, 6.0f, 120.0f), 0.0f);
-	for (const auto& glow : lightLimitFix.GetGlowLights()) {
-		if (glow.fire)
-			add(glow.position, glow.radius, std::clamp(glow.radius * 0.5f, 6.0f, 200.0f), 0.3f);
+			emberSources.push_back({ position.x, position.y, position.z, std::clamp(flame.w * 0.5f, 6.0f, 120.0f) });
 	}
 	debug.emberSources = static_cast<uint32_t>(emberSources.size());
 	if (emberSources.empty() || a_deltaTime <= 0.0f) {
@@ -2718,14 +2716,15 @@ void ParticleSim::BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a
 	for (uint32_t emitted = 0; emberBudget >= 1.0f && emitted < 3 && frameEvents.size() < kMaxEventsPerFrame; ++emitted) {
 		emberBudget -= 1.0f;
 		const auto& source = emberSources[std::min(static_cast<size_t>(random() * static_cast<float>(emberSources.size())), emberSources.size() - 1)];
-		const uint32_t count = 1 + static_cast<uint32_t>(random() * random() * 4.0f);
+		const bool crackle = random() < kEmberCrackleChance;
+		const uint32_t count = crackle ? 5 + static_cast<uint32_t>(random() * 5.0f) : 1 + static_cast<uint32_t>(random() * random() * 4.0f);
 
 		eventSeed = eventSeed * 1664525u + 1013904223u;
 		SpawnEvent emberEvent{};
 		emberEvent.Position = { source.x, source.y, source.z };
 		emberEvent.Surface = static_cast<uint>(Surface::Hard);
 		emberEvent.Forward = { 1.0f, 0.0f };
-		emberEvent.Strength = 1.0f;
+		emberEvent.Strength = crackle ? 0.8f : 0.2f;
 		emberEvent.Scale = 1.0f;
 		emberEvent.Seed = eventSeed;
 		emberEvent.Clearance = source.w;
@@ -3397,7 +3396,7 @@ void ParticleSim::DrawSettings()
 			ImGui::TextWrapped("%s", T(TKEY("fish_intensity_tooltip"), "Fish jumping out of calm, open water near you, mostly at dawn and dusk, with a splash and rings where they leave and fall back in. Wind, rain and snow calm them. 0 turns them off."));
 		ImGui::SliderFloat(T(TKEY("ember_intensity"), "Fire Embers"), &settings.EmberIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextWrapped("%s", T(TKEY("ember_intensity_tooltip"), "Glowing sparks rising from the flames of campfires, braziers and forges, and from glowing coals and lava, cooling as they climb and drifting with the wind. Fewer in rain. Needs Light Limit Fix. 0 turns them off."));
+			ImGui::TextWrapped("%s", T(TKEY("ember_intensity_tooltip"), "Glowing embers rising from the flames of campfires, braziers and forges, with the odd crackle throwing out a shower of fast sparks. They cool from yellow to deep red as they climb and drift with the wind. Only ordinary fire sends them up, not magical or coloured flames. Fewer in rain. Needs Light Limit Fix. 0 turns them off."));
 		ImGui::TreePop();
 	}
 

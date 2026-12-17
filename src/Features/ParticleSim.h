@@ -481,7 +481,7 @@ private:
 	void BuildFishEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw);
 	float emberBudget = 0.0f;
 	std::vector<RE::NiPoint4> emberSources;
-	/** @brief Sends embers up from the flame effect meshes and burning glow meshes LLF saw drawn last frame. */
+	/** @brief Sends embers up from the warm flame effect meshes LLF saw drawn in the last few frames. */
 	void BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
 	std::vector<SpawnEvent> frameEvents;
 	std::unordered_map<RE::FormID, WadeTravel> wadeTravel;
