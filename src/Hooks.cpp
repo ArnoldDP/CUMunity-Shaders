@@ -1342,6 +1342,8 @@ namespace Hooks
 						}
 						return 0;
 					}
+					if (pass == HiZOcclusion::kCameraPass && hiz.IsTightBoxHidden(geo))
+						return 0;
 				}
 			}
 
