@@ -38,6 +38,7 @@
 #include "Features/SoftBody.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
+#include "Features/TreeWind.h"
 #include "Features/Upscaling.h"
 #include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricShadows.h"
@@ -338,6 +339,12 @@ void State::Draw(bool a_isCompute)
 		if (truePBR.loaded) {
 			ZoneScopedN("TruePBR::SetShaderResources");
 			truePBR.SetShaderResources(context);
+		}
+
+		// Dispatches keep the last graphics shader in currentShader, and their compute shaders read no wind
+		if (globals::features::treeWind.loaded && !a_isCompute) {
+			ZoneScopedN("TreeWind::SetShaderResources");
+			globals::features::treeWind.SetShaderResources(context);
 		}
 
 		if (globals::features::softBody.loaded)

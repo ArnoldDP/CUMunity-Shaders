@@ -29,6 +29,7 @@
         "TerrainBlending": 1,
         "TerrainShadows": 1,
         "TerrainVariation": 2,
+        "TreeWind": 22,
         "TruePBR": 3,
         "Upscaling": 15,
         "ViewAtmosphere": 13,
