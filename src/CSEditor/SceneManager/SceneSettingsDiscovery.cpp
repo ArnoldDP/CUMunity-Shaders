@@ -503,6 +503,7 @@ try {
 		if (!BaselineManager::GetSingleton()->IsValidDocument(*document, path) ||
 			!Util::FileHelpers::WriteJsonAtomically(path, *document, kOverwriteJsonIndent, "preset baseline"))
 			return false;
+		BaselineManager::SyncCommunityShadersCounterpart(path);
 	}
 	for (const auto& [featureName, disabled] : info.disableAtBoot)
 		manifest[UnifiedPresetCatalog::kDisableAtBootKey][featureName] = disabled;

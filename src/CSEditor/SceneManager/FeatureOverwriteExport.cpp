@@ -6,6 +6,7 @@
 #include "Feature.h"
 #include "I18n/I18n.h"
 #include "IconsTabler.h"
+#include "Presets/CommunityShadersCompat.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "SceneSettingsManager.h"
 #include "Utils/FileSystem.h"
@@ -82,6 +83,8 @@ namespace
 		std::vector<SettingRow> rows;
 		std::vector<std::string> groups;
 		std::vector<uint8_t> ticked;
+		/// Settings Community Shaders has no equivalent of, set away from how it looks there.
+		std::vector<std::string> cannotMatch;
 		bool loaded = false;
 
 		/// Which destination the file states below describe.
@@ -178,6 +181,7 @@ namespace
 				.value = FormatValue(entry.values[json::json_pointer(setting.path)]),
 				.group = static_cast<size_t>(found - entry.groups.begin()) });
 		}
+		entry.cannotMatch = CommunityShadersCompat::ListSettingsCommunityShadersCannotMatch(entry.shortName, entry.values);
 		// Labels sort ungrouped settings among the groups, so gather each group into one run.
 		std::ranges::stable_sort(entry.rows, {}, &SettingRow::group);
 		entry.ticked.assign(entry.rows.size(), uint8_t{ 0 });
@@ -489,12 +493,26 @@ namespace
 			std::ranges::fill(entry.ticked, uint8_t{ 0 });
 	}
 
+	/** @brief Warns when a ticked setting is one Community Shaders cannot match. */
+	void DrawCannotMatchNote(const FeatureExport& entry)
+	{
+		std::string lines;
+		for (size_t index = 0; index < entry.rows.size(); ++index) {
+			if (entry.ticked[index] && std::ranges::contains(entry.cannotMatch, entry.rows[index].path))
+				lines += "\n  " + entry.rows[index].name;
+		}
+		if (!lines.empty())
+			Util::Text::WrappedWarning("%s%s", T(TKEY("export.cs_cannot_match"), "Community Shaders has no equivalent of these settings, so the preset will look different there:"),
+				lines.c_str());
+	}
+
 	void DrawSettings(FeatureExport& entry)
 	{
 		DrawSettingFilters(entry);
 		const auto visible = FilterRows(entry);
 		DrawSettingTable(entry, BuildLines(entry, visible));
 		DrawSelectionFooter(entry, visible);
+		DrawCannotMatchNote(entry);
 	}
 
 	void DrawResults(const ExportCounts& counts)
@@ -555,6 +573,8 @@ namespace
 			// The exported value is now the baseline's, so the scene resolves over it as it will after a reopen.
 			SceneSettingsManager::GetSingleton()->ReleaseSketches(entry.shortName);
 		}
+		for (const auto& [path, previous] : written)
+			BaselineManager::SyncCommunityShadersCounterpart(path);
 		auto& catalog = UnifiedPresetCatalog::GetSingleton();
 		catalog.Discover();
 		catalog.ReapplyIfInUse(Util::FileHelpers::SanitizeFileName(target.name));

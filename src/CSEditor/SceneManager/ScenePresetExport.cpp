@@ -30,6 +30,7 @@
 #include "Features/Effects11/PresetManager.h"
 #include "Features/PostProcessing.h"
 #include "Menu/PresetsPageRenderer.h"
+#include "Presets/CommunityShadersCompat.h"
 #include "Presets/PostProcessingPresets.h"
 #include "Presets/PresetCompatibility.h"
 #include "Presets/UnifiedPresetCatalog.h"
@@ -87,6 +88,9 @@ namespace
 	bool simplified = false;
 	/// Features whose base settings go into the pack's Baseline folder, ticked by the user.
 	std::vector<std::string> baselineFeatures;
+	/// The ticked features the note below was built for, and the note: what Community Shaders cannot match.
+	std::optional<std::vector<std::string>> cannotMatchFeatures;
+	std::string cannotMatchNote;
 	Util::ConfirmationPopup exportConfirmation;
 	/// Asks before applying the export would disable the enabled packs it conflicts with.
 	Util::ConfirmationPopup applyConfirmation;
@@ -258,10 +262,11 @@ namespace
 		return feature && feature->IsCore();
 	}
 
-	/// Features the required list offers: loaded, user-facing, and not core.
-	bool IsRequirableFeature(const Feature* feature)
+	/// Features the required list offers: loaded, user-facing, not core, and also in Community Shaders.
+	bool IsRequirableFeature(Feature* feature)
 	{
-		return feature && feature->loaded && feature->IsInMenu() && !feature->IsCore();
+		return feature && feature->loaded && feature->IsInMenu() && !feature->IsCore() &&
+		       !CommunityShadersCompat::IsBottledShadersOnlyFeature(feature->GetShortName());
 	}
 
 	/// Whether the export would carry settings for a feature, from the user or any mod layer.
@@ -326,6 +331,7 @@ namespace
 		includePostProcessing = false;
 		simplified = false;
 		baselineFeatures.clear();
+		cannotMatchFeatures.reset();
 		presetTags.clear();
 		requiredPlugins.clear();
 		collidingFiles.clear();
@@ -507,7 +513,8 @@ namespace
 									"{count} selected")
 				.c_str());
 		Util::AddTooltip(T(TKEY("scene_export_features_tooltip"),
-			"Features this export has settings for start ticked. Core features ship with every install, so they are not listed."));
+			"Features this export has settings for start ticked. Core features ship with every install, and features only Bottled Shaders has "
+			"are left out so Community Shaders applies the pack without asking, so neither is listed."));
 
 		ImGui::TextUnformatted(T(TKEY("scene_export_plugins"), "Required plugins"));
 		ImGui::SetNextItemWidth(-1);
@@ -639,6 +646,39 @@ namespace
 			"sets them. This is how Post Processing presets are made."));
 	}
 
+	/** @brief Lists the ticked features' settings Community Shaders has no equivalent of and are set away from how it looks. */
+	const std::string& DescribeCannotMatch()
+	{
+		if (cannotMatchFeatures == baselineFeatures)
+			return cannotMatchNote;
+		cannotMatchFeatures = baselineFeatures;
+		cannotMatchNote.clear();
+		if (baselineFeatures.empty())
+			return cannotMatchNote;
+		std::string lines;
+		SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
+		for (const auto& shortName : baselineFeatures) {
+			auto* feature = Feature::FindFeatureByShortName(shortName);
+			if (!feature)
+				continue;
+			json settings;
+			feature->SaveSettings(settings);
+			const auto pointers = CommunityShadersCompat::ListSettingsCommunityShadersCannotMatch(shortName, settings);
+			if (pointers.empty())
+				continue;
+			const auto exportSettings = Util::Settings::GetExportSettings(shortName, settings);
+			for (const auto& pointer : pointers) {
+				const auto found = std::ranges::find(exportSettings, pointer, &Util::Settings::ExportSetting::path);
+				lines += std::format("\n  {}: {}", feature->GetDisplayName(), found != exportSettings.end() ? found->label : pointer.substr(1));
+			}
+		}
+		if (!lines.empty())
+			cannotMatchNote = T(TKEY("scene_export_cs_cannot_match"),
+								  "Community Shaders has no equivalent of these settings, so the preset will look different there:") +
+			                  lines;
+		return cannotMatchNote;
+	}
+
 	/** @brief Feature checklist for the Baseline folder: each ticked feature's base settings go in the pack. */
 	void DrawBaselineFeatureList(float visibleLines)
 	{
@@ -679,6 +719,8 @@ namespace
 									{ { "count", std::to_string(baselineFeatures.size()) } },
 									"{count} selected")
 				.c_str());
+		if (const auto& note = DescribeCannotMatch(); !note.empty())
+			Util::Text::WrappedWarning("%s", note.c_str());
 	}
 
 	/** @brief Whether the form carries any base settings: a ticked feature, or Post Processing. */
@@ -705,7 +747,10 @@ namespace
 			require(shortName);
 		if (includePostProcessing && CanIncludePostProcessing())
 			require(PostProcessingPresets::kFeatureShortName);
-		std::erase_if(info.requiredFeatures, IsCoreFeature);
+		// Community Shaders asks before applying a pack that requires a feature it lacks.
+		std::erase_if(info.requiredFeatures, [](const std::string& shortName) {
+			return IsCoreFeature(shortName) || CommunityShadersCompat::IsBottledShadersOnlyFeature(shortName);
+		});
 		return info;
 	}
 
