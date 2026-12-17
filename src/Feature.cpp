@@ -39,6 +39,7 @@
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralLightning.h"
 #include "Features/ProceduralNightSky.h"
+#include "Features/ProceduralSun.h"
 #include "Features/RadianceCascades.h"
 #include "Features/RadianceReflections.h"
 #include "Features/RainRefraction.h"
@@ -278,6 +279,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::particleSim,
 		&globals::features::proceduralLightning,
 		&globals::features::proceduralNightSky,
+		&globals::features::proceduralSun,
 		&globals::features::heatHaze,
 		&globals::features::rainbows,
 		&globals::features::cameraFX,

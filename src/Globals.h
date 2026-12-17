@@ -58,6 +58,7 @@ struct SoftBody;
 struct ParticleSim;
 struct ProceduralLightning;
 struct ProceduralNightSky;
+struct ProceduralSun;
 struct HeatHaze;
 struct Rainbows;
 struct CameraFX;
@@ -182,6 +183,7 @@ namespace globals
 		extern ParticleSim particleSim;
 		extern ProceduralLightning proceduralLightning;
 		extern ProceduralNightSky proceduralNightSky;
+		extern ProceduralSun proceduralSun;
 		extern HeatHaze heatHaze;
 		extern Rainbows rainbows;
 		extern CameraFX cameraFX;

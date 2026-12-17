@@ -19,6 +19,7 @@
 #include "Features/NightEye.h"
 #include "Features/PhysicalSky.h"
 #include "Features/ProceduralNightSky.h"
+#include "Features/ProceduralSun.h"
 #include "Features/RadianceCascades.h"
 #include "Features/RainRefraction.h"
 #include "Features/Skin.h"
@@ -97,5 +98,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::waterEffects.GetCommonBufferData(),
 		globals::features::radianceCascades.GetCommonBufferData(),
 		globals::features::softBody.GetCommonBufferData(),
-		globals::features::unifiedWater.GetRuntimeData());
+		globals::features::unifiedWater.GetRuntimeData(),
+		globals::features::proceduralSun.GetCommonBufferData());
 }

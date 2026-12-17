@@ -844,6 +844,23 @@ namespace SharedData
 		float2 pad;
 	};
 
+	struct ProceduralSunSettings
+	{
+		uint enabled;
+		float sunDiskCos;
+		float diskIntensity;
+		float edgeSoftness;
+
+		uint haloEnabled;
+		float sunHaloCos;
+		float haloIntensity;
+		float haloFalloff;
+
+		float cloudOcclusionStrength;
+		float sunQuadModelRadius;
+		float2 pad0;
+	};
+
 	struct SoftBodySettings
 	{
 		float PressureBlanch;  // 0 .. 1: how pale fully pressed skin turns
@@ -890,6 +907,7 @@ namespace SharedData
 		RadianceCascadesSettings radianceCascadesSettings;
 		SoftBodySettings softBodySettings;
 		uint4 unifiedWaterRuntime;
+		ProceduralSunSettings proceduralSunSettings;
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);

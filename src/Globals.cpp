@@ -39,6 +39,7 @@
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralLightning.h"
 #include "Features/ProceduralNightSky.h"
+#include "Features/ProceduralSun.h"
 #include "Features/RadianceCascades.h"
 #include "Features/RadianceReflections.h"
 #include "Features/RainRefraction.h"
@@ -147,6 +148,7 @@ namespace globals
 		ParticleSim particleSim{};
 		ProceduralLightning proceduralLightning{};
 		ProceduralNightSky proceduralNightSky{};
+		ProceduralSun proceduralSun{};
 		HeatHaze heatHaze{};
 		Rainbows rainbows{};
 		CameraFX cameraFX{};

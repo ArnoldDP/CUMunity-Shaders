@@ -10,6 +10,23 @@
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 
+#if defined(PROCEDURAL_SUN)
+#	include "ProceduralSun/ProceduralSun.hlsli"
+
+/** @brief True for the in-world sun pass, unless Physical Sky is enabled. */
+bool IsProceduralSunActive()
+{
+#	if defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled)
+		return false;
+#	endif
+	return SharedData::proceduralSunSettings.enabled &&
+	       (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsSun) &&
+	       (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) &&
+	       !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection);
+}
+#endif
+
 #if defined(PHYSICAL_SKY)
 /** @brief True when Physical Sky replaces the vanilla cloud layers, which then draw nothing. */
 bool AreVanillaCloudsHidden()
@@ -129,6 +146,15 @@ VS_OUTPUT main(VS_INPUT input)
 	}
 #	endif
 
+#	if defined(PROCEDURAL_SUN) && defined(TEX) && !defined(DITHER)
+	if (IsProceduralSunActive()) {
+		float outerCos = SharedData::proceduralSunSettings.haloEnabled && SharedData::proceduralSunSettings.haloIntensity > 0.0f ?
+		                     SharedData::proceduralSunSettings.sunHaloCos :
+		                     SharedData::proceduralSunSettings.sunDiskCos;
+		inputPosition.xyz = StandaloneSun::ResizeBillboardVertex(input.Position.xyz, World, SharedData::proceduralSunSettings.sunQuadModelRadius, outerCos);
+	}
+#	endif
+
 #	if defined(PHYSICAL_SKY) && defined(DITHER) && !defined(TEX)
 	if (SharedData::physSkyData.enabled) {
 		// The atmosphere mesh ends at the equator; the LUT covers the whole sky.
@@ -141,7 +167,10 @@ VS_OUTPUT main(VS_INPUT input)
 
 #	if defined(OCCLUSION)
 
-	// Intentionally left blank
+#		if defined(PROCEDURAL_SUN)
+	if (IsProceduralSunActive())
+		inputPosition.xyz *= StandaloneSun::GetOcclusionBillboardScale(SharedData::proceduralSunSettings.sunQuadModelRadius);
+#		endif
 
 #	elif defined(MOONMASK)
 
@@ -391,8 +420,43 @@ PS_OUTPUT main(PS_INPUT input)
 	bool enableProceduralSun = false;
 #		endif
 
+	float2 hdrSunTexCoord = input.TexCoord0.xy;
+	float sunCloudTransmission = 1.0;
+	bool standaloneSunActive = false;
+#		if defined(PROCEDURAL_SUN) && defined(TEX) && !defined(DITHER)
+	standaloneSunActive = IsProceduralSunActive();
+	if (standaloneSunActive) {
+		float3 viewDirection = normalize(input.WorldPosition.xyz);
+		float cosTheta = clamp(dot(viewDirection, SharedData::SunDirection.xyz), -1.0f, 1.0f);
+		float3 proceduralSunColor;
+		float sunCoverage;
+		SunDisc::Evaluate(
+			cosTheta,
+			SharedData::proceduralSunSettings.sunDiskCos,
+			SharedData::proceduralSunSettings.edgeSoftness,
+			SharedData::proceduralSunSettings.sunHaloCos,
+			SharedData::proceduralSunSettings.haloFalloff,
+			SharedData::proceduralSunSettings.diskIntensity,
+			SharedData::proceduralSunSettings.haloEnabled ? SharedData::proceduralSunSettings.haloIntensity : 0.0f,
+			proceduralSunColor,
+			sunCoverage);
+
+		baseColor.xyz = ColorManagement::TextureToWorking(proceduralSunColor, true);
+		baseColor.w = sunCoverage;
+#			if defined(CLOUD_SHADOWS)
+		if (sunCoverage > 0.0f && SharedData::proceduralSunSettings.cloudOcclusionStrength > 0.0f) {
+			float cloudOpacity = CloudShadows::CloudShadowsTexture.SampleLevel(SampBaseSampler, viewDirection, 0).x;
+			sunCloudTransmission = StandaloneSun::GetCloudTransmission(cloudOpacity, SharedData::proceduralSunSettings.cloudOcclusionStrength);
+		}
+#			endif
+		// The resized billboard's UVs span the outer cone, not the disc, so the HDR gain weighs only brightness and coverage
+		hdrSunTexCoord = 0.5;
+		skyScale = 0.0;
+	}
+#		endif
+
 #		if defined(HDR_OUTPUT)
-	float hdrSunGain = HDRSun::GetHdrSunGain(input.TexCoord0.xy, baseColor);
+	float hdrSunGain = HDRSun::GetHdrSunGain(hdrSunTexCoord, baseColor);
 	baseColor.xyz *= hdrSunGain;
 	const bool physicalSkyHdrSun = HDRSun::IsHdrSunActive() && SharedData::physSkyData.enabled && !enableProceduralSun;
 	if (physicalSkyHdrSun) {
@@ -404,7 +468,7 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 
 #			if defined(CLOUD_SHADOWS)
-	if (physicalSkyHdrSun) {
+	if (physicalSkyHdrSun && !standaloneSunActive) {
 		float cloudMult = CloudShadows::GetCloudShadowMult(input.WorldPosition.xyz, SampBaseSampler);
 		baseColor.xyz *= cloudMult;
 #				if defined(ENABLE_LL)
@@ -425,6 +489,8 @@ PS_OUTPUT main(PS_INPUT input)
 	if (AreVanillaCloudsHidden())
 		baseColor.a = 0;  // Hide vanilla clouds when disabled (no cloud shadows)
 #		endif
+	// After the HDR gain, whose coverage weighting would otherwise count the cloud a second time
+	baseColor.w *= sunCloudTransmission;
 
 #		if defined(DITHER)
 	float2 noiseGradUv = float2(0.125, 0.125) * (input.Position.xy + Random::TemporalTileOffset(SharedData::FrameCount, 8.0));
@@ -510,6 +576,12 @@ PS_OUTPUT main(PS_INPUT input)
 
 	psout.Color.w = input.Color.w * baseColor.w;
 	psout.Color.xyz = vertexColor * baseColor.xyz + skyScale;
+
+#			if defined(PROCEDURAL_SUN) && defined(TEX)
+	// The disc intensity and HDR gain can multiply past the render target's range
+	if (standaloneSunActive)
+		psout.Color.xyz = clamp(psout.Color.xyz, 0.0f, SunDisc::MaxRadiance);
+#			endif
 
 #			if defined(CLOUDS) && defined(EFFECTS11)
 	[branch] if (SharedData::enbSettings.Enable)

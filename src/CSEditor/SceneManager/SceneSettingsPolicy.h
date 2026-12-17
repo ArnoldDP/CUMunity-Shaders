@@ -113,6 +113,7 @@ namespace SceneSettingsPolicy
 		{ "ImageBasedLighting" },
 		{ "PhysicalSky" },
 		{ "PostProcessing" },
+		{ "ProceduralSun" },
 		{ "RadianceCascades" },
 		{ "ScreenSpaceShadows" },
 		{ "Skylighting" },
