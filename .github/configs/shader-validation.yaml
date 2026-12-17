@@ -22868,6 +22868,14 @@ shaders:
                         - ALPHA_TEST
                         - RENDER_SHADOWMAP
                         - RENDER_SHADOWMAP_PB
+                  - entry: Utility:Vertex:140A3
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - ALPHA_TEST
+                        - RENDER_SHADOWMAP
+                        - RENDER_SHADOWMAP_PB
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:12083
                     defines:
                         - VC
@@ -23170,6 +23178,12 @@ shaders:
                         - TEXTURE
                         - RENDER_SHADOWMAP
                         - RENDER_SHADOWMAP_PB
+                  - entry: Utility:Vertex:14022
+                    defines:
+                        - TEXTURE
+                        - RENDER_SHADOWMAP
+                        - RENDER_SHADOWMAP_PB
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:1002
                     defines:
                         - TEXTURE
@@ -23498,6 +23512,13 @@ shaders:
                         - NORMALS
                         - RENDER_SHADOWMAP
                         - RENDER_SHADOWMAP_PB
+                  - entry: Utility:Vertex:1403A
+                    defines:
+                        - TEXTURE
+                        - NORMALS
+                        - RENDER_SHADOWMAP
+                        - RENDER_SHADOWMAP_PB
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:1A
                     defines:
                         - TEXTURE
@@ -23908,6 +23929,14 @@ shaders:
                         - ALPHA_TEST
                         - RENDER_SHADOWMAP
                         - RENDER_SHADOWMAP_PB
+                  - entry: Utility:Vertex:140BA
+                    defines:
+                        - TEXTURE
+                        - NORMALS
+                        - ALPHA_TEST
+                        - RENDER_SHADOWMAP
+                        - RENDER_SHADOWMAP_PB
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:1209A
                     defines:
                         - TEXTURE
@@ -24061,6 +24090,15 @@ shaders:
                         - ALPHA_TEST
                         - RENDER_SHADOWMAP
                         - RENDER_SHADOWMAP_PB
+                  - entry: Utility:Vertex:140BB
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - NORMALS
+                        - ALPHA_TEST
+                        - RENDER_SHADOWMAP
+                        - RENDER_SHADOWMAP_PB
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:1209B
                     defines:
                         - VC
@@ -24260,6 +24298,16 @@ shaders:
                         - RENDER_SHADOWMAP
                         - RENDER_SHADOWMAP_PB
                         - TREE_ANIM
+                  - entry: Utility:Vertex:40140BB
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - NORMALS
+                        - ALPHA_TEST
+                        - RENDER_SHADOWMAP
+                        - RENDER_SHADOWMAP_PB
+                        - TREE_ANIM
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:401609B
                     defines:
                         - VC
