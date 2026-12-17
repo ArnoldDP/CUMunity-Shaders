@@ -74,7 +74,7 @@ namespace
 	{
 		std::error_code ec;
 		return std::ranges::all_of(shortNames, [&](const std::string& shortName) {
-			return std::filesystem::exists(Util::PathHelpers::GetFeatureIniPath(shortName), ec);
+			return std::filesystem::exists(Util::PathHelpers::GetFeatureIniPath(CommunityShadersCompat::ResolveFeatureName(shortName)), ec);
 		});
 	}
 
@@ -575,7 +575,7 @@ void UnifiedPresetCatalog::DiscoverUnifiedPacks()
 			if (auto path = ResolveRelative(packRoot, shot); !path.empty())
 				pack.screenshotPaths.push_back(std::move(path));
 		}
-		pack.compat = PresetCompatibility::Evaluate(pack.csVersion, pack.requiredFeatures, pack.requiredPlugins);
+		pack.compat = PresetCompatibility::Evaluate(pack.csVersion, pack.requiredFeatures, pack.requiredPlugins, CommunityShadersCompat::ResolvePackHost(packId));
 
 		pack.effects11Root = ResolveEffects11Root(packRoot, meta);
 		pack.hasEffects11 = !pack.effects11Root.empty();

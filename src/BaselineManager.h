@@ -37,6 +37,9 @@ public:
 
 		// Keys the feature does not serialize; dropped from values when the file is applied
 		std::vector<std::string> unknownKeys;
+
+		/// The Community Shaders-only feature the file was written for; values hold its translation into featureName.
+		std::string translatedFrom;
 	};
 
 	static constexpr std::string_view kFailedToLoad = "failed to load";
@@ -144,6 +147,14 @@ public:
 	 */
 	bool IsValidDocument(const json& document, const std::filesystem::path& filePath);
 
+	/**
+	 * @brief Writes beside an exported Baseline file the Community Shaders-only feature file that carries its settings
+	 *        there (ScreenSpaceGI.json beside RadianceCascades.json), or removes that file when nothing carries over.
+	 *        Bottled Shaders ignores it while the pack has the feature's own file.
+	 * @param baselineFile The exported file; other features are left alone
+	 */
+	static void SyncCommunityShadersCounterpart(const std::filesystem::path& baselineFile);
+
 private:
 	BaselineManager() = default;
 	~BaselineManager() = default;
@@ -165,6 +176,13 @@ private:
 	 * @return Number of files processed, counted against the per-scan safety limit
 	 */
 	size_t DiscoverDirectory(const std::filesystem::path& directory, const std::string& packId);
+
+	/**
+	 * @brief Makes the files a pack added from index first render as their host build does: drops a translated file the
+	 *        pack also has its own file for and, for a Community Shaders pack, layers the parity values of each feature
+	 *        it sets (Baseline or scene layer) beneath its own values
+	 */
+	void ApplyCommunityShadersCompat(const std::string& packId, size_t first);
 
 	/**
 	 * @brief Validates Baseline file format and content

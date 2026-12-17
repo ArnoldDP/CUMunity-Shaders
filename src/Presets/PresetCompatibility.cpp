@@ -105,10 +105,21 @@ namespace PresetCompatibility
 		for (const auto& shortName : requiredFeatures) {
 			if (shortName.empty())
 				continue;
-			if (!Feature::FindFeatureByShortName(shortName))
+			const auto resolved = CommunityShadersCompat::ResolveFeatureName(shortName);
+			if (Feature::IsFeatureKnown(resolved) && !Feature::FindFeatureByShortName(resolved))
 				missing.push_back(shortName);
 		}
 		return missing;
+	}
+
+	std::vector<std::string> UnavailableRequiredFeatures(const std::vector<std::string>& requiredFeatures)
+	{
+		std::vector<std::string> unavailable;
+		for (const auto& shortName : requiredFeatures) {
+			if (!shortName.empty() && !Feature::IsFeatureKnown(CommunityShadersCompat::ResolveFeatureName(shortName)))
+				unavailable.push_back(shortName);
+		}
+		return unavailable;
 	}
 
 	std::vector<std::string> MissingRequiredPlugins(const std::vector<std::string>& requiredPlugins)
@@ -130,15 +141,22 @@ namespace PresetCompatibility
 	}
 
 	Warning Evaluate(std::string_view requiredCsVersion, const std::vector<std::string>& requiredFeatures,
-		const std::vector<std::string>& requiredPlugins)
+		const std::vector<std::string>& requiredPlugins, CommunityShadersCompat::Host host)
 	{
+		const bool communityShaders = host == CommunityShadersCompat::Host::CommunityShaders;
 		Warning warning;
-		warning.versionGap = CompareRequiredCsVersion(requiredCsVersion);
+		warning.versionGap = communityShaders ? VersionGap::None : CompareRequiredCsVersion(requiredCsVersion);
 		warning.missingFeatures = MissingRequiredFeatures(requiredFeatures);
+		warning.unavailableFeatures = UnavailableRequiredFeatures(requiredFeatures);
 		warning.missingPlugins = MissingRequiredPlugins(requiredPlugins);
 
 		auto* i18n = I18n::GetSingleton();
 		const std::string required{ requiredCsVersion };
+		if (communityShaders) {
+			warning.hostMessage = T("menu.presets.compat_host_cs",
+				"Made for Community Shaders. Settings that only Bottled Shaders has are set to match how it looks there.");
+			warning.hostMessageCompact = T("menu.presets.compat_host_cs_short", "Community Shaders preset");
+		}
 		if (warning.versionGap == VersionGap::Major) {
 			warning.versionMessage = i18n->Format("menu.presets.compat_cs_major",
 				{ { "required", required }, { "current", CurrentCsVersionString() } },
@@ -159,6 +177,11 @@ namespace PresetCompatibility
 			warning.featuresMessage = i18n->Format("menu.presets.compat_features_missing",
 				{ { "features", JoinNames(warning.missingFeatures) } },
 				"Missing required feature(s): {features}");
+		}
+		if (!warning.unavailableFeatures.empty()) {
+			warning.unavailableMessage = i18n->Format("menu.presets.compat_features_unavailable",
+				{ { "features", JoinNames(warning.unavailableFeatures) } },
+				"Not available in Bottled Shaders, so left out: {features}");
 		}
 		if (!warning.missingPlugins.empty()) {
 			warning.pluginsMessage = i18n->Format("menu.presets.compat_plugins_missing",
@@ -189,12 +212,14 @@ namespace PresetCompatibility
 		                              warning.versionMessageCompact :
 		                              warning.versionMessage;
 
+		drawLine(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), compact ? warning.hostMessageCompact : warning.hostMessage);
 		if (warning.versionGap == VersionGap::Major)
 			drawLine(theme.StatusPalette.Error, versionText);
 		else if (warning.versionGap == VersionGap::Minor)
 			drawLine(theme.StatusPalette.Warning, versionText);
 
 		drawLine(theme.StatusPalette.Warning, warning.featuresMessage);
+		drawLine(theme.StatusPalette.Warning, warning.unavailableMessage);
 		drawLine(theme.StatusPalette.Warning, warning.pluginsMessage);
 		return drew;
 	}

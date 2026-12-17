@@ -361,6 +361,21 @@ void ExponentialHeightFog::SaveSettings(json& o_json)
 	o_json["ValleyMist"] = valleyMist;
 }
 
+void ExponentialHeightFog::MigrateLegacySettings(json& o_json)
+{
+	// Community Shaders' "Disable in World Map" is World Map fog switched off here.
+	const auto legacy = o_json.find("disableInWorldMap");
+	if (legacy == o_json.end())
+		return;
+	if (legacy->is_boolean() && legacy->get<bool>()) {
+		auto& worldMap = o_json["WorldMap"];
+		if (!worldMap.is_object())
+			worldMap = json::object();
+		worldMap["enabled"] = false;
+	}
+	o_json.erase("disableInWorldMap");
+}
+
 ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData() const
 {
 	Settings data = settings;

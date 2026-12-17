@@ -1,0 +1,176 @@
+{
+    "_about": "How presets made for Community Shaders apply here. parity: settings only this build has, set to the value that renders like Community Shaders whenever a Community Shaders preset sets that feature. exempt: settings only this build has that presets never touch (performance, quality, Effects 11, or a different model with no Community Shaders equivalent). csDefaults: settings both builds have whose default differs, set to the Community Shaders default the same way. bottledShadersOnlyFeatures: features Community Shaders does not have. tools/check-preset-compat.py keeps these in step with the code.",
+    "bottledShadersOnlyFeatures": [
+        "CameraFX",
+        "CapsuleShadows",
+        "DetailMaps",
+        "Effects11",
+        "EyeShading",
+        "FurShells",
+        "HairBacklighting",
+        "HeatHaze",
+        "HiZOcclusion",
+        "LandscapeSeams",
+        "NightEye",
+        "ParticleSim",
+        "ProceduralLightning",
+        "ProceduralNightSky",
+        "RadianceCascades",
+        "RadianceReflections",
+        "Rainbows",
+        "ReverseZ",
+        "SnowCover",
+        "SnowDeformation",
+        "SoftBody",
+        "VanillaFresnel",
+        "WaterCustomization",
+        "WaterEffects"
+    ],
+    "parity": {
+        "CloudShadows": {
+            "Scattering": 0.0
+        },
+        "ExponentialHeightFog": {
+            "useVanillaFogSettings": 0,
+            "distanceHazeMaxOpacity": 0.0,
+            "interiorFogStrength": 1.0,
+            "interiorFogBrightness": 1.0,
+            "interiorFogTint": [
+                1.0,
+                1.0,
+                1.0,
+                0.0
+            ]
+        },
+        "InteriorSun": {
+            "GlobalDirectionalIntensity": 1.0,
+            "InteriorDirectionalIntensity": 1.0,
+            "GlobalVolumetricIntensity": 1.0,
+            "InteriorVolumetricIntensity": 1.0,
+            "WindowGlowMultiplier": 1.0
+        },
+        "SubsurfaceScattering": {
+            "EnableFoliageProfile": 0,
+            "EnableTranslucentProfile": 0
+        },
+        "VolumetricLighting": {
+            "ExteriorStrength": 1.0,
+            "ExteriorSunFocus": 1.0,
+            "ExteriorShaftDefinition": 0.0,
+            "InteriorStrength": 1.0,
+            "InteriorSunFocus": 1.0,
+            "InteriorShaftDefinition": 0.0,
+            "SunRays": false,
+            "MoonRays": false
+        },
+        "WetnessEffects": {
+            "TopDownVisibility": 0.0
+        },
+        "Wind": {
+            "Enabled": true
+        }
+    },
+    "csDefaults": {
+        "ExponentialHeightFog": {
+            "respectVanillaFogFade": 0
+        },
+        "ScreenSpaceShadows": {
+            "SurfaceThickness": 0.02
+        },
+        "SubsurfaceScattering": {
+            "EnableCharacterLighting": 0,
+            "SSMode": 1
+        },
+        "WetnessEffects": {
+            "EnableWallRain": 1
+        }
+    },
+    "exempt": {
+        "ExponentialHeightFog": [
+            "distanceHazeFadeDistance",
+            "distanceHazeStartDistance",
+            "fogLightingInfluence",
+            "vanillaFogStrength",
+            "ValleyMist",
+            "WorldMap"
+        ],
+        "InteriorSun": [
+            "DetectOpenings",
+            "Effects11VolumetricColorFilter",
+            "Effects11VolumetricDesaturation",
+            "Effects11VolumetricDisableDithering",
+            "Effects11VolumetricIntensity",
+            "Effects11VolumetricRangeFactor",
+            "MaximumOpeningWidth",
+            "MinimumDepthDrop",
+            "MinimumOpeningWidth",
+            "MinimumRimCoverage",
+            "OverrideEffects11Volumetrics",
+            "StabilizeShadows",
+            "TraceOpeningRims"
+        ],
+        "LightLimitFix": [
+            "ContactShadowDepthThickness",
+            "ContactShadowLength",
+            "ContactShadowMaxDistance",
+            "ContactShadowMaxSteps",
+            "ContactShadowStrength",
+            "ContactShadowSubSamples",
+            "EnableContactShadows",
+            "LightSourceSize",
+            "LocalShadowUpdatesPerFrame"
+        ],
+        "LinearLighting": [
+            "useWithEffects11",
+            "waterGamma"
+        ],
+        "PostProcessing": [
+            "LUT/settings/LutBlend"
+        ],
+        "RainRefraction": [
+            "RefractionBlur",
+            "RefractionFactor",
+            "ScreenRefraction",
+            "Visibility"
+        ],
+        "ScreenSpaceShadows": [
+            "Denoise",
+            "FilterShadowMask",
+            "MaxRayLength"
+        ],
+        "Skylighting": [
+            "OcclusionDistanceCulling",
+            "OcclusionMinRadius",
+            "OcclusionUpdateInterval"
+        ],
+        "SubsurfaceScattering": [
+            "CharacterLightingEquipment",
+            "CharacterLightingHumanoidOnly",
+            "FoliageProfile",
+            "MeanFreePathFoliage",
+            "MeanFreePathTranslucent",
+            "TranslucentProfile"
+        ],
+        "TerrainShadows": [
+            "HalfResShadowMap"
+        ],
+        "TruePBR": [
+            "EnableHorizonOcclusion",
+            "EnableMultiScatter"
+        ],
+        "Upscaling": [
+            "fsr4RuntimeEnable",
+            "fsr4RuntimeSelectionSchemaVersion"
+        ],
+        "VolumetricLighting": [
+            "Effects11Priority",
+            "MoonRaysIntensity",
+            "MoonRaysShape",
+            "RaysLinearColor",
+            "RaysQuality",
+            "RaysSkyColorAmount",
+            "SunRaysIntensity",
+            "SunRaysShape"
+        ]
+    }
+}

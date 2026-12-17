@@ -1,5 +1,7 @@
 #include "PackManifest.h"
 
+#include "Presets/CommunityShadersCompat.h"
+
 using json = nlohmann::json;
 
 namespace
@@ -61,4 +63,5 @@ void PackManifest::WriteDetails(json& manifest) const
 	SetOrErase(manifest, kCsVersionKey, csVersion);
 	SetOrErase(manifest, kRequiredFeaturesKey, requiredFeatures);
 	SetOrErase(manifest, kRequiredPluginsKey, requiredPlugins);
+	manifest[CommunityShadersCompat::kHostKey] = CommunityShadersCompat::kBottledShadersHost;
 }
