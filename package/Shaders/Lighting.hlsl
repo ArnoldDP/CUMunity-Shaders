@@ -55,6 +55,10 @@
 #	include "DetailMaps/DetailMaps.hlsli"
 #endif
 
+#if defined(TREE_INSTANCING) && defined(VSHADER)
+#	include "TreeInstancing/TreeInstancing.hlsli"
+#endif
+
 #if defined(VSHADER)
 struct VS_INPUT
 {
@@ -176,13 +180,13 @@ cbuffer VS_PerFrame : register(b12)
 };
 
 #	if defined(TREE_ANIM)
-float2 GetTreeShiftVector(float4 position, float4 color)
+float2 GetTreeShiftVector(float4 position, float4 color, float4 treeParams, float2 windTimers)
 {
-	precise float4 tmp1 = (TreeParams.w * TreeParams.y).xxxx * WindTimers.xxyy;
+	precise float4 tmp1 = (treeParams.w * treeParams.y).xxxx * windTimers.xxyy;
 	precise float4 tmp2 = float4(0.1, 0.25, 0.1, 0.25) * tmp1 + dot(position.xyz, 1.0.xxx).xxxx;
 	precise float4 tmp3 = abs(-1.0.xxxx + 2.0.xxxx * frac(0.5.xxxx + tmp2.xyzw));
 	precise float4 tmp4 = (tmp3 * tmp3) * (3.0.xxxx - 2.0.xxxx * tmp3);
-	return (tmp4.xz + 0.1.xx * tmp4.yw) * (TreeParams.z * color.w).xx;
+	return (tmp4.xz + 0.1.xx * tmp4.yw) * (treeParams.z * color.w).xx;
 }
 #	endif  // TREE_ANIM
 
@@ -192,7 +196,7 @@ float2 GetTreeShiftVector(float4 position, float4 color)
 #	endif
 
 VS_OUTPUT main(VS_INPUT input
-#	if defined(FUR_SHELLS)
+#	if defined(FUR_SHELLS) || defined(TREE_INSTANCING)
 	, uint instanceID : SV_InstanceID
 #	endif
 #	if defined(SOFT_BODY_VS) || defined(TREE_WIND_VS)
@@ -202,10 +206,26 @@ VS_OUTPUT main(VS_INPUT input
 {
 	VS_OUTPUT vsout;
 
+#	if defined(TREE_INSTANCING)
+	// One draw covers a batch of trees: each reads the constants the engine wrote for it
+	const TreeInstancing::LightingInstance treeInstance = TreeInstancing::LoadLighting(instanceID);
+	const float3x4 geometryWorld = treeInstance.World;
+	const float3x4 geometryPreviousWorld = treeInstance.PreviousWorld;
+	const float4 geometryTreeParams = treeInstance.TreeParams;
+	const float2 geometryWindTimers = treeInstance.WindTimers;
+	const float3x4 geometryTextureProj = treeInstance.TextureProj;
+#	else
+	const float3x4 geometryWorld = World;
+	const float3x4 geometryPreviousWorld = PreviousWorld;
+	const float4 geometryTreeParams = TreeParams;
+	const float2 geometryWindTimers = WindTimers;
+	const float3x4 geometryTextureProj = TextureProj;
+#	endif
+
 	precise float4 inputPosition = float4(input.Position.xyz, 1.0);
 
 #	if defined(LODLANDNOISE) || defined(LODLANDSCAPE)
-	inputPosition = LodLandscape::AdjustLodLandscapeVertexPositionMS(inputPosition, float4x4(World, float4(0, 0, 0, 1)), HighDetailRange);
+	inputPosition = LodLandscape::AdjustLodLandscapeVertexPositionMS(inputPosition, float4x4(geometryWorld, float4(0, 0, 0, 1)), HighDetailRange);
 #	endif  // defined(LODLANDNOISE) || defined(LODLANDSCAPE)                                                                   \
 
 	precise float4 previousInputPosition = inputPosition;
@@ -224,7 +244,7 @@ VS_OUTPUT main(VS_INPUT input
 #	endif
 
 #	if defined(TREE_ANIM)
-	precise float2 treeShiftVector = GetTreeShiftVector(input.Position, input.Color);
+	precise float2 treeShiftVector = GetTreeShiftVector(input.Position, input.Color, geometryTreeParams, geometryWindTimers);
 	float3 normal = -1.0.xxx + 2.0.xxx * input.Normal.xyz;
 
 	inputPosition.xyz += normal.xyz * treeShiftVector.x;
@@ -270,13 +290,18 @@ VS_OUTPUT main(VS_INPUT input
 	float4 viewPos = mul(ViewProj, worldPosition);
 #	else  // !SKINNED
 #		if defined(TREE_WIND_VS)
-	precise float4 previousWorldPosition = float4(mul(PreviousWorld, previousInputPosition), 1);
+	precise float4 previousWorldPosition = float4(mul(geometryPreviousWorld, previousInputPosition), 1);
 #		else
-	precise float4 previousWorldPosition = float4(mul(PreviousWorld, inputPosition), 1);
+	precise float4 previousWorldPosition = float4(mul(geometryPreviousWorld, inputPosition), 1);
 #		endif
-	precise float4 worldPosition = float4(mul(World, inputPosition), 1);
-	precise float4x4 world4x4 = float4x4(World[0], World[1], World[2], float4(0, 0, 0, 1));
+	precise float4 worldPosition = float4(mul(geometryWorld, inputPosition), 1);
+	precise float4x4 world4x4 = float4x4(geometryWorld[0], geometryWorld[1], geometryWorld[2], float4(0, 0, 0, 1));
+#	if defined(TREE_INSTANCING)
+	// Same arithmetic as the mul below compiles to, so the depth matches the depth prepass bit for bit
+	precise float4x4 modelView = TreeInstancing::MulRows(ViewProj, world4x4);
+#	else
 	precise float4x4 modelView = mul(ViewProj, world4x4);
+#	endif
 	float4 viewPos = mul(modelView, inputPosition);
 
 #		if defined(FUR_SHELLS)
@@ -300,8 +325,8 @@ VS_OUTPUT main(VS_INPUT input
 #	if defined(LANDSCAPE)
 	vsout.TexCoord0.zw = (uv * 0.010416667.xx + LandBlendParams.xy) * float2(1, -1) + float2(0, 1);
 #	elif defined(PROJECTED_UV) && !defined(SKINNED)
-	vsout.TexCoord0.z = mul(TextureProj[0], inputPosition);
-	vsout.TexCoord0.w = mul(TextureProj[1], inputPosition);
+	vsout.TexCoord0.z = mul(geometryTextureProj[0], inputPosition);
+	vsout.TexCoord0.w = mul(geometryTextureProj[1], inputPosition);
 #	endif
 	vsout.TexCoord0.xy = uv;
 
@@ -335,9 +360,9 @@ VS_OUTPUT main(VS_INPUT input
 	vsout.TBN1.xyz = worldTbnTr[1];
 	vsout.TBN2.xyz = worldTbnTr[2];
 #		else
-	vsout.TBN0.xyz = mul(tbn, World[0].xyz);
-	vsout.TBN1.xyz = mul(tbn, World[1].xyz);
-	vsout.TBN2.xyz = mul(tbn, World[2].xyz);
+	vsout.TBN0.xyz = mul(tbn, geometryWorld[0].xyz);
+	vsout.TBN1.xyz = mul(tbn, geometryWorld[1].xyz);
+	vsout.TBN2.xyz = mul(tbn, geometryWorld[2].xyz);
 	float3x3 tempTbnTr = transpose(float3x3(vsout.TBN0.xyz, vsout.TBN1.xyz, vsout.TBN2.xyz));
 	tempTbnTr[0] = normalize(tempTbnTr[0]);
 	tempTbnTr[1] = normalize(tempTbnTr[1]);
@@ -365,8 +390,8 @@ VS_OUTPUT main(VS_INPUT input
 	vsout.LandBlendWeights2.xy = input.LandBlendWeights2.xy;
 	vsout.LandBlendWeights2.z = 0;
 #	elif defined(PROJECTED_UV) && !defined(SKINNED)
-	float3x3 texProjWorld3x3 = float3x3(World[0].xyz, World[1].xyz, World[2].xyz);
-	vsout.TexProj = mul(texProjWorld3x3, TextureProj[2].xyz);
+	float3x3 texProjWorld3x3 = float3x3(geometryWorld[0].xyz, geometryWorld[1].xyz, geometryWorld[2].xyz);
+	vsout.TexProj = mul(texProjWorld3x3, geometryTextureProj[2].xyz);
 #	endif
 
 #	if defined(EYE)

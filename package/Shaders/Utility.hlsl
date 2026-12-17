@@ -141,7 +141,7 @@ VS_OUTPUT main(VS_INPUT input)
 	VS_OUTPUT vsout;
 #	if defined(TREE_INSTANCING)
 	// One draw covers a batch of trees: each reads the constants the engine wrote for it
-	const TreeInstancing::Instance treeInstance = TreeInstancing::Load(instanceID);
+	const TreeInstancing::UtilityInstance treeInstance = TreeInstancing::LoadUtility(instanceID);
 	const float4x4 world = treeInstance.World;
 	const float4 treeParams = treeInstance.TreeParams;
 #	else
@@ -213,7 +213,12 @@ VS_OUTPUT main(VS_INPUT input)
 
 	positionCS = mul(FrameBuffer::CameraViewProj, positionWS);
 #		else
+#			if defined(TREE_INSTANCING)
+	// Same arithmetic as the mul below compiles to, so the depth matches the main pass bit for bit
+	precise float4x4 modelViewProj = TreeInstancing::MulRows(FrameBuffer::CameraViewProj, world);
+#			else
 	precise float4x4 modelViewProj = mul(FrameBuffer::CameraViewProj, world);
+#			endif
 	positionCS = mul(modelViewProj, positionMS);
 #		endif
 

@@ -1,5 +1,6 @@
 #include "TreeInstancing.h"
 
+#include "Features/LightLimitFix.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
@@ -11,7 +12,10 @@
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	TreeInstancing::Settings,
 	Enabled,
-	MinInstances)
+	MinInstances,
+	Shadows,
+	DepthPrepass,
+	MainPass)
 
 #define I18N_KEY_PREFIX "feature.tree_instancing."
 
@@ -20,12 +24,24 @@ namespace
 	constexpr UINT kInstanceSlot = 95;  // Mirrors register(t95) in TreeInstancing.hlsli
 	constexpr UINT kBatchSlot = 3;      // Mirrors register(b3) in TreeInstancing.hlsli
 
+	// Rows per tree in the instance buffer. Mirrors LoadUtility and LoadLighting in TreeInstancing.hlsli.
+	constexpr std::uint32_t kUtilityRows = 5;
+	constexpr std::uint32_t kLightingRows = 11;
+
 	// BSShadowLight::RenderMap flag for the volumetric lighting map, which this feature leaves alone
 	constexpr std::uint32_t kVolumetricPass = 0x100;
 
-	// Variable indices into a Utility vertex shader's constant table (ShaderCache GetVariableIndices)
-	constexpr std::size_t kWorldIndex = 0;
-	constexpr std::size_t kTreeParamsIndex = 6;
+	// Variable indices into a vertex shader's constant table (ShaderCache GetVariableIndices)
+	constexpr std::size_t kUtilityWorldIndex = 0;
+	constexpr std::size_t kUtilityTreeParamsIndex = 6;
+	constexpr std::size_t kLightingWorldIndex = 0;
+	constexpr std::size_t kLightingPreviousWorldIndex = 1;
+	constexpr std::size_t kLightingTreeParamsIndex = 4;
+	constexpr std::size_t kLightingWindTimersIndex = 5;
+	constexpr std::size_t kLightingTextureProjIndex = 6;
+
+	// The Utility per-geometry pixel constants a shadow or depth pass writes all sit in its first 16 registers
+	constexpr std::size_t kUtilityPixelFloats = 64;
 
 	// Flushes in a row that found an instanced shader missing while nothing was compiling
 	constexpr std::uint32_t kUnavailableFlushLimit = 300;
@@ -33,29 +49,38 @@ namespace
 	constexpr std::uint32_t kMinInstancesLimit = 64;
 
 	using UtilityFlags = SIE::ShaderCache::UtilityShaderFlags;
+	using LightingFlags = SIE::ShaderCache::LightingShaderFlags;
 
-	constexpr std::uint32_t Bit(UtilityFlags a_flag)
+	template <class E>
+	constexpr std::uint32_t Bit(E a_flag)
 	{
 		return static_cast<std::uint32_t>(a_flag);
 	}
 
 	constexpr std::uint32_t kShadowmapBits = Bit(UtilityFlags::RenderShadowmap) | Bit(UtilityFlags::RenderShadowmapClamped);
 
-	// Bits that mean a pass draws something other than a plain tree into a shadow map. RenderShadowmapClamped shares
-	// its bit with GrayscaleToAlpha and RenderShadowmapPb with AdditionalAlphaMask, so neither can be listed here.
-	constexpr std::uint32_t kRejectedBits =
+	// Bits that mean a Utility pass draws something other than a plain tree into a shadow map or the depth prepass.
+	// RenderShadowmapClamped shares its bit with GrayscaleToAlpha and RenderShadowmapPb with AdditionalAlphaMask, so
+	// neither can be listed here. RenderDepth and the shadow map bits are required or rejected per view.
+	constexpr std::uint32_t kUtilityRejectedBits =
 		Bit(UtilityFlags::Skinned) | Bit(UtilityFlags::TreeInstancing) | Bit(UtilityFlags::LodLandscape) |
 		Bit(UtilityFlags::RenderNormal) | Bit(UtilityFlags::RenderNormalFalloff) | Bit(UtilityFlags::RenderNormalClamp) |
-		Bit(UtilityFlags::RenderNormalClear) | Bit(UtilityFlags::RenderDepth) | Bit(UtilityFlags::RenderShadowmapPb) |
+		Bit(UtilityFlags::RenderNormalClear) | Bit(UtilityFlags::RenderShadowmapPb) |
 		Bit(UtilityFlags::DepthWriteDecals) | Bit(UtilityFlags::DebugShadowSplit) | Bit(UtilityFlags::DebugColor) |
 		Bit(UtilityFlags::GrayscaleMask) | Bit(UtilityFlags::RenderShadowmask) | Bit(UtilityFlags::RenderShadowmaskSpot) |
 		Bit(UtilityFlags::RenderShadowmaskPb) | Bit(UtilityFlags::RenderShadowmaskDpb) | Bit(UtilityFlags::RenderBaseTexture) |
 		Bit(UtilityFlags::LodObject) | Bit(UtilityFlags::LocalMapFogOfWar) | Bit(UtilityFlags::OpaqueEffect) |
 		Bit(UtilityFlags::TruePbr) | Bit(UtilityFlags::SoftBody);
 
+	// Bits that mean a Lighting vertex shader is not the plain tree shader the instanced variant stands in for.
+	// WorldMap shares its bit with SoftBody.
+	constexpr std::uint32_t kLightingRejectedBits =
+		Bit(LightingFlags::Skinned) | Bit(LightingFlags::FurShells) | Bit(LightingFlags::FurShellsDepth) |
+		Bit(LightingFlags::Reflections) | Bit(LightingFlags::WorldMap) | Bit(LightingFlags::TreeInstancing);
+
 	struct BatchConstants
 	{
-		std::uint32_t firstInstance = 0;
+		std::uint32_t firstRow = 0;
 		std::uint32_t pad[3]{};
 	};
 	static_assert(sizeof(BatchConstants) == 16);
@@ -70,6 +95,36 @@ namespace
 	{
 		a_seed ^= std::hash<T>{}(a_value) + 0x9e3779b97f4a7c15ull + (a_seed << 6) + (a_seed >> 2);
 	}
+
+	// 64-bit hash of a run of constants, eight bytes at a time
+	std::uint64_t HashBytes(const void* a_data, std::size_t a_bytes)
+	{
+		std::uint64_t hash = 0xcbf29ce484222325ull ^ a_bytes;
+		const auto* bytes = static_cast<const std::uint8_t*>(a_data);
+		std::size_t i = 0;
+		for (; i + sizeof(std::uint64_t) <= a_bytes; i += sizeof(std::uint64_t)) {
+			std::uint64_t word;
+			std::memcpy(&word, bytes + i, sizeof(word));
+			hash = (hash ^ word) * 0x100000001b3ull;
+			hash ^= hash >> 29;
+		}
+		for (; i < a_bytes; ++i) {
+			hash = (hash ^ bytes[i]) * 0x100000001b3ull;
+		}
+		return hash;
+	}
+
+	std::uint32_t BufferFloats(ID3D11Resource* a_buffer, std::size_t a_limit)
+	{
+		D3D11_BUFFER_DESC desc{};
+		static_cast<ID3D11Buffer*>(a_buffer)->GetDesc(&desc);
+		return static_cast<std::uint32_t>(std::min<std::size_t>(desc.ByteWidth / sizeof(float), a_limit));
+	}
+
+	void CopyConstant(float* a_out, const std::array<float, 1024>& a_scratch, std::uint8_t a_offset, std::size_t a_floats)
+	{
+		std::memcpy(a_out, a_scratch.data() + a_offset, a_floats * sizeof(float));
+	}
 }
 
 struct TreeInstancing::Hooks
@@ -81,30 +136,54 @@ struct TreeInstancing::Hooks
 			auto& feature = globals::features::treeInstancing;
 			const bool sun = IsSun(a_light) && !(a_flags & kVolumetricPass);
 			if (sun) {
-				feature.OnRenderMapEnter();
+				feature.OnViewEnter(View::Shadow, feature.cascadeDepth);
 			}
 			func(a_light, a_descriptor, a_count, a_flags);
 			if (sun) {
-				feature.OnRenderMapExit();
+				feature.OnViewExit(feature.cascadeDepth);
 			}
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	// The three routines that draw a cascade's passes. Any of them may be the outermost one, so each is a capture
-	// scope, and everything captured is drawn when the outermost returns, still inside the cascade's RenderMap.
+	struct Main_RenderDepth
+	{
+		static void thunk(bool a1, bool a2)
+		{
+			auto& feature = globals::features::treeInstancing;
+			feature.OnViewEnter(View::Depth, feature.depthPassDepth);
+			func(a1, a2);
+			feature.OnViewExit(feature.depthPassDepth);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	struct Main_RenderWorld
+	{
+		static void thunk(bool a1)
+		{
+			auto& feature = globals::features::treeInstancing;
+			feature.OnViewEnter(View::World, feature.worldDepth);
+			func(a1);
+			feature.OnViewExit(feature.worldDepth);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	// The three routines that draw a view's passes. Any of them may be the outermost one, so each is a capture
+	// scope, and everything captured is drawn when the outermost returns, still inside the view's render.
 	struct BSShaderAccumulator_RenderBatches
 	{
 		static void thunk(void* a_accumulator, std::uint32_t a_firstPass, std::uint32_t a_lastPass, std::uint32_t a_renderFlags, int a_groupIndex)
 		{
 			auto& feature = globals::features::treeInstancing;
-			if (!feature.InCascade()) {
+			const auto view = feature.CurrentView();
+			if (!view) {
 				return func(a_accumulator, a_firstPass, a_lastPass, a_renderFlags, a_groupIndex);
 			}
-			++feature.frameStats.accumulatorScopes;
-			feature.OnScopeEnter();
+			feature.OnScopeEnter(*view, false);
 			func(a_accumulator, a_firstPass, a_lastPass, a_renderFlags, a_groupIndex);
-			feature.OnScopeExit();
+			feature.OnScopeExit(false);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -114,13 +193,13 @@ struct TreeInstancing::Hooks
 		static bool thunk(void* a_renderer, std::uint32_t* a_currentPass, std::uint32_t* a_bucketIndex, void* a_passIndexList, std::uint32_t a_renderFlags)
 		{
 			auto& feature = globals::features::treeInstancing;
-			if (!feature.InCascade()) {
+			const auto view = feature.CurrentView();
+			if (!view) {
 				return func(a_renderer, a_currentPass, a_bucketIndex, a_passIndexList, a_renderFlags);
 			}
-			++feature.frameStats.batchScopes;
-			feature.OnScopeEnter();
+			feature.OnScopeEnter(*view, false);
 			const bool result = func(a_renderer, a_currentPass, a_bucketIndex, a_passIndexList, a_renderFlags);
-			feature.OnScopeExit();
+			feature.OnScopeExit(false);
 			return result;
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -131,13 +210,13 @@ struct TreeInstancing::Hooks
 		static void thunk(void* a_passList, std::uint32_t a_renderFlags)
 		{
 			auto& feature = globals::features::treeInstancing;
-			if (!feature.InCascade()) {
+			const auto view = feature.CurrentView();
+			if (!view) {
 				return func(a_passList, a_renderFlags);
 			}
-			++feature.frameStats.persistentScopes;
-			feature.OnScopeEnter();
+			feature.OnScopeEnter(*view, true);
 			func(a_passList, a_renderFlags);
-			feature.OnScopeExit();
+			feature.OnScopeExit(true);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -147,9 +226,10 @@ struct TreeInstancing::Hooks
 		static void thunk(RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags)
 		{
 			auto& feature = globals::features::treeInstancing;
-			if (feature.cascadeDepth && !feature.capture.active && !feature.replay.batch && feature.InCascade() &&
-				feature.TryCapture(a_pass, a_technique, a_alphaTest, a_renderFlags)) {
-				return;
+			if ((feature.cascadeDepth || feature.depthPassDepth || feature.worldDepth) && !feature.capture.active && !feature.replay.batch) {
+				if (const auto view = feature.CurrentView(); view && feature.TryCapture(*view, a_pass, a_technique, a_alphaTest, a_renderFlags)) {
+					return;
+				}
 			}
 			func(a_pass, a_technique, a_alphaTest, a_renderFlags);
 		}
@@ -161,8 +241,24 @@ struct TreeInstancing::Hooks
 		static void thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, std::uint32_t a_renderFlags)
 		{
 			auto& feature = globals::features::treeInstancing;
-			if (feature.capture.active && !feature.capture.geometrySet && a_pass == feature.capture.pending.pass) {
-				feature.CaptureGeometry(a_shader, a_pass, a_renderFlags);
+			if (feature.capture.active && !feature.capture.geometrySet && a_pass == feature.capture.pending.pass &&
+				KindOf(feature.capture.pending.key.view) == Kind::Utility) {
+				feature.CaptureUtilityGeometry(a_shader, a_pass, a_renderFlags);
+				return;
+			}
+			func(a_shader, a_pass, a_renderFlags);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	struct BSLightingShader_SetupGeometry
+	{
+		static void thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, std::uint32_t a_renderFlags)
+		{
+			auto& feature = globals::features::treeInstancing;
+			if (feature.capture.active && !feature.capture.geometrySet && a_pass == feature.capture.pending.pass &&
+				KindOf(feature.capture.pending.key.view) == Kind::Lighting) {
+				feature.CaptureLightingGeometry(a_shader, a_pass, a_renderFlags);
 				return;
 			}
 			func(a_shader, a_pass, a_renderFlags);
@@ -182,6 +278,32 @@ struct TreeInstancing::Hooks
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
+
+	struct ID3D11DeviceContext_Map
+	{
+		static HRESULT thunk(ID3D11DeviceContext* a_context, ID3D11Resource* a_resource, UINT a_subresource, D3D11_MAP a_type, UINT a_flags, D3D11_MAPPED_SUBRESOURCE* a_mapped)
+		{
+			auto& feature = globals::features::treeInstancing;
+			if (feature.capture.intercepting && feature.OnMap(a_resource, a_mapped)) {
+				return S_OK;
+			}
+			return func(a_context, a_resource, a_subresource, a_type, a_flags, a_mapped);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	struct ID3D11DeviceContext_Unmap
+	{
+		static void thunk(ID3D11DeviceContext* a_context, ID3D11Resource* a_resource, UINT a_subresource)
+		{
+			auto& feature = globals::features::treeInstancing;
+			if (feature.capture.intercepting && feature.OnUnmap(a_resource)) {
+				return;
+			}
+			func(a_context, a_resource, a_subresource);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
 };
 
 std::size_t TreeInstancing::BatchKeyHash::operator()(const BatchKey& a_key) const noexcept
@@ -194,93 +316,130 @@ std::size_t TreeInstancing::BatchKeyHash::operator()(const BatchKey& a_key) cons
 	HashCombine(seed, a_key.startIndex);
 	HashCombine(seed, a_key.indexCount);
 	HashCombine(seed, a_key.cullMode);
-	HashCombine(seed, a_key.alphaTestRef);
+	HashCombine(seed, a_key.pixelConstants);
 	return seed;
 }
 
-bool TreeInstancing::ShouldCapture() const
+bool TreeInstancing::ShouldCapture(View a_view) const
 {
-	return settings.Enabled && loaded && hooksInstalled && !shaderUnavailable && globals::shaderCache->IsEnabled() &&
-	       globals::game::tes && !globals::game::tes->interiorCell;
+	const bool viewEnabled = a_view == View::Shadow ? settings.Shadows : a_view == View::Depth ? settings.DepthPrepass :
+	                                                                                             settings.MainPass;
+	return settings.Enabled && viewEnabled && loaded && hooksInstalled && !shaderUnavailable[static_cast<std::size_t>(KindOf(a_view))] &&
+	       globals::shaderCache->IsEnabled() && globals::game::tes && !globals::game::tes->interiorCell;
 }
 
-bool TreeInstancing::InCascade() const
+std::optional<TreeInstancing::View> TreeInstancing::CurrentView() const
 {
-	return cascadeDepth > 0 && GetCurrentThreadId() == renderThread;
+	if (!(cascadeDepth || depthPassDepth || worldDepth) || GetCurrentThreadId() != renderThread) {
+		return std::nullopt;
+	}
+	if (cascadeDepth) {
+		return View::Shadow;
+	}
+	if (depthPassDepth) {
+		return View::Depth;
+	}
+	// The deferred world pass: Deferred marks the world render it wraps
+	if (globals::state->inWorld) {
+		return View::World;
+	}
+	return std::nullopt;
 }
 
-bool TreeInstancing::TryCapture(RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags)
+bool TreeInstancing::TryCapture(View a_view, RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags)
 {
 	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 
-	++frameStats.cascadePasses;
-	if (!scopeDepth) {
+	auto& stats = StatsOf(a_view);
+	++stats.passes;
+	if (!scopeDepth || scopeView != a_view) {
 		return false;
 	}
-	++frameStats.scopedPasses;
-	if (!ShouldCapture() || !a_pass || !a_pass->shader || !a_pass->shaderProperty || !a_pass->geometry) {
+	++stats.scopedPasses;
+	if (!ShouldCapture(a_view) || !a_pass || !a_pass->shader || !a_pass->shaderProperty || !a_pass->geometry) {
 		return false;
 	}
-	if (a_pass->shader->shaderType.get() != RE::BSShader::Type::Utility) {
+	const auto shaderType = KindOf(a_view) == Kind::Lighting ? RE::BSShader::Type::Lighting : RE::BSShader::Type::Utility;
+	if (a_pass->shader->shaderType.get() != shaderType) {
 		return false;
 	}
-	++frameStats.utilityPasses;
+	++stats.shaderPasses;
 	if (a_pass->shaderProperty->flags.none(Flag::kTreeAnim)) {
 		return false;
 	}
-	++frameStats.treeFlagPasses;
+	++stats.treeFlagPasses;
 
 	auto* geometry = a_pass->geometry;
 	const auto& data = geometry->GetGeometryRuntimeData();
 	if (a_pass->shaderProperty->flags.any(Flag::kSkinned) || data.skinInstance) {
-		++frameStats.skinnedPasses;
+		++stats.skinnedPasses;
 		return false;
 	}
 	// Trees are tri shapes, most with mesh LOD levels; both draw with one DrawIndexed of their index buffer
 	const auto type = geometry->GetType();
 	if ((type != RE::BSGeometry::Type::kTriShape && type != RE::BSGeometry::Type::kMeshLODTriShape) || !data.rendererData) {
-		++frameStats.otherGeometryPasses;
+		++stats.otherGeometryPasses;
 		frameStats.otherGeometryType = static_cast<std::uint32_t>(type.underlying());
 		return false;
 	}
+	// Persistent pass lists hold the alpha-blended groups, drawn back to front. Shadow maps have none worth keeping
+	// in order; the depth prepass and the deferred pass leave them alone.
+	if (persistentDepth && a_view != View::Shadow) {
+		++stats.blendedPasses;
+		return false;
+	}
 
-	CapturePass(a_pass, a_technique, a_alphaTest, a_renderFlags);
+	CapturePass(a_view, a_pass, a_technique, a_alphaTest, a_renderFlags);
 	return true;
 }
 
-void TreeInstancing::OnRenderMapEnter()
+void TreeInstancing::OnViewEnter(View a_view, std::uint32_t& a_depth)
 {
-	if (cascadeDepth++ == 0) {
+	if (a_depth++ == 0) {
 		renderThread = GetCurrentThreadId();
-		++frameStats.cascades;
+		++StatsOf(a_view).renders;
 	}
 }
 
-void TreeInstancing::OnRenderMapExit()
+void TreeInstancing::OnViewExit(std::uint32_t& a_depth)
 {
-	if (cascadeDepth > 0) {
-		--cascadeDepth;
+	if (a_depth > 0) {
+		--a_depth;
 	}
 }
 
-void TreeInstancing::OnScopeEnter()
+void TreeInstancing::OnScopeEnter(View a_view, bool a_persistent)
 {
-	++scopeDepth;
+	++StatsOf(a_view).scopes;
+	// Persistent pass lists hold alpha-blended groups, which must draw over the opaque trees already captured
+	if (a_persistent && a_view != View::Shadow && scopeDepth > 0 && !captured.empty()) {
+		Flush();
+	}
+	if (scopeDepth++ == 0) {
+		scopeView = a_view;
+	}
+	if (a_persistent) {
+		++persistentDepth;
+	}
 }
 
-void TreeInstancing::OnScopeExit()
+void TreeInstancing::OnScopeExit(bool a_persistent)
 {
+	if (a_persistent && persistentDepth > 0) {
+		--persistentDepth;
+	}
 	if (scopeDepth > 0 && --scopeDepth == 0) {
 		Flush();
 	}
 }
 
-void TreeInstancing::CapturePass(RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags)
+void TreeInstancing::CapturePass(View a_view, RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags)
 {
 	capture = {};
 	capture.active = true;
 	auto& pending = capture.pending;
 	pending.pass = a_pass;
+	pending.key.view = a_view;
 	pending.key.shader = a_pass->shader;
 	pending.key.technique = a_technique;
 	pending.key.alphaTest = a_alphaTest;
@@ -293,21 +452,30 @@ void TreeInstancing::CapturePass(RE::BSRenderPass* a_pass, std::uint32_t a_techn
 
 	const Capture result = capture;
 	capture.active = false;
+	capture.intercepting = false;
 
+	auto& stats = StatsOf(a_view);
 	if (result.rejected) {
-		++frameStats.rejectedPasses;
+		++stats.rejectedPasses;
 		return;  // it drew in place as a normal pass
 	}
-	++frameStats.treePasses;
+	++stats.treePasses;
 	if (!result.geometrySet || !result.drawn) {
 		// An inner hook dropped the pass before it drew, as it would have without this feature
-		++frameStats.droppedPasses;
+		++stats.droppedPasses;
 		return;
 	}
 	captured.push_back(result.pending);
 }
 
-void TreeInstancing::CaptureGeometry(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, std::uint32_t a_renderFlags)
+void TreeInstancing::RejectCapture()
+{
+	// Not a pass the instanced shader covers: let it set up, commit and draw in place
+	capture.rejected = true;
+	capture.active = false;
+}
+
+void TreeInstancing::CaptureUtilityGeometry(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, std::uint32_t a_renderFlags)
 {
 	auto* state = globals::state;
 	// CS binds its own vertex shader to the device and usually leaves the engine's current shader in place, so the
@@ -319,25 +487,22 @@ void TreeInstancing::CaptureGeometry(RE::BSShader* a_shader, RE::BSRenderPass* a
 	auto* pixelShader = *globals::game::currentPixelShader;
 	const auto descriptor = state->modifiedVertexDescriptor;
 
+	const auto view = capture.pending.key.view;
+	auto& stats = StatsOf(view);
+	const std::uint32_t required = view == View::Depth ? Bit(UtilityFlags::RenderDepth) : kShadowmapBits;
+	const std::uint32_t excluded = kUtilityRejectedBits | (view == View::Depth ? kShadowmapBits : Bit(UtilityFlags::RenderDepth));
+
 	bool batchable = true;
 	if (!vertexShader || !boundVertexShader) {
-		++frameStats.rejectedNoCustomShader;
+		++stats.rejectedNoCustomShader;
 		batchable = false;
-	} else if (!(descriptor & Bit(UtilityFlags::TreeAnim))) {
-		++frameStats.rejectedNoTreeAnim;
-		batchable = false;
-	} else if (!(descriptor & kShadowmapBits)) {
-		++frameStats.rejectedNoShadowmap;
-		batchable = false;
-	} else if (descriptor & kRejectedBits) {
-		++frameStats.rejectedFlags;
+	} else if (!(descriptor & Bit(UtilityFlags::TreeAnim)) || !(descriptor & required) || (descriptor & excluded)) {
+		++stats.rejectedDescriptor;
+		stats.lastRejectedDescriptor = descriptor;
 		batchable = false;
 	}
 	if (!batchable) {
-		frameStats.rejectedDescriptor = descriptor;
-		// Not a pass the instanced shader covers: let it commit and draw in place
-		capture.rejected = true;
-		capture.active = false;
+		RejectCapture();
 		Hooks::BSUtilityShader_SetupGeometry::func(a_shader, a_pass, a_renderFlags);
 		return;
 	}
@@ -345,36 +510,136 @@ void TreeInstancing::CaptureGeometry(RE::BSShader* a_shader, RE::BSRenderPass* a
 	// The engine writes per-geometry constants through the current shaders' group pointers. With no buffer at a level
 	// it writes to the group's data pointer and binds nothing, the convention ShaderCache::CreateVertexShader uses for
 	// unused levels, so pointing both groups at scratch keeps the values for this pass and leaves the GPU buffers alone.
-	auto& vertexGroup = vertexShader->constantBuffers[static_cast<std::size_t>(RE::BSGraphics::ConstantGroupLevel::PerGeometry)];
+	constexpr auto perGeometry = static_cast<std::size_t>(RE::BSGraphics::ConstantGroupLevel::PerGeometry);
+	auto& vertexGroup = vertexShader->constantBuffers[perGeometry];
 	const auto savedVertexGroup = vertexGroup;
 	vertexGroup.buffer = nullptr;
 	vertexGroup.data = vertexScratch.data();
-	std::fill(vertexScratch.begin(), vertexScratch.begin() + 64, 0.0f);
+	std::fill_n(vertexScratch.begin(), 64, 0.0f);
 
 	RE::BSGraphics::ConstantGroup savedPixelGroup{};
 	if (pixelShader) {
-		auto& pixelGroup = pixelShader->constantBuffers[static_cast<std::size_t>(RE::BSGraphics::ConstantGroupLevel::PerGeometry)];
+		auto& pixelGroup = pixelShader->constantBuffers[perGeometry];
 		savedPixelGroup = pixelGroup;
 		pixelGroup.buffer = nullptr;
 		pixelGroup.data = pixelScratch.data();
-		std::fill(pixelScratch.begin(), pixelScratch.begin() + 64, 0.0f);
+		std::fill_n(pixelScratch.begin(), kUtilityPixelFloats, 0.0f);
 	}
 
 	Hooks::BSUtilityShader_SetupGeometry::func(a_shader, a_pass, a_renderFlags);
 
+	auto& pending = capture.pending;
 	vertexGroup = savedVertexGroup;
 	if (pixelShader) {
-		pixelShader->constantBuffers[static_cast<std::size_t>(RE::BSGraphics::ConstantGroupLevel::PerGeometry)] = savedPixelGroup;
-		std::copy_n(pixelScratch.begin(), capture.pending.key.pixelConstants.size(), capture.pending.key.pixelConstants.begin());
+		pixelShader->constantBuffers[perGeometry] = savedPixelGroup;
+		pending.key.pixelConstants = HashBytes(pixelScratch.data(), kUtilityPixelFloats * sizeof(float));
 	}
 
-	auto& instance = capture.pending.instance;
-	std::memcpy(instance.World, vertexScratch.data() + vertexShader->constantTable[kWorldIndex], sizeof(instance.World));
-	std::memcpy(instance.TreeParams, vertexScratch.data() + vertexShader->constantTable[kTreeParamsIndex], sizeof(instance.TreeParams));
+	// Rows: World (4), TreeParams (1)
+	CopyConstant(pending.rows[0].data(), vertexScratch, vertexShader->constantTable[kUtilityWorldIndex], 16);
+	CopyConstant(pending.rows[4].data(), vertexScratch, vertexShader->constantTable[kUtilityTreeParamsIndex], 4);
 
-	capture.pending.key.vertexDescriptor = descriptor;
-	capture.pending.key.boundVertexShader = boundVertexShader;
+	pending.key.vertexDescriptor = descriptor;
+	pending.key.pixelDescriptor = state->modifiedPixelDescriptor;
+	pending.key.boundVertexShader = boundVertexShader;
 	capture.geometrySet = true;
+}
+
+void TreeInstancing::CaptureLightingGeometry(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, std::uint32_t a_renderFlags)
+{
+	auto* state = globals::state;
+	// As for Utility: the engine writes through its current shaders, CS's vertex shader is what draws
+	auto* vertexShader = *globals::game::currentVertexShader;
+	auto* boundVertexShader = state->customVertexShader;
+	auto* pixelShader = *globals::game::currentPixelShader;
+	const auto vertexDescriptor = state->modifiedVertexDescriptor;
+	const auto pixelDescriptor = state->modifiedPixelDescriptor;
+
+	constexpr auto perGeometry = static_cast<std::size_t>(RE::BSGraphics::ConstantGroupLevel::PerGeometry);
+	auto* vertexBuffer = vertexShader ? reinterpret_cast<ID3D11Resource*>(vertexShader->constantBuffers[perGeometry].buffer) : nullptr;
+	auto* pixelBuffer = pixelShader ? reinterpret_cast<ID3D11Resource*>(pixelShader->constantBuffers[perGeometry].buffer) : nullptr;
+
+	auto& stats = StatsOf(View::World);
+	constexpr auto reflections = static_cast<std::uint32_t>(State::ExtraShaderDescriptors::IsReflections);
+	bool batchable = false;
+	if (!vertexShader || !boundVertexShader) {
+		++stats.rejectedNoCustomShader;
+	} else if (!(pixelDescriptor & Bit(LightingFlags::Deferred)) || (pixelDescriptor & Bit(LightingFlags::Reflections)) ||
+			   (state->permutationData.ExtraShaderDescriptor & reflections)) {
+		++stats.rejectedForward;
+	} else if (SIE::ShaderCache::GetLightingTechnique(vertexDescriptor) != SIE::ShaderCache::LightingShaderTechniques::TreeAnim ||
+			   (vertexDescriptor & kLightingRejectedBits) || !vertexBuffer || !pixelBuffer) {
+		++stats.rejectedDescriptor;
+		stats.lastRejectedDescriptor = vertexDescriptor;
+	} else {
+		batchable = true;
+	}
+	if (!batchable) {
+		RejectCapture();
+		Hooks::BSLightingShader_SetupGeometry::func(a_shader, a_pass, a_renderFlags);
+		return;
+	}
+
+	// The engine and the features inside its setup (Linear Lighting among them) write the per-geometry constants into
+	// the mapped buffers, so while it runs those two buffers map to scratch and their unmaps are skipped: the values
+	// are kept for this pass and the GPU buffers are left alone.
+	capture.vertexBuffer = vertexBuffer;
+	capture.pixelBuffer = pixelBuffer;
+	capture.vertexFloats = BufferFloats(vertexBuffer, vertexScratch.size());
+	capture.pixelFloats = BufferFloats(pixelBuffer, pixelScratch.size());
+	std::fill_n(vertexScratch.begin(), capture.vertexFloats, 0.0f);
+	std::fill_n(pixelScratch.begin(), capture.pixelFloats, 0.0f);
+	capture.vertexMapped = false;
+	capture.pixelMapped = false;
+	capture.intercepting = true;
+
+	Hooks::BSLightingShader_SetupGeometry::func(a_shader, a_pass, a_renderFlags);
+
+	capture.intercepting = false;
+
+	auto& pending = capture.pending;
+	if (capture.vertexMapped) {
+		// Rows: World (3), PreviousWorld (3), TreeParams (1), WindTimers (1), TextureProj (3)
+		const auto& table = vertexShader->constantTable;
+		CopyConstant(pending.rows[0].data(), vertexScratch, table[kLightingWorldIndex], 12);
+		CopyConstant(pending.rows[3].data(), vertexScratch, table[kLightingPreviousWorldIndex], 12);
+		CopyConstant(pending.rows[6].data(), vertexScratch, table[kLightingTreeParamsIndex], 4);
+		CopyConstant(pending.rows[7].data(), vertexScratch, table[kLightingWindTimersIndex], 2);
+		CopyConstant(pending.rows[8].data(), vertexScratch, table[kLightingTextureProjIndex], 12);
+	} else {
+		// The per-tree constants were not written where this feature looks: draw the pass as the game does
+		pending.native = true;
+	}
+	pending.key.pixelConstants = capture.pixelMapped ? HashBytes(pixelScratch.data(), capture.pixelFloats * sizeof(float)) : 0;
+	pending.key.vertexDescriptor = vertexDescriptor;
+	pending.key.pixelDescriptor = pixelDescriptor;
+	pending.key.boundVertexShader = boundVertexShader;
+	capture.geometrySet = true;
+}
+
+bool TreeInstancing::OnMap(ID3D11Resource* a_resource, D3D11_MAPPED_SUBRESOURCE* a_mapped)
+{
+	if (!a_resource || !a_mapped) {
+		return false;
+	}
+	if (a_resource == capture.vertexBuffer) {
+		a_mapped->pData = vertexScratch.data();
+		a_mapped->RowPitch = a_mapped->DepthPitch = capture.vertexFloats * sizeof(float);
+		capture.vertexMapped = true;
+		return true;
+	}
+	if (a_resource == capture.pixelBuffer) {
+		a_mapped->pData = pixelScratch.data();
+		a_mapped->RowPitch = a_mapped->DepthPitch = capture.pixelFloats * sizeof(float);
+		capture.pixelMapped = true;
+		return true;
+	}
+	return false;
+}
+
+bool TreeInstancing::OnUnmap(ID3D11Resource* a_resource) const
+{
+	return a_resource && ((a_resource == capture.vertexBuffer && capture.vertexMapped) || (a_resource == capture.pixelBuffer && capture.pixelMapped));
 }
 
 bool TreeInstancing::OnDrawIndexed(ID3D11DeviceContext* a_context, UINT a_indexCount, UINT a_startIndexLocation, INT a_baseVertexLocation)
@@ -387,13 +652,14 @@ bool TreeInstancing::OnDrawIndexed(ID3D11DeviceContext* a_context, UINT a_indexC
 		if (!capture.geometrySet) {
 			return false;  // not the pass's own draw
 		}
+		auto& pending = capture.pending;
 		if (capture.drawn) {
 			// A second draw for one pass: keep holding it back and replay the whole pass as a normal draw
-			capture.pending.native = true;
+			pending.native = true;
 			return true;
 		}
 		const auto& runtime = globals::game::shadowState->GetRuntimeData();
-		auto& key = capture.pending.key;
+		auto& key = pending.key;
 		key.indexCount = a_indexCount;
 		key.startIndex = a_startIndexLocation;
 		key.baseVertex = a_baseVertexLocation;
@@ -403,13 +669,34 @@ bool TreeInstancing::OnDrawIndexed(ID3D11DeviceContext* a_context, UINT a_indexC
 		key.depthBiasMode = runtime.rasterStateDepthBiasMode;
 		key.depthMode = static_cast<std::uint32_t>(runtime.depthStencilDepthMode);
 		key.stencilMode = runtime.depthStencilStencilMode;
+		key.stencilRef = runtime.stencilRef;
+		key.alphaBlendMode = runtime.alphaBlendMode;
 		key.topology = static_cast<std::uint32_t>(runtime.topology);
 		key.vertexShader = runtime.currentVertexShader;
 		key.pixelShader = runtime.currentPixelShader;
 		key.vertexDesc = runtime.vertexDesc;
-		key.baseTexture = runtime.PSTexture[0];
-		key.baseAddressMode = runtime.PSTextureAddressMode[0].underlying();
-		key.baseFilterMode = runtime.PSTextureFilterMode[0].underlying();
+		for (std::size_t i = 0; i < kKeyedTextures; ++i) {
+			key.textures[i] = runtime.PSTexture[i];
+			key.samplerModes[i] = (runtime.PSTextureAddressMode[i].underlying() << 8) | runtime.PSTextureFilterMode[i].underlying();
+		}
+		key.permutation = globals::state->permutationData;
+		winrt::com_ptr<ID3D11PixelShader> boundPixelShader;
+		a_context->PSGetShader(boundPixelShader.put(), nullptr, nullptr);
+		key.boundPixelShader = boundPixelShader.get();
+
+		if (KindOf(key.view) == Kind::Lighting) {
+			if (auto& lightLimitFix = globals::features::lightLimitFix; lightLimitFix.loaded) {
+				const auto& strict = lightLimitFix.strictLightDataTemp;
+				key.strictLights = strict.NumStrictLights;
+				key.roomIndex = strict.RoomIndex;
+				key.shadowBitMask = strict.ShadowBitMask;
+				key.firstPerson = strict.FirstPerson;
+				// Strict lights are a per-pass light list: such a pass draws as it is
+				if (strict.NumStrictLights) {
+					pending.native = true;
+				}
+			}
+		}
 		capture.drawn = true;
 		return true;
 	}
@@ -427,7 +714,7 @@ bool TreeInstancing::OnDrawIndexed(ID3D11DeviceContext* a_context, UINT a_indexC
 		return false;
 	}
 
-	batchCB->Update(BatchConstants{ replay.batch->firstInstance });
+	batchCB->Update(BatchConstants{ replay.batch->firstRow });
 	a_context->VSSetShader(reinterpret_cast<ID3D11VertexShader*>(replay.vertexShader->shader), nullptr, 0);
 	a_context->DrawIndexedInstanced(a_indexCount, static_cast<UINT>(replay.batch->passes.size()), a_startIndexLocation, a_baseVertexLocation, 0);
 	a_context->VSSetShader(bound.get(), nullptr, 0);
@@ -492,26 +779,26 @@ void TreeInstancing::ReplayNative(const CapturedPass& a_pass)
 {
 	ApplyEntryState(a_pass.key.entry);
 	Hooks::BSBatchRenderer_RenderPassImmediately::func(a_pass.pass, a_pass.key.technique, a_pass.key.alphaTest, a_pass.key.renderFlags);
-	++frameStats.nativePasses;
+	++StatsOf(a_pass.key.view).nativePasses;
 }
 
-bool TreeInstancing::EnsureInstanceCapacity(std::uint32_t a_count)
+bool TreeInstancing::EnsureInstanceCapacity(std::uint32_t a_rows)
 {
-	if (instanceBuffer && a_count <= instanceCapacity) {
+	if (instanceBuffer && a_rows <= instanceCapacity) {
 		return true;
 	}
-	std::uint32_t capacity = std::max(instanceCapacity, 1024u);
-	while (capacity < a_count) {
+	std::uint32_t capacity = std::max(instanceCapacity, 8192u);
+	while (capacity < a_rows) {
 		capacity *= 2;
 	}
 	try {
-		auto buffer = std::make_unique<StructuredBuffer>(StructuredBufferDesc<Instance>(capacity), capacity, "TreeInstancing::Instances");
+		auto buffer = std::make_unique<StructuredBuffer>(StructuredBufferDesc<Row>(capacity), capacity, "TreeInstancing::Instances");
 		buffer->CreateSRV();
 		instanceBuffer = std::move(buffer);
 		instanceCapacity = capacity;
 		return true;
 	} catch (const std::exception& e) {
-		logger::warn("[Tree Instancing] Could not create an instance buffer for {} trees: {}", capacity, e.what());
+		logger::warn("[Tree Instancing] Could not create an instance buffer of {} rows: {}", capacity, e.what());
 		return false;
 	}
 }
@@ -530,7 +817,7 @@ void TreeInstancing::Flush()
 		instanceData.clear();
 	};
 
-	// Group the passes. A pass that drew more than once replays as it was.
+	// Group the passes. A pass marked native replays as it was.
 	std::vector<std::uint32_t> natives;
 	for (std::uint32_t i = 0; i < captured.size(); ++i) {
 		const auto& pass = captured[i];
@@ -540,7 +827,7 @@ void TreeInstancing::Flush()
 		}
 		auto [it, inserted] = batchIndex.try_emplace(pass.key, static_cast<std::uint32_t>(batches.size()));
 		if (inserted) {
-			batches.push_back({ pass.key, pass.pass, {}, 0 });
+			batches.push_back({ pass.key, pass.pass, {}, 0, 0 });
 		}
 		batches[it->second].passes.push_back(i);
 	}
@@ -549,8 +836,10 @@ void TreeInstancing::Flush()
 	auto* shaderCache = globals::shaderCache;
 	const auto minInstances = std::clamp(settings.MinInstances, 2u, kMinInstancesLimit);
 	std::vector<std::pair<const Batch*, RE::BSGraphics::VertexShader*>> instanced;
-	bool missingShader = false;
-	std::uint32_t total = 0;
+	std::array<bool, kKindCount> missingShader{};
+	std::array<bool, kKindCount> shaderReady{};
+	std::uint32_t totalRows = 0;
+	std::uint32_t totalTrees = 0;
 	for (auto& batch : batches) {
 		if (batch.passes.size() < minInstances) {
 			for (auto i : batch.passes) {
@@ -558,31 +847,40 @@ void TreeInstancing::Flush()
 			}
 			continue;
 		}
-		auto* vertexShader = shaderCache->GetVertexShader(*batch.key.shader, batch.key.vertexDescriptor | Bit(UtilityFlags::TreeInstancing));
+		const auto kind = KindOf(batch.key.view);
+		const auto kindIndex = static_cast<std::size_t>(kind);
+		const auto variantBit = kind == Kind::Lighting ? Bit(LightingFlags::TreeInstancing) : Bit(UtilityFlags::TreeInstancing);
+		auto* vertexShader = shaderCache->GetVertexShader(*batch.key.shader, batch.key.vertexDescriptor | variantBit);
 		if (!vertexShader || !vertexShader->shader) {
-			missingShader = true;
-			++frameStats.shaderFallbacks;
+			missingShader[kindIndex] = true;
+			++StatsOf(batch.key.view).shaderFallbacks;
 			for (auto i : batch.passes) {
 				natives.push_back(i);
 			}
 			continue;
 		}
-		batch.firstInstance = total;
-		total += static_cast<std::uint32_t>(batch.passes.size());
+		shaderReady[kindIndex] = true;
+		batch.rowsPerTree = kind == Kind::Lighting ? kLightingRows : kUtilityRows;
+		batch.firstRow = totalRows;
+		totalRows += static_cast<std::uint32_t>(batch.passes.size()) * batch.rowsPerTree;
+		totalTrees += static_cast<std::uint32_t>(batch.passes.size());
 		instanced.emplace_back(&batch, vertexShader);
 	}
 
-	// A shader that stays missing while nothing compiles failed: stop capturing rather than pay for it every frame
-	if (missingShader && instanced.empty() && !shaderCache->IsCompiling()) {
-		if (++unavailableFlushes >= kUnavailableFlushLimit && !shaderUnavailable) {
-			shaderUnavailable = true;
-			logger::warn("[Tree Instancing] The instanced tree shadow shader is unavailable, trees draw as normal passes");
+	// A shader that stays missing while nothing compiles failed: stop capturing for it rather than pay every frame
+	for (std::size_t kind = 0; kind < kKindCount; ++kind) {
+		if (missingShader[kind] && !shaderReady[kind] && !shaderCache->IsCompiling()) {
+			if (++unavailableFlushes[kind] >= kUnavailableFlushLimit && !shaderUnavailable[kind]) {
+				shaderUnavailable[kind] = true;
+				logger::warn("[Tree Instancing] The instanced tree {} shader is unavailable, those trees draw as normal passes",
+					kind == static_cast<std::size_t>(Kind::Lighting) ? "Lighting" : "Utility");
+			}
+		} else if (shaderReady[kind]) {
+			unavailableFlushes[kind] = 0;
 		}
-	} else if (!instanced.empty()) {
-		unavailableFlushes = 0;
 	}
 
-	if (!instanced.empty() && !EnsureInstanceCapacity(total)) {
+	if (!instanced.empty() && !EnsureInstanceCapacity(totalRows)) {
 		for (const auto& [batch, vertexShader] : instanced) {
 			for (auto i : batch->passes) {
 				natives.push_back(i);
@@ -594,15 +892,16 @@ void TreeInstancing::Flush()
 	const auto savedState = ReadEntryState();
 
 	if (!instanced.empty()) {
-		instanceData.resize(total);
+		instanceData.resize(totalRows);
 		for (const auto& [batch, vertexShader] : instanced) {
-			auto* out = instanceData.data() + batch->firstInstance;
+			auto* out = instanceData.data() + batch->firstRow;
 			for (auto i : batch->passes) {
-				*out++ = captured[i].instance;
+				std::copy_n(captured[i].rows.begin(), batch->rowsPerTree, out);
+				out += batch->rowsPerTree;
 			}
 		}
-		instanceBuffer->UpdatePartial(instanceData.data(), instanceData.size() * sizeof(Instance));
-		frameStats.peakInstances = std::max(frameStats.peakInstances, total);
+		instanceBuffer->UpdatePartial(instanceData.data(), instanceData.size() * sizeof(Row));
+		frameStats.peakInstances = std::max(frameStats.peakInstances, totalTrees);
 
 		auto* context = globals::d3d::context;
 		winrt::com_ptr<ID3D11ShaderResourceView> savedSRV;
@@ -622,15 +921,16 @@ void TreeInstancing::Flush()
 			const Replay result = replay;
 			replay = {};
 
+			auto& stats = StatsOf(batch->key.view);
 			if (result.drawn) {
-				++frameStats.batches;
-				frameStats.instances += static_cast<std::uint32_t>(batch->passes.size());
+				++stats.batches;
+				stats.instances += static_cast<std::uint32_t>(batch->passes.size());
 				continue;
 			}
 			// The representative pass drew as a normal pass, or not at all: draw the others the same way
 			for (auto i : batch->passes) {
 				if (result.drawnNative && captured[i].pass == batch->pass) {
-					++frameStats.nativePasses;
+					++stats.nativePasses;
 					continue;
 				}
 				ReplayNative(captured[i]);
@@ -653,7 +953,7 @@ void TreeInstancing::Flush()
 
 void TreeInstancing::SetupResources()
 {
-	static bool drawHookInstalled = false;
+	static bool contextHooksInstalled = false;
 
 	try {
 		batchCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<BatchConstants>(), "TreeInstancing::Batch");
@@ -663,12 +963,14 @@ void TreeInstancing::SetupResources()
 		return;
 	}
 
-	if (!drawHookInstalled && globals::d3d::context && hooksInstalled) {
-		drawHookInstalled = true;
+	if (!contextHooksInstalled && globals::d3d::context && hooksInstalled) {
+		contextHooksInstalled = true;
 		stl::detour_vfunc<12, Hooks::ID3D11DeviceContext_DrawIndexed>(globals::d3d::context);
-		logger::info("[Tree Instancing] Installed draw hook");
+		stl::detour_vfunc<14, Hooks::ID3D11DeviceContext_Map>(globals::d3d::context);
+		stl::detour_vfunc<15, Hooks::ID3D11DeviceContext_Unmap>(globals::d3d::context);
+		logger::info("[Tree Instancing] Installed draw and map hooks");
 	}
-	if (!drawHookInstalled) {
+	if (!contextHooksInstalled) {
 		hooksInstalled = false;
 	}
 }
@@ -677,9 +979,12 @@ void TreeInstancing::Reset()
 {
 	lastStats = frameStats;
 	frameStats = {};
-	// A cascade that never returned (a load screen mid-frame) must not leave capture on
+	// A render that never returned (a load screen mid-frame) must not leave capture on
 	cascadeDepth = 0;
+	depthPassDepth = 0;
+	worldDepth = 0;
 	scopeDepth = 0;
+	persistentDepth = 0;
 	capture = {};
 	replay = {};
 	captured.clear();
@@ -689,8 +994,8 @@ void TreeInstancing::Reset()
 
 void TreeInstancing::ClearShaderCache()
 {
-	shaderUnavailable = false;
-	unavailableFlushes = 0;
+	shaderUnavailable = {};
+	unavailableFlushes = {};
 }
 
 void TreeInstancing::PostPostLoad()
@@ -701,17 +1006,20 @@ void TreeInstancing::PostPostLoad()
 	}
 
 	stl::detour_thunk<Hooks::BSShadowLight_RenderMap>(REL::RelocationID(100820, 107604));
+	stl::detour_thunk<Hooks::Main_RenderDepth>(REL::RelocationID(100421, 107139));
+	stl::detour_thunk<Hooks::Main_RenderWorld>(REL::RelocationID(100424, 107142));
 	stl::detour_thunk<Hooks::BSShaderAccumulator_RenderBatches>(REL::RelocationID(99963, 106609));
 	stl::detour_thunk<Hooks::BSBatchRenderer_RenderBatches>(REL::RelocationID(100852, 107642));
 	stl::detour_thunk<Hooks::BSShaderAccumulator_RenderPersistentPassList>(REL::RelocationID(100840, 107630));
 	stl::detour_thunk<Hooks::BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100854, 107644));
-	if (!Hooks::BSShadowLight_RenderMap::func.address() || !Hooks::BSShaderAccumulator_RenderBatches::func.address() ||
-		!Hooks::BSBatchRenderer_RenderBatches::func.address() || !Hooks::BSShaderAccumulator_RenderPersistentPassList::func.address() ||
-		!Hooks::BSBatchRenderer_RenderPassImmediately::func.address()) {
+	if (!Hooks::BSShadowLight_RenderMap::func.address() || !Hooks::Main_RenderDepth::func.address() || !Hooks::Main_RenderWorld::func.address() ||
+		!Hooks::BSShaderAccumulator_RenderBatches::func.address() || !Hooks::BSBatchRenderer_RenderBatches::func.address() ||
+		!Hooks::BSShaderAccumulator_RenderPersistentPassList::func.address() || !Hooks::BSBatchRenderer_RenderPassImmediately::func.address()) {
 		logger::warn("[Tree Instancing] A render hook failed, trees draw as the game does");
 		return;
 	}
 	stl::write_vfunc<0x6, Hooks::BSUtilityShader_SetupGeometry>(RE::VTABLE_BSUtilityShader[0]);
+	stl::write_vfunc<0x6, Hooks::BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 	hooksInstalled = true;
 	logger::info("[Tree Instancing] Installed render hooks");
 }
@@ -720,21 +1028,37 @@ void TreeInstancing::DrawSettings()
 {
 	ImGui::Checkbox(T(TKEY("enabled"), "Enable"), &settings.Enabled);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Draws trees that share a mesh into the sun shadow cascades with one instanced draw.\nShadows should look the same with it on or off."));
+		ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Draws trees that share a mesh with one instanced draw.\nTrees and their shadows should look the same with it on or off."));
 	}
 
-	int minInstances = static_cast<int>(settings.MinInstances);
-	if (ImGui::SliderInt(T(TKEY("min_instances"), "Minimum Trees per Draw"), &minInstances, 2, static_cast<int>(kMinInstancesLimit))) {
-		settings.MinInstances = static_cast<std::uint32_t>(minInstances);
-	}
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("min_instances_tooltip"), "Groups with fewer trees than this draw one tree at a time, as the game does."));
+	{
+		Util::DisableGuard disabled(!settings.Enabled);
+		ImGui::Checkbox(T(TKEY("shadows"), "Sun Shadows"), &settings.Shadows);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("shadows_tooltip"), "Batches trees in the sun shadow cascades."));
+		}
+		ImGui::Checkbox(T(TKEY("depth_prepass"), "Depth Prepass"), &settings.DepthPrepass);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("depth_prepass_tooltip"), "Batches trees in the main depth prepass."));
+		}
+		ImGui::Checkbox(T(TKEY("main_pass"), "Main Pass"), &settings.MainPass);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("main_pass_tooltip"), "Batches trees in the main deferred pass, with their lighting, wind and motion vectors."));
+		}
+
+		int minInstances = static_cast<int>(settings.MinInstances);
+		if (ImGui::SliderInt(T(TKEY("min_instances"), "Minimum Trees per Draw"), &minInstances, 2, static_cast<int>(kMinInstancesLimit))) {
+			settings.MinInstances = static_cast<std::uint32_t>(minInstances);
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("min_instances_tooltip"), "Groups with fewer trees than this draw one tree at a time, as the game does."));
+		}
 	}
 
 	if (!hooksInstalled) {
 		ImGui::TextWrapped("%s", T(TKEY("unavailable"), "Unavailable: its render hooks could not be installed. Trees draw as the game does."));
-	} else if (shaderUnavailable) {
-		ImGui::TextWrapped("%s", T(TKEY("shader_unavailable"), "The instanced shader is unavailable. Trees draw as the game does."));
+	} else if (shaderUnavailable[static_cast<std::size_t>(Kind::Utility)] || shaderUnavailable[static_cast<std::size_t>(Kind::Lighting)]) {
+		ImGui::TextWrapped("%s", T(TKEY("shader_unavailable"), "An instanced shader is unavailable. Trees it would draw are drawn as the game does."));
 	}
 }
 
@@ -747,31 +1071,50 @@ void TreeInstancing::DrawDebugSection()
 
 	const auto& s = lastStats;
 	ImGui::SeparatorText(T(TKEY("last_frame"), "Last Frame"));
-	ImGui::Text(T(TKEY("tree_passes"), "Tree passes captured: %u"), s.treePasses);
-	ImGui::Text(T(TKEY("batches"), "Instanced draws: %u"), s.batches);
-	ImGui::Text(T(TKEY("instances"), "Trees drawn instanced: %u"), s.instances);
-	ImGui::Text(T(TKEY("draws_saved"), "Draws saved: %u"), s.instances > s.batches ? s.instances - s.batches : 0u);
-	ImGui::Text(T(TKEY("native_passes"), "Trees drawn one at a time: %u"), s.nativePasses);
-	ImGui::Text(T(TKEY("dropped_passes"), "Passes another feature skipped: %u"), s.droppedPasses);
-	ImGui::Text(T(TKEY("shader_fallbacks"), "Groups waiting for their shader: %u"), s.shaderFallbacks);
-	ImGui::Text(T(TKEY("flushes"), "Batch renders with trees: %u"), s.flushes);
-	ImGui::Text(T(TKEY("peak_instances"), "Most trees in one upload: %u"), s.peakInstances);
-	if (s.batches > 0) {
-		ImGui::Text(T(TKEY("average_batch"), "Average trees per instanced draw: %.1f"), static_cast<float>(s.instances) / static_cast<float>(s.batches));
+	if (ImGui::BeginTable("##TreeInstancingViews", 1 + static_cast<int>(kViewCount), ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+		ImGui::TableSetupColumn(T(TKEY("column_count"), "Count"));
+		ImGui::TableSetupColumn(T(TKEY("column_shadows"), "Shadows"));
+		ImGui::TableSetupColumn(T(TKEY("column_depth"), "Depth"));
+		ImGui::TableSetupColumn(T(TKEY("column_main"), "Main"));
+		ImGui::TableHeadersRow();
+
+		const auto row = [&s](const char* a_label, auto&& a_value) {
+			ImGui::TableNextRow();
+			ImGui::TableSetColumnIndex(0);
+			ImGui::TextUnformatted(a_label);
+			for (std::size_t view = 0; view < kViewCount; ++view) {
+				ImGui::TableSetColumnIndex(static_cast<int>(view) + 1);
+				ImGui::Text("%u", static_cast<unsigned>(a_value(s.views[view])));  // i18n-ignore: a number
+			}
+		};
+		row(T(TKEY("renders"), "Renders"), [](const ViewStats& v) { return v.renders; });
+		row(T(TKEY("scopes"), "Render scopes"), [](const ViewStats& v) { return v.scopes; });
+		row(T(TKEY("passes"), "Passes"), [](const ViewStats& v) { return v.passes; });
+		row(T(TKEY("scoped_passes"), "In a render scope"), [](const ViewStats& v) { return v.scopedPasses; });
+		row(T(TKEY("shader_passes"), "Drawn with the view's shader"), [](const ViewStats& v) { return v.shaderPasses; });
+		row(T(TKEY("tree_flag_passes"), "With a tree shader property"), [](const ViewStats& v) { return v.treeFlagPasses; });
+		row(T(TKEY("skinned_passes"), "Skinned, left alone"), [](const ViewStats& v) { return v.skinnedPasses; });
+		row(T(TKEY("other_geometry_passes"), "Other geometry, left alone"), [](const ViewStats& v) { return v.otherGeometryPasses; });
+		row(T(TKEY("blended_passes"), "Alpha blended, left alone"), [](const ViewStats& v) { return v.blendedPasses; });
+		row(T(TKEY("rejected_passes"), "Shader setup not covered"), [](const ViewStats& v) { return v.rejectedPasses; });
+		row(T(TKEY("rejected_no_shader"), "  no CS shader"), [](const ViewStats& v) { return v.rejectedNoCustomShader; });
+		row(T(TKEY("rejected_forward"), "  drawn forward"), [](const ViewStats& v) { return v.rejectedForward; });
+		row(T(TKEY("rejected_descriptor"), "  other shader variant"), [](const ViewStats& v) { return v.rejectedDescriptor; });
+		row(T(TKEY("tree_passes"), "Trees captured"), [](const ViewStats& v) { return v.treePasses; });
+		row(T(TKEY("batches"), "Instanced draws"), [](const ViewStats& v) { return v.batches; });
+		row(T(TKEY("instances"), "Trees drawn instanced"), [](const ViewStats& v) { return v.instances; });
+		row(T(TKEY("draws_saved"), "Draws saved"), [](const ViewStats& v) { return v.instances > v.batches ? v.instances - v.batches : 0u; });
+		row(T(TKEY("native_passes"), "Trees drawn one at a time"), [](const ViewStats& v) { return v.nativePasses; });
+		row(T(TKEY("dropped_passes"), "Skipped by another feature"), [](const ViewStats& v) { return v.droppedPasses; });
+		row(T(TKEY("shader_fallbacks"), "Groups waiting for their shader"), [](const ViewStats& v) { return v.shaderFallbacks; });
+		ImGui::EndTable();
 	}
 
-	ImGui::SeparatorText(T(TKEY("pipeline"), "Sun Cascade Passes"));
-	ImGui::Text(T(TKEY("cascades"), "Cascade renders: %u"), s.cascades);
-	ImGui::Text(T(TKEY("scopes"), "Accumulator / batch / persistent renders: %u / %u / %u"), s.accumulatorScopes, s.batchScopes, s.persistentScopes);
-	ImGui::Text(T(TKEY("cascade_passes"), "Passes: %u"), s.cascadePasses);
-	ImGui::Text(T(TKEY("scoped_passes"), "Inside a render scope: %u"), s.scopedPasses);
-	ImGui::Text(T(TKEY("utility_passes"), "Utility shader: %u"), s.utilityPasses);
-	ImGui::Text(T(TKEY("tree_flag_passes"), "Tree shader property: %u"), s.treeFlagPasses);
-	ImGui::Text(T(TKEY("skinned_passes"), "Skinned, left alone: %u"), s.skinnedPasses);
-	ImGui::Text(T(TKEY("other_geometry_passes"), "Other geometry, left alone: %u (last type %u)"), s.otherGeometryPasses, s.otherGeometryType);
-	ImGui::Text(T(TKEY("rejected_passes"), "Shader setup not covered: %u (last descriptor %08X)"), s.rejectedPasses, s.rejectedDescriptor);
-	ImGui::Text(T(TKEY("rejected_reasons"), "Not CS shader / no tree anim / no shadow map / other flags: %u / %u / %u / %u"),
-		s.rejectedNoCustomShader, s.rejectedNoTreeAnim, s.rejectedNoShadowmap, s.rejectedFlags);
+	ImGui::Text(T(TKEY("last_descriptors"), "Last uncovered variant: %08X / %08X / %08X"),
+		s.views[0].lastRejectedDescriptor, s.views[1].lastRejectedDescriptor, s.views[2].lastRejectedDescriptor);
+	ImGui::Text(T(TKEY("other_geometry_type"), "Last other geometry type: %u"), s.otherGeometryType);
+	ImGui::Text(T(TKEY("flushes"), "Render scopes with trees: %u"), s.flushes);
+	ImGui::Text(T(TKEY("peak_instances"), "Most trees in one upload: %u"), s.peakInstances);
 }
 
 void TreeInstancing::LoadSettings(json& o_json)

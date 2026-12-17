@@ -292,7 +292,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::detailMaps,
 		&globals::features::landscapeSeams,
 		&globals::features::snowDeformation,
-		&globals::features::treeInstancing  // last, so its Utility geometry hook wraps the others
+		&globals::features::treeInstancing  // last, so its Utility and Lighting geometry hooks wrap the others
 	};
 
 	return features;
