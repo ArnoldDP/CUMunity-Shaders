@@ -14,6 +14,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Enabled,
 	MinInstances,
 	Shadows,
+	LightShadows,
 	DepthPrepass,
 	MainPass,
 	StaticObjects)
@@ -102,12 +103,13 @@ namespace
 	// Bits that mean a Utility pass draws something other than a plain tree or static mesh into a shadow map or the
 	// depth prepass.
 	// RenderShadowmapClamped shares its bit with GrayscaleToAlpha and RenderShadowmapPb with AdditionalAlphaMask, so
-	// neither can be listed here. RenderDepth and the shadow map bits are required or rejected per view.
+	// neither is listed here. RenderDepth and the shadow map bits are required or rejected per view: with
+	// RenderShadowmap, bit 16 is the omni light paraboloid, which reads only World per object, as the plain shadow
+	// map does. Its hemisphere and radius are per technique.
 	constexpr std::uint32_t kUtilityRejectedBits =
 		Bit(UtilityFlags::Skinned) | Bit(UtilityFlags::TreeInstancing) | Bit(UtilityFlags::LodLandscape) |
 		Bit(UtilityFlags::RenderNormal) | Bit(UtilityFlags::RenderNormalFalloff) | Bit(UtilityFlags::RenderNormalClamp) |
-		Bit(UtilityFlags::RenderNormalClear) | Bit(UtilityFlags::RenderShadowmapPb) |
-		Bit(UtilityFlags::DepthWriteDecals) | Bit(UtilityFlags::DebugShadowSplit) | Bit(UtilityFlags::DebugColor) |
+		Bit(UtilityFlags::RenderNormalClear) | Bit(UtilityFlags::DepthWriteDecals) | Bit(UtilityFlags::DebugShadowSplit) | Bit(UtilityFlags::DebugColor) |
 		Bit(UtilityFlags::GrayscaleMask) | Bit(UtilityFlags::RenderShadowmask) | Bit(UtilityFlags::RenderShadowmaskSpot) |
 		Bit(UtilityFlags::RenderShadowmaskPb) | Bit(UtilityFlags::RenderShadowmaskDpb) | Bit(UtilityFlags::RenderBaseTexture) |
 		Bit(UtilityFlags::LodObject) | Bit(UtilityFlags::LocalMapFogOfWar) | Bit(UtilityFlags::OpaqueEffect) |
@@ -175,13 +177,15 @@ struct TreeInstancing::Hooks
 		static void thunk(RE::BSShadowLight* a_light, void* a_descriptor, std::uint32_t* a_count, std::uint32_t a_flags)
 		{
 			auto& feature = globals::features::treeInstancing;
-			const bool sun = IsSun(a_light) && !(a_flags & kVolumetricPass);
-			if (sun) {
-				feature.OnViewEnter(View::Shadow, feature.cascadeDepth);
+			const bool sun = IsSun(a_light);
+			std::uint32_t* depth = (a_flags & kVolumetricPass) ? nullptr : sun ? &feature.cascadeDepth :
+			                                                                     &feature.lightShadowDepth;
+			if (depth) {
+				feature.OnViewEnter(sun ? View::Shadow : View::LightShadow, *depth);
 			}
 			func(a_light, a_descriptor, a_count, a_flags);
-			if (sun) {
-				feature.OnViewExit(feature.cascadeDepth);
+			if (depth) {
+				feature.OnViewExit(*depth);
 			}
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -267,7 +271,7 @@ struct TreeInstancing::Hooks
 		static void thunk(RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags)
 		{
 			auto& feature = globals::features::treeInstancing;
-			if ((feature.cascadeDepth || feature.depthPassDepth || feature.worldDepth) && !feature.capture.active && !feature.replay.batch) {
+			if (feature.InAnyView() && !feature.capture.active && !feature.replay.batch) {
 				if (const auto view = feature.CurrentView(); view && feature.TryCapture(*view, a_pass, a_technique, a_alphaTest, a_renderFlags)) {
 					return;
 				}
@@ -363,19 +367,37 @@ std::size_t TreeInstancing::BatchKeyHash::operator()(const BatchKey& a_key) cons
 
 bool TreeInstancing::ShouldCapture(View a_view) const
 {
-	const bool viewEnabled = a_view == View::Shadow ? settings.Shadows : a_view == View::Depth ? settings.DepthPrepass :
-	                                                                                             settings.MainPass;
+	bool viewEnabled = settings.MainPass;
+	switch (a_view) {
+	case View::Shadow:
+		viewEnabled = settings.Shadows;
+		break;
+	case View::LightShadow:
+		viewEnabled = settings.LightShadows;
+		break;
+	case View::Depth:
+		viewEnabled = settings.DepthPrepass;
+		break;
+	default:
+		break;
+	}
+	// Interior Sun swaps the pixel shader per draw while it draws the interior sun's cascades, and leaves local light
+	// shadow maps alone. Interiors batch only in those.
+	const bool interior = globals::game::tes && globals::game::tes->interiorCell;
 	return settings.Enabled && viewEnabled && loaded && hooksInstalled && !shaderUnavailable[static_cast<std::size_t>(KindOf(a_view))] &&
-	       globals::shaderCache->IsEnabled() && globals::game::tes && !globals::game::tes->interiorCell;
+	       globals::shaderCache->IsEnabled() && globals::game::tes && (!interior || a_view == View::LightShadow);
 }
 
 std::optional<TreeInstancing::View> TreeInstancing::CurrentView() const
 {
-	if (!(cascadeDepth || depthPassDepth || worldDepth) || GetCurrentThreadId() != renderThread) {
+	if (!InAnyView() || GetCurrentThreadId() != renderThread) {
 		return std::nullopt;
 	}
 	if (cascadeDepth) {
 		return View::Shadow;
+	}
+	if (lightShadowDepth) {
+		return View::LightShadow;
 	}
 	if (depthPassDepth) {
 		return View::Depth;
@@ -432,7 +454,7 @@ bool TreeInstancing::TryCapture(View a_view, RE::BSRenderPass* a_pass, std::uint
 	}
 	// Persistent pass lists hold the alpha-blended groups, drawn back to front. Shadow maps have none worth keeping
 	// in order; the depth prepass and the deferred pass leave them alone.
-	if (persistentDepth && a_view != View::Shadow) {
+	if (persistentDepth && !IsShadowView(a_view)) {
 		++stats.blendedPasses;
 		return false;
 	}
@@ -471,7 +493,7 @@ void TreeInstancing::OnScopeEnter(View a_view, bool a_persistent)
 {
 	++StatsOf(a_view).scopes;
 	// Persistent pass lists hold alpha-blended groups, which must draw over the opaque passes already captured
-	if (a_persistent && a_view != View::Shadow && scopeDepth > 0 && !captured.empty()) {
+	if (a_persistent && !IsShadowView(a_view) && scopeDepth > 0 && !captured.empty()) {
 		Flush();
 	}
 	if (scopeDepth++ == 0) {
@@ -560,8 +582,16 @@ void TreeInstancing::CaptureUtilityGeometry(RE::BSShader* a_shader, RE::BSRender
 
 	const auto view = capture.pending.key.view;
 	auto& stats = StatsOf(view);
-	const std::uint32_t required = view == View::Depth ? Bit(UtilityFlags::RenderDepth) : kShadowmapBits;
-	const std::uint32_t excluded = kUtilityRejectedBits | (view == View::Depth ? kShadowmapBits : Bit(UtilityFlags::RenderDepth));
+	const std::uint32_t required = view == View::Depth ? Bit(UtilityFlags::RenderDepth) : Bit(UtilityFlags::RenderShadowmap);
+	std::uint32_t excluded = kUtilityRejectedBits;
+	if (view == View::Depth) {
+		excluded |= kShadowmapBits | Bit(UtilityFlags::AdditionalAlphaMask);
+	} else {
+		excluded |= Bit(UtilityFlags::RenderDepth);
+		if (view != View::LightShadow) {
+			excluded |= Bit(UtilityFlags::RenderShadowmapPb);
+		}
+	}
 
 	bool batchable = true;
 	if (!vertexShader || !boundVertexShader) {
@@ -1051,6 +1081,7 @@ void TreeInstancing::Reset()
 	frameStats = {};
 	// A render that never returned (a load screen mid-frame) must not leave capture on
 	cascadeDepth = 0;
+	lightShadowDepth = 0;
 	depthPassDepth = 0;
 	worldDepth = 0;
 	scopeDepth = 0;
@@ -1102,7 +1133,7 @@ void TreeInstancing::DrawSettings()
 {
 	ImGui::Checkbox(T(TKEY("enabled"), "Enable"), &settings.Enabled);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Draws trees, and static objects in the shadows and depth prepass, that share a mesh with one instanced draw.\nEverything should look the same with it on or off."));
+		ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Draws trees, and static objects in the shadow maps and depth prepass, that share a mesh with one instanced draw.\nEverything should look the same with it on or off."));
 	}
 
 	{
@@ -1110,6 +1141,10 @@ void TreeInstancing::DrawSettings()
 		ImGui::Checkbox(T(TKEY("shadows"), "Sun Shadows"), &settings.Shadows);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("shadows_tooltip"), "Batches in the sun shadow cascades."));
+		}
+		ImGui::Checkbox(T(TKEY("light_shadows"), "Light Shadows"), &settings.LightShadows);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("light_shadows_tooltip"), "Batches in the shadow maps of shadow-casting torches, fires and spotlights, indoors and out."));
 		}
 		ImGui::Checkbox(T(TKEY("depth_prepass"), "Depth Prepass"), &settings.DepthPrepass);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -1121,7 +1156,7 @@ void TreeInstancing::DrawSettings()
 		}
 		ImGui::Checkbox(T(TKEY("static_objects"), "Static Objects"), &settings.StaticObjects);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("static_objects_tooltip"), "Also batches static objects that share a mesh, such as walls, rocks and clutter, in the sun shadows and the depth prepass.\nA mesh is batched only while it keeps repeating; terrain, distant LOD, decals and faces are left alone."));
+			ImGui::Text("%s", T(TKEY("static_objects_tooltip"), "Also batches static objects that share a mesh, such as walls, rocks and clutter, in the shadow maps and the depth prepass.\nA mesh is batched only while it keeps repeating; terrain, distant LOD, decals and faces are left alone."));
 		}
 
 		int minInstances = static_cast<int>(settings.MinInstances);
@@ -1152,6 +1187,7 @@ void TreeInstancing::DrawDebugSection()
 	if (ImGui::BeginTable("##TreeInstancingViews", 1 + static_cast<int>(kViewCount), ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
 		ImGui::TableSetupColumn(T(TKEY("column_count"), "Count"));
 		ImGui::TableSetupColumn(T(TKEY("column_shadows"), "Shadows"));
+		ImGui::TableSetupColumn(T(TKEY("column_light_shadows"), "Lights"));
 		ImGui::TableSetupColumn(T(TKEY("column_depth"), "Depth"));
 		ImGui::TableSetupColumn(T(TKEY("column_main"), "Main"));
 		ImGui::TableHeadersRow();

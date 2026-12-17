@@ -4,9 +4,9 @@
 #include "State.h"
 
 /**
- * @brief Draws trees that share a mesh with one instanced draw per group: in the sun shadow cascades and the main
- * depth prepass (Utility shader), and in the main deferred pass (Lighting shader). Static objects that share a mesh
- * batch the same way in the two Utility views.
+ * @brief Draws trees that share a mesh with one instanced draw per group: in the sun shadow cascades, the shadow maps
+ * of local lights and the main depth prepass (Utility shader), and in the main deferred pass (Lighting shader).
+ * Static objects that share a mesh batch the same way in the Utility views.
  *
  * Inside one of those renders, each tree pass runs the engine's own setup while its state commit and draw are held
  * back, and the per-tree constants the engine writes are kept: World and TreeParams for Utility; World,
@@ -26,7 +26,7 @@ public:
 	/** @brief Returns a description and list of key features for the UI summary. */
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
-		return { T("feature.tree_instancing.description", "Draws trees with one instanced draw per tree mesh instead of one draw per tree, in the sun shadows, the depth prepass and the main pass. Static objects that share a mesh are batched the same way in the sun shadows and the depth prepass."),
+		return { T("feature.tree_instancing.description", "Draws trees with one instanced draw per tree mesh instead of one draw per tree, in the sun and light shadows, the depth prepass and the main pass. Static objects that share a mesh are batched the same way in the shadow maps and the depth prepass."),
 			{ T("feature.tree_instancing.key_feature_1", "Groups trees that share a mesh, material and render state into instanced draws"),
 				T("feature.tree_instancing.key_feature_2", "Keeps each tree's own transform, wind animation and motion vectors"),
 				T("feature.tree_instancing.key_feature_3", "Falls back to the engine's draws for anything it cannot group") } };
@@ -38,9 +38,10 @@ public:
 		// Groups with fewer trees than this draw as normal passes
 		std::uint32_t MinInstances = 2;
 		bool Shadows = true;        // the sun shadow cascades
+		bool LightShadows = true;   // the shadow maps of local lights: torches, fires and spotlights
 		bool DepthPrepass = true;   // the main depth prepass
 		bool MainPass = true;       // the main deferred pass
-		bool StaticObjects = true;  // static objects that share a mesh, in the sun shadows and the depth prepass
+		bool StaticObjects = true;  // static objects that share a mesh, in the shadow maps and the depth prepass
 	};
 
 	Settings settings;
@@ -48,9 +49,10 @@ public:
 	/** @brief The renders this feature batches trees in. */
 	enum class View : std::uint8_t
 	{
-		Shadow,  // a sun shadow cascade (Utility)
-		Depth,   // the main depth prepass (Utility)
-		World,   // the main deferred pass (Lighting)
+		Shadow,       // a sun shadow cascade (Utility)
+		LightShadow,  // a local light's shadow map: a spotlight frustum or an omni light paraboloid (Utility)
+		Depth,        // the main depth prepass (Utility)
+		World,        // the main deferred pass (Lighting)
 		Count
 	};
 	static constexpr std::size_t kViewCount = static_cast<std::size_t>(View::Count);
@@ -244,12 +246,13 @@ private:
 	std::array<bool, kKindCount> shaderUnavailable{};
 	std::array<std::uint32_t, kKindCount> unavailableFlushes{};
 
-	std::uint32_t cascadeDepth = 0;     // nested sun cascade RenderMap calls
-	std::uint32_t depthPassDepth = 0;   // nested main depth prepass calls
-	std::uint32_t worldDepth = 0;       // nested main world render calls
-	std::uint32_t scopeDepth = 0;       // nested accumulator, batch and persistent list renders inside a view
-	std::uint32_t persistentDepth = 0;  // of those, persistent pass list renders, which hold the alpha-blended groups
-	View scopeView = View::Shadow;      // the view the outermost scope opened in
+	std::uint32_t cascadeDepth = 0;      // nested sun cascade RenderMap calls
+	std::uint32_t lightShadowDepth = 0;  // nested local light RenderMap calls
+	std::uint32_t depthPassDepth = 0;    // nested main depth prepass calls
+	std::uint32_t worldDepth = 0;        // nested main world render calls
+	std::uint32_t scopeDepth = 0;        // nested accumulator, batch and persistent list renders inside a view
+	std::uint32_t persistentDepth = 0;   // of those, persistent pass list renders, which hold the alpha-blended groups
+	View scopeView = View::Shadow;       // the view the outermost scope opened in
 	DWORD renderThread = 0;
 
 	// Static objects are captured only while their mesh and material keep repeating inside one render scope
@@ -282,6 +285,10 @@ private:
 	[[nodiscard]] bool ShouldCapture(View a_view) const;
 	/** @brief The view the calling thread is drawing, if it is one this feature batches in. */
 	[[nodiscard]] std::optional<View> CurrentView() const;
+	/** @brief True inside any render this feature batches in, on whatever thread. */
+	[[nodiscard]] bool InAnyView() const { return cascadeDepth || lightShadowDepth || depthPassDepth || worldDepth; }
+	/** @brief Shadow maps keep no draw order worth preserving, so their alpha-blended lists batch too. */
+	[[nodiscard]] static bool IsShadowView(View a_view) { return a_view == View::Shadow || a_view == View::LightShadow; }
 	/**
 	 * @brief Captures a_pass when it is an unskinned tree shape drawn with the view's shader inside a render scope, or
 	 * in a Utility view a static object whose mesh keeps repeating, counting where every other pass of the view
