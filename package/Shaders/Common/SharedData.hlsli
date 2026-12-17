@@ -490,9 +490,9 @@ namespace SharedData
 		float volumetricLocalLightScatteringIntensity;
 		float volumetricFogNoiseScale;
 		float volumetricFogNoiseThreshold;
-		float pad3;
+		float valleyMistDensity;
 		float3 volumetricFogNoiseVelocity;
-		float pad0;
+		float valleyMistThickness;
 		uint useVanillaFogSettings;
 		float vanillaFogMaxOpacity;
 		float vanillaFogDensity;
@@ -500,7 +500,7 @@ namespace SharedData
 		float vanillaFogFar;
 		float vanillaFogPower;
 		float vanillaFogStrength;
-		float pad4;
+		float valleyMistDepth;
 		float4 vanillaFogNearColor;
 		float4 vanillaFogFarColor;
 		float fogLightingInfluence;
@@ -510,7 +510,7 @@ namespace SharedData
 		float4 originalFogColorOverride;
 		float interiorFogStrength;
 		float interiorFogBrightness;
-		float2 pad5;
+		float2 valleyMistHeightRange;
 		float4 interiorFogTint;
 	};
 

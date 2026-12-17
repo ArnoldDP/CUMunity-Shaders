@@ -74,9 +74,9 @@ public:
 		float volumetricLocalLightScatteringIntensity = 1.0f;
 		float volumetricFogNoiseScale = 0.0f;  // noise frequency per unit; 0 = disabled
 		float volumetricFogNoiseThreshold = 0.5f;
-		float pad3 = 0.0f;
+		float valleyMistDensity = 0.0f;  // runtime, from ValleyMistSettings
 		float3 volumetricFogNoiseVelocity = { 0.0f, 0.0f, 0.0f };
-		float pad0 = 0.0f;
+		float valleyMistThickness = 0.0f;
 		uint useVanillaFogSettings = 1;
 		float vanillaFogMaxOpacity = 1.0f;
 		float vanillaFogDensity = 0.0f;
@@ -84,7 +84,7 @@ public:
 		float vanillaFogFar = 40960.0f;
 		float vanillaFogPower = 1.0f;
 		float vanillaFogStrength = 1.25f;
-		float pad4 = 0.0f;
+		float valleyMistDepth = 0.0f;
 		float4 vanillaFogNearColor = {};
 		float4 vanillaFogFarColor = {};
 		float fogLightingInfluence = 0.35f;
@@ -94,7 +94,7 @@ public:
 		float4 originalFogColorOverride = { 1.0f, 1.0f, 1.0f, 0.0f };  // rgb = replaces the weather fog colour, a = blend amount
 		float interiorFogStrength = 1.0f;
 		float interiorFogBrightness = 1.0f;
-		float2 pad5 = {};
+		float2 valleyMistHeightRange = {};
 		float4 interiorFogTint = { 1.0f, 1.0f, 1.0f, 0.0f };
 	} settings;
 	STATIC_ASSERT_ALIGNAS_16(Settings);
@@ -123,6 +123,14 @@ public:
 		float weatherDarkening = 0.15f;
 	} mapFog;
 
+	struct ValleyMistSettings
+	{
+		bool enabled = true;
+		float amount = 1.0f;
+		float thickness = 1200.0f;
+		float afterRain = 1.0f;
+	} valleyMist;
+
 	Settings GetCommonBufferData() const;
 	void GradeMapWeather(RE::RENDER_TARGET a_target);
 	/** @brief Reports whether height fog contributes in the current scene. */
@@ -132,6 +140,15 @@ private:
 	void DrawHeightFogSettings();
 	void DrawVolumetricSettings();
 	void DrawMapFogSettings();
+	void DrawValleyMistSettings();
+	void UpdateValleyMist();
+	void FillValleyMist(Settings& a_data) const;
+	bool IsValleyMistReady() const;
+
+	float valleyMistLevel = 0.0f;
+	float valleyMistRecentRain = 0.0f;
+	float valleyMistLastHours = -1.0f;
+	float valleyMistTarget = 0.0f;
 
 	Settings previousFogSettings = {};
 

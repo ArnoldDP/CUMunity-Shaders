@@ -43,6 +43,8 @@ UNCATALOGED_PERSISTED_AGGREGATE_TYPES = {
     "PostProcessing::Settings",
     # World-map fog: scene layers never resolve while the map is open.
     "ExponentialHeightFog::MapFogSettings",
+    # Valley mist: driven by hour, rain and wind, not a per-scene look.
+    "ExponentialHeightFog::ValleyMistSettings",
 }
 
 PRIMITIVE_TYPES = {

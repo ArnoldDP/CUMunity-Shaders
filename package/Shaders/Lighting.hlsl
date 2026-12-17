@@ -2870,6 +2870,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 
 	bool wetnessSkinned = (Permutation::VertexShaderDescriptor & Permutation::LightingFlags::Skinned) != 0;
+#		if defined(SNOW_COVER)
+	if (!wetnessSkinned)
+		rainWetnessAdd = max(rainWetnessAdd, SnowCover::FireMeltWetness * SnowCover::FireMeltWetnessScale);
+#		endif
 	bool attachWetnessToModel = wetnessSkinned || ((Permutation::VertexShaderDescriptor >> 24) & 0x3F) == Permutation::LightingTechnique::TreeAnim;
 #		if defined(DEFERRED)
 	float3 wetnessRipplePosition = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;

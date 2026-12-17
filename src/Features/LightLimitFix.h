@@ -46,6 +46,52 @@ struct LightLimitFix : OverlayFeature
 
 	bool IsParticleLightEmitter(RE::BSGeometry* a_geometry);
 
+	struct GlowLightEntry
+	{
+		bool valid = false;
+		bool fire = false;
+		uint32_t lastFrame = UINT32_MAX;
+	};
+
+	struct QueuedGlowLight
+	{
+		RE::NiPoint3 position;
+		RE::NiColor color;
+		float radius;
+		float emissiveMult;
+		bool fire;
+		uint32_t frame;
+	};
+
+	eastl::hash_map<RE::BSGeometry*, GlowLightEntry> glowLightCache;
+	eastl::hash_map<RE::BSGeometry*, QueuedGlowLight> recentGlowLights;
+	eastl::vector<QueuedGlowLight> currentGlowLights;
+	std::uint32_t glowLightCount = 0;
+
+	/** @brief Queues a light for glow-mapped, self-lit geometry whose textures name a glowing material. */
+	void QueueGlowLight(const RE::BSRenderPass* a_pass);
+	/** @brief Glowing meshes drawn last frame, refreshed in Prepass on the render thread. */
+	const eastl::vector<QueuedGlowLight>& GetGlowLights() const { return currentGlowLights; }
+
+	struct FireEffectEntry
+	{
+		bool fire = false;
+		uint32_t lastFrame = UINT32_MAX;
+	};
+	struct RecentFireEffect
+	{
+		RE::NiPoint4 bound;
+		uint32_t frame;
+	};
+	eastl::hash_map<RE::BSGeometry*, FireEffectEntry> fireEffectCache;
+	eastl::hash_map<RE::BSGeometry*, RecentFireEffect> recentFireEffects;
+	eastl::vector<RE::NiPoint4> currentFireEffects;
+	bool collectFireEffects = false;
+	/** @brief Records the bounds of a flame effect mesh drawn this frame, for ember spawning. */
+	void QueueFireEffect(const RE::BSRenderPass* a_pass);
+	/** @brief Flame effect meshes drawn in the last few frames (xyz centre, w bound radius), refreshed in Prepass. */
+	const eastl::vector<RE::NiPoint4>& GetFireEffects() const { return currentFireEffects; }
+
 	/** @brief Inspect particle lights before their geometry draws. */
 	bool WantsRenderPassSkipHook() const override { return true; }
 	/** @brief Queue particle lights and skip only their culled source passes. */
@@ -225,6 +271,8 @@ public:
 	};
 
 	void AddParticleLightsToBuffer(eastl::vector<LightData>& a_lightsData);
+	/** @brief Adds this frame's glow lights, skipping any that sit on a light already in the list. */
+	void AddGlowLightsToBuffer(eastl::vector<LightData>& a_lightsData);
 
 	struct ClusterAABB
 	{
@@ -499,6 +547,9 @@ public:
 	{
 		bool EnableParticleLights = true;
 		bool EnableParticleLightsCulling = true;
+		bool EnableGlowLights = false;
+		float GlowLightStrength = 1.0f;
+		float GlowLightRadius = 1.0f;
 		bool EnableLightsVisualisation = false;
 		uint LightsVisualisationMode = 0;
 		bool EnableContactShadows = false;

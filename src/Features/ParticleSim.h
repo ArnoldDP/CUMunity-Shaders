@@ -28,7 +28,9 @@ struct ParticleSim : Feature
 				T("feature.particle_sim.key_feature_9", "Fireflies blinking over grass and forest floors on calm, dry nights"),
 				T("feature.particle_sim.key_feature_12", "Wounds and bodies in water colour it with blood that spreads and drifts with the current"),
 				T("feature.particle_sim.key_feature_13", "Power attacks and shield bashes push the leaves and dust around them"),
-				T("feature.particle_sim.key_feature_14", "Pollen drifting in the sunlight over meadows and gnat swarms over water and marsh on warm, calm days") } };
+				T("feature.particle_sim.key_feature_14", "Pollen drifting in the sunlight over meadows and gnat swarms over water and marsh on warm, calm days"),
+				T("feature.particle_sim.key_feature_15", "Dust motes hanging in the shafts of sunlight that Interior Sun lets through windows"),
+				T("feature.particle_sim.key_feature_16", "Bats flitting at dusk around caves, ruins and towns, fish leaping on calm lakes, and embers rising from fires on the wind") } };
 	}
 
 	enum class LeafKind : uint32_t
@@ -44,6 +46,10 @@ struct ParticleSim : Feature
 		Moth,
 		Dragonfly,
 		Bird,
+		Mote,
+		Bat,
+		Fish,
+		Ember,
 		Count
 	};
 
@@ -97,11 +103,15 @@ struct ParticleSim : Feature
 		bool FirefliesWarmMonthsOnly = false;
 		float ForceIntensity = 1.0f;
 		float PollenIntensity = 0.4f;
+		float DustMoteIntensity = 0.6f;
 		float InsectIntensity = 0.5f;
 		float ButterflyIntensity = 0.5f;
 		float MothIntensity = 0.5f;
 		float DragonflyIntensity = 0.5f;
 		float BirdIntensity = 0.5f;
+		float BatIntensity = 0.5f;
+		float FishIntensity = 0.5f;
+		float EmberIntensity = 0.6f;
 		bool BloodInWater = true;
 		bool UndeadBleed = false;
 		float ParticleSize = 1.0f;
@@ -224,6 +234,9 @@ struct ParticleSim : Feature
 		lastLeafTime = -1000.0f;
 		nearbyActors.clear();
 		forces.clear();
+		pendingRipples.clear();
+		batLocation = nullptr;
+		batLocationFactor = 0.5f;
 		{
 			std::scoped_lock lock(hitMutex);
 			pendingHits.clear();
@@ -337,6 +350,9 @@ private:
 		uint32_t wingedLastSecond = 0;
 		uint32_t mothLights = 0;
 		uint32_t birdFlocks = 0;
+		uint32_t batFlocks = 0;
+		uint32_t fishJumps = 0;
+		uint32_t emberSources = 0;
 		uint32_t driftThisSecond = 0;
 		uint32_t driftLastSecond = 0;
 		float driftWind = 0.0f;
@@ -380,6 +396,8 @@ private:
 	void GatherNearbyActors(const RE::NiPoint3& a_cameraPosition);
 	void BuildHitEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
 	void BuildLifeEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
+	/** @brief Queues dust motes around the camera indoors while Interior Sun lets daylight in. */
+	void BuildMoteEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
 	void AddForce(const RE::NiPoint3& a_position, const RE::NiPoint3& a_direction, float a_radius, float a_strength, float a_lifetime, uint32_t a_key = 0);
 	void UpdateForces(float a_deltaTime);
 	LeafCover GetLeafCover(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_position, std::string* o_dominant);
@@ -429,6 +447,7 @@ private:
 	bool precisionFound = false;
 	std::vector<ForceField> forces;
 	float pollenBudget = 0.0f;
+	float moteBudget = 0.0f;
 	float driftBudget = 0.0f;
 	float gnatBudget = 0.0f;
 	float butterflyBudget = 0.0f;
@@ -445,6 +464,25 @@ private:
 	void BuildMothEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_windStrength);
 	float birdBudget = 0.0f;
 	void BuildBirdEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw);
+	float batBudget = 0.0f;
+	const RE::BGSLocation* batLocation = nullptr;
+	float batLocationFactor = 0.5f;
+	/** @brief Sends out a few bats looping erratically at dusk, most of all around dungeons, ruins and towns. */
+	void BuildBatEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw);
+	float fishBudget = 0.0f;
+	struct PendingRipple
+	{
+		RE::NiPoint3 position;
+		float time = 0.0f;
+		float splash = 1.0f;
+	};
+	std::vector<PendingRipple> pendingRipples;
+	/** @brief Throws a fish out of calm open water near the camera at dawn and dusk, with a splash and engine ripples where it leaves and re-enters. */
+	void BuildFishEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw);
+	float emberBudget = 0.0f;
+	std::vector<RE::NiPoint4> emberSources;
+	/** @brief Sends embers up from the flame effect meshes and burning glow meshes LLF saw drawn last frame. */
+	void BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
 	std::vector<SpawnEvent> frameEvents;
 	std::unordered_map<RE::FormID, WadeTravel> wadeTravel;
 	std::unordered_map<RE::FormID, ActorBreath> actorBreath;

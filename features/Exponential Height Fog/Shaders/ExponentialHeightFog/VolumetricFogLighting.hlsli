@@ -268,6 +268,9 @@ float4 ComputeLightScattering(uint3 coord, float3 cellOffset
 	{
 		fogExtinction = ExponentialHeightFog::EvaluateHeightFogExtinction(materialPosition, FrameBuffer::CameraPosAdjust.xyz);
 	}
+#	if defined(VALLEY_MIST)
+	fogExtinction += ExponentialHeightFog::GetValleyMistDensity(materialPosition + FrameBuffer::CameraPosAdjust.xyz, LinearSampler) * SharedData::exponentialHeightFogSettings.volumetricFogExtinctionScale * 0.5f;
+#	endif
 	const float3 fogAlbedo = saturate(SharedData::exponentialHeightFogSettings.volumetricFogAlbedo.rgb) * SharedData::exponentialHeightFogSettings.volumetricFogAlbedo.a;
 	float4 materialScatteringAndExtinction = float4(fogExtinction * fogAlbedo, fogExtinction);
 #else

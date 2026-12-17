@@ -14,6 +14,7 @@ namespace SnowCover
 {
 
 	static const uint MaxFireMeltSources = 8;
+	static const float FireMeltWetnessScale = 0.8;
 	static const uint WorldMaterialFlags = Permutation::ExtraFlags::InWorld | Permutation::ExtraFlags::InReflection;
 	static const float WeatherDensityScale = 500.0;
 	static const float WeatherFadeWobble = 1000.0;
@@ -71,18 +72,31 @@ namespace SnowCover
 		return 1 - smoothstep(fadeStart, fadeEnd, viewDist) * amount;
 	}
 
-	float GetFireMelt(float3 p)
+	static float FireMeltWetness = 0;
+
+	float GetFireMelt(float3 p, out float wet)
 	{
 		float melt = 0;
+		wet = 0;
 		uint fireCount = min(SharedData::snowCoverSettings.FireMeltCount, MaxFireMeltSources);
 		[loop] for (uint i = 0; i < fireCount; i++)
 		{
 			float4 fire = SharedData::snowCoverSettings.FireMeltSpheres[i];
 			float radius = fire.w * SharedData::snowCoverSettings.FireMeltRadiusScale;
+			float radiusSq = radius * radius;
 			float3 delta = p - fire.xyz;
-			melt = max(melt, 1 - smoothstep(radius * radius * 0.25, radius * radius, dot(delta, delta)));
+			float distSq = dot(delta, delta);
+			melt = max(melt, 1 - smoothstep(radiusSq * 0.25, radiusSq, distSq));
+			wet = max(wet, smoothstep(radiusSq * 0.03, radiusSq * 0.15, distSq) * (1 - smoothstep(radiusSq * 0.5, radiusSq * 1.2, distSq)));
 		}
+		wet *= SharedData::snowCoverSettings.FireMeltStrength;
 		return melt * SharedData::snowCoverSettings.FireMeltStrength;
+	}
+
+	float GetFireMelt(float3 p)
+	{
+		float wet;
+		return GetFireMelt(p, wet);
 	}
 
 	float GetHeightMult(float3 p)
@@ -293,7 +307,10 @@ namespace SnowCover
 		mult = max(mult, cover);
 		[branch] if (mult > 0)
 		{
-			mult *= 1 - GetFireMelt(p);
+			float meltWet;
+			float unmelted = min(1, mult);
+			mult *= 1 - GetFireMelt(p, meltWet);
+			FireMeltWetness = unmelted * meltWet;
 		}
 		if (mult <= 0) {
 			alt = false;

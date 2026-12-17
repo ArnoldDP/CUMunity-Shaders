@@ -1604,45 +1604,49 @@ void CameraFX::DrawSettings()
 		}
 		ImGui::TreePop();
 	}
+}
 
-	if (Util::ShowDebugSections() && ImGui::TreeNodeEx(T(TKEY("debug"), "Debug"), ImGuiTreeNodeFlags_None)) {
-		ImGui::Text(T(TKEY("debug_modifiers"), "Modifiers: %zu"), modifierFrame.captures.size());
-		if (!modifierFrame.captures.empty() && ImGui::BeginTable("##CameraFXModifiers", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-			ImGui::TableSetupColumn(T(TKEY("debug_form_id"), "FormID"));
-			ImGui::TableSetupColumn(T(TKEY("debug_theme"), "Theme"));
-			ImGui::TableSetupColumn(T(TKEY("strength"), "Strength"));
-			ImGui::TableSetupColumn(T(TKEY("debug_activity"), "Activity"));
-			ImGui::TableHeadersRow();
-			for (const auto& capture : modifierFrame.captures) {
-				ImGui::TableNextRow();
-				ImGui::TableNextColumn();
-				ImGui::Text("%08X", capture.formID);
-				ImGui::TableNextColumn();
-				ImGui::TextUnformatted(CameraFXModifiers::GetThemeName(capture.theme));
-				ImGui::TableNextColumn();
-				ImGui::Text("%.2f", capture.strength);
-				ImGui::TableNextColumn();
-				ImGui::Text("%.2f", CameraFXModifiers::GetActivity(capture));
-			}
-			ImGui::EndTable();
+void CameraFX::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section)
+		return;
+
+	ImGui::Text(T(TKEY("debug_modifiers"), "Modifiers: %zu"), modifierFrame.captures.size());
+	if (!modifierFrame.captures.empty() && ImGui::BeginTable("##CameraFXModifiers", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+		ImGui::TableSetupColumn(T(TKEY("debug_form_id"), "FormID"));
+		ImGui::TableSetupColumn(T(TKEY("debug_theme"), "Theme"));
+		ImGui::TableSetupColumn(T(TKEY("strength"), "Strength"));
+		ImGui::TableSetupColumn(T(TKEY("debug_activity"), "Activity"));
+		ImGui::TableHeadersRow();
+		for (const auto& capture : modifierFrame.captures) {
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::Text("%08X", capture.formID);
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(CameraFXModifiers::GetThemeName(capture.theme));
+			ImGui::TableNextColumn();
+			ImGui::Text("%.2f", capture.strength);
+			ImGui::TableNextColumn();
+			ImGui::Text("%.2f", CameraFXModifiers::GetActivity(capture));
 		}
-		const auto& generic = resolved.generic;
-		ImGui::TextWrapped(T(TKEY("debug_grade"), "Grade: sat %.2f bright %.2f contrast %.2f"), generic.cinematic.x, generic.cinematic.y, generic.cinematic.z);
-		ImGui::TextWrapped(T(TKEY("debug_tint_fade"), "Tint %.2f  Fade %.2f  Blur %.2f  Double vision %.2f"), generic.tint.w, generic.fade.w, generic.blurRadius, generic.doubleVision);
-		ImGui::TextWrapped(T(TKEY("debug_radial"), "Radial %.2f  DoF %.2f"), generic.radialStrength, generic.dofStrength);
-		ImGui::TextWrapped(T(TKEY("debug_lights"), "Frost %.2f  Sun %.2f  Masser %.2f  Secunda %.2f"), frost, sunAmount, moonAmount[0], moonAmount[1]);
-		ImGui::TextWrapped(T(TKEY("debug_themes"), "Low health %.2f  Exhaustion %.2f  Hunger %.2f  Poison %.2f"), frameData.Themes.x, frameData.Themes.y, frameData.Themes.z, frameData.Themes.w);
-		ImGui::TextWrapped(T(TKEY("debug_heartbeat"), "Health severity %.2f  Heartbeat hold %.2f s"), lowHealthSeverity, lowHealthHoldSeconds);
-		const auto& weatherState = weather.Get();
-		const auto& combatState = combat.Get();
-		ImGui::TextWrapped(T(TKEY("debug_weather"), "Rain %.2f  Roof exposure %.2f  Sheet %.2f  Splash %.2f  Entry fog %.2f  Condensation %.2f"), weatherState.rain, weatherState.exposure, weatherState.sheet, weatherState.splash, weatherState.entryFog, weatherState.condensation);
-		ImGui::TextWrapped(T(TKEY("debug_water_state"), "Underwater %d  Swimming %d  Frost map %d  Dirt map %d"), weatherState.underwater ? 1 : 0, weatherState.swimming ? 1 : 0, frostMask ? 1 : 0, lensDirt ? 1 : 0);
-		ImGui::TextWrapped(T(TKEY("debug_atmosphere"), "Ash %.2f  Dust %.2f  Embers %.2f  Heat %.2f  Breath cold %.2f"), weatherState.ash, weatherState.dust, weatherState.embers, weatherState.heat, weatherState.breathCold);
-		ImGui::TextWrapped(T(TKEY("debug_combat"), "Splats %zu  Flash %.2f  Shock %.2f  Lasting shock %.2f  Fire %.2f  Exertion %.2f"), combatState.splats.size(), combatState.flash, combatState.shock, combatState.shockLasting, combatState.fire, combatState.exertion);
-		ImGui::TextWrapped(T(TKEY("debug_blur"), "Hit blur %.2f  Transformation %.2f (%s, %.1f s)"), combatState.hitBlur, beastLevel,
-			CameraFXModifiers::GetThemeName(beastVampire ? Theme::kVampireLord : Theme::kWerewolf), beastAge);
-		ImGui::TreePop();
+		ImGui::EndTable();
 	}
+	const auto& generic = resolved.generic;
+	ImGui::TextWrapped(T(TKEY("debug_grade"), "Grade: sat %.2f bright %.2f contrast %.2f"), generic.cinematic.x, generic.cinematic.y, generic.cinematic.z);
+	ImGui::TextWrapped(T(TKEY("debug_tint_fade"), "Tint %.2f  Fade %.2f  Blur %.2f  Double vision %.2f"), generic.tint.w, generic.fade.w, generic.blurRadius, generic.doubleVision);
+	ImGui::TextWrapped(T(TKEY("debug_radial"), "Radial %.2f  DoF %.2f"), generic.radialStrength, generic.dofStrength);
+	ImGui::TextWrapped(T(TKEY("debug_lights"), "Frost %.2f  Sun %.2f  Masser %.2f  Secunda %.2f"), frost, sunAmount, moonAmount[0], moonAmount[1]);
+	ImGui::TextWrapped(T(TKEY("debug_themes"), "Low health %.2f  Exhaustion %.2f  Hunger %.2f  Poison %.2f"), frameData.Themes.x, frameData.Themes.y, frameData.Themes.z, frameData.Themes.w);
+	ImGui::TextWrapped(T(TKEY("debug_heartbeat"), "Health severity %.2f  Heartbeat hold %.2f s"), lowHealthSeverity, lowHealthHoldSeconds);
+	const auto& weatherState = weather.Get();
+	const auto& combatState = combat.Get();
+	ImGui::TextWrapped(T(TKEY("debug_weather"), "Rain %.2f  Roof exposure %.2f  Sheet %.2f  Splash %.2f  Entry fog %.2f  Condensation %.2f"), weatherState.rain, weatherState.exposure, weatherState.sheet, weatherState.splash, weatherState.entryFog, weatherState.condensation);
+	ImGui::TextWrapped(T(TKEY("debug_water_state"), "Underwater %d  Swimming %d  Frost map %d  Dirt map %d"), weatherState.underwater ? 1 : 0, weatherState.swimming ? 1 : 0, frostMask ? 1 : 0, lensDirt ? 1 : 0);
+	ImGui::TextWrapped(T(TKEY("debug_atmosphere"), "Ash %.2f  Dust %.2f  Embers %.2f  Heat %.2f  Breath cold %.2f"), weatherState.ash, weatherState.dust, weatherState.embers, weatherState.heat, weatherState.breathCold);
+	ImGui::TextWrapped(T(TKEY("debug_combat"), "Splats %zu  Flash %.2f  Shock %.2f  Lasting shock %.2f  Fire %.2f  Exertion %.2f"), combatState.splats.size(), combatState.flash, combatState.shock, combatState.shockLasting, combatState.fire, combatState.exertion);
+	ImGui::TextWrapped(T(TKEY("debug_blur"), "Hit blur %.2f  Transformation %.2f (%s, %.1f s)"), combatState.hitBlur, beastLevel,
+		CameraFXModifiers::GetThemeName(beastVampire ? Theme::kVampireLord : Theme::kWerewolf), beastAge);
 }
 
 void CameraFX::LoadSettings(json& o_json)

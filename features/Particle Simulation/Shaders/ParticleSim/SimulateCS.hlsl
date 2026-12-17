@@ -85,6 +85,44 @@ void SimulateBird(inout ParticleSim::Particle particle, uint index)
 	}
 }
 
+void SimulateBat(inout ParticleSim::Particle particle, uint index)
+{
+	float deltaTime = ParticleSim::DeltaTime;
+	if (deltaTime <= 0.0)
+		return;
+	float phase = ParticleSim::Hash(index, asuint(particle.GroundZ)) * 6.28318530718;
+	float time = particle.Age;
+	float2 offset = particle.Position.xy - particle.Extra.xy;
+	float jitter = sin(time * 3.1 + phase) * 0.9 + sin(time * 7.3 + phase * 2.1) * 0.5;
+	float angle = atan2(offset.y, offset.x) + (particle.Growth + jitter) * deltaTime;
+	float radius = particle.Extra.w * (1.0 + 0.35 * sin(time * 1.3 + phase * 1.7) + 0.15 * sin(time * 4.7 + phase * 3.3));
+	float2 direction;
+	sincos(angle, direction.y, direction.x);
+	float3 next = float3(particle.Extra.xy + direction * radius, particle.Extra.z + sin(time * 2.1 + phase) * 70.0 + sin(time * 5.9 + phase * 1.3) * 25.0);
+	particle.Velocity = (next - particle.Position) / deltaTime;
+	particle.Position = next;
+}
+
+void SimulateFish(inout ParticleSim::Particle particle)
+{
+	float deltaTime = ParticleSim::DeltaTime;
+	particle.Velocity.z -= ParticleSim::Gravity * deltaTime;
+	particle.Position += particle.Velocity * deltaTime;
+	if (particle.Velocity.z < 0.0 && particle.Position.z < particle.Extra.z - 4.0)
+		particle.Lifetime = 0.0;
+}
+
+void SimulateEmber(inout ParticleSim::Particle particle, uint index, float3 force)
+{
+	float deltaTime = ParticleSim::DeltaTime;
+	float phase = ParticleSim::Hash(index, asuint(particle.GroundZ)) * 6.28318530718;
+	float time = particle.Age;
+	float2 swirl = float2(sin(time * 4.3 + phase * 1.9), cos(time * 3.7 + phase * 2.7)) * 35.0;
+	float3 target = float3(ParticleSim::Wind * ParticleSim::LeafWind * 0.8 + swirl, 90.0 * exp(-time * 0.6));
+	particle.Velocity = lerp(particle.Velocity, target, 1.0 - exp(-1.8 * deltaTime)) + force;
+	particle.Position += particle.Velocity * deltaTime;
+}
+
 void SimulateButterfly(inout ParticleSim::Particle particle, uint index, float3 force)
 {
 	float deltaTime = ParticleSim::DeltaTime;
@@ -151,12 +189,15 @@ void SimulatePollen(inout ParticleSim::Particle particle, uint index, float3 for
 	float deltaTime = ParticleSim::DeltaTime;
 	float phase = ParticleSim::Hash(index, asuint(particle.GroundZ)) * 6.28318530718;
 	float time = particle.Age;
-	float2 wander = float2(sin(time * 0.31 + phase * 1.7), cos(time * 0.27 + phase * 2.3)) * 5.0;
+	// Motes hang in still indoor air: a slow Brownian drift, no wind.
+	bool mote = (particle.Type & ParticleSim::FlagMote) != 0;
+	float drift = mote ? 0.25 : 1.0;
+	float2 wander = float2(sin(time * 0.31 + phase * 1.7), cos(time * 0.27 + phase * 2.3)) * 5.0 * drift;
 	bool water;
 	float ground = ParticleSim::LeafSurfaceZ(particle, water);
-	float hoverZ = ground + particle.Growth + sin(time * 0.5 + phase) * 4.0;
-	float climb = clamp((hoverZ - particle.Position.z) * 0.4, -8.0, 8.0);
-	float3 target = float3(wander + ParticleSim::Wind * ParticleSim::LeafWind * 0.5, climb);
+	float hoverZ = ground + particle.Growth + sin(time * 0.5 + phase) * 4.0 * drift;
+	float climb = clamp((hoverZ - particle.Position.z) * 0.4, -8.0, 8.0) * drift;
+	float3 target = float3(wander + ParticleSim::Wind * ParticleSim::LeafWind * 0.5 * (mote ? 0.0 : 1.0), climb);
 	particle.Velocity = lerp(particle.Velocity, target, 1.0 - exp(-0.8 * deltaTime)) + force;
 	particle.Position += particle.Velocity * deltaTime;
 	particle.Position.z = max(particle.Position.z, ground + 2.0);
@@ -191,8 +232,16 @@ void SimulateFirefly(inout ParticleSim::Particle particle, uint index)
 
 void SimulateLeaf(inout ParticleSim::Particle particle, uint index, float3 force)
 {
+	if (particle.Type & ParticleSim::FlagBat) {
+		SimulateBat(particle, index);
+		return;
+	}
 	if (particle.Type & ParticleSim::FlagBird) {
 		SimulateBird(particle, index);
+		return;
+	}
+	if (particle.Type & ParticleSim::FlagFish) {
+		SimulateFish(particle);
 		return;
 	}
 	if (particle.Age >= ParticleSim::LeafMaxAge()) {
@@ -217,6 +266,10 @@ void SimulateLeaf(inout ParticleSim::Particle particle, uint index, float3 force
 	}
 	if (particle.Type & ParticleSim::FlagDragonfly) {
 		SimulateDragonfly(particle, index, force);
+		return;
+	}
+	if (particle.Type & ParticleSim::FlagEmber) {
+		SimulateEmber(particle, index, force);
 		return;
 	}
 	if (particle.Type & ParticleSim::FlagFirefly) {

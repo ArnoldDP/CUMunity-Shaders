@@ -2,11 +2,13 @@
 
 #include "Deferred.h"
 #include "Features/Effects11/D3D11StateBackup.h"
+#include "Features/Skylighting.h"
 #include "Features/TerrainBlending.h"
 #include "Globals.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 #include "Utils/UI.h"
 
@@ -20,6 +22,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Intensity,
 	Width,
 	CloudGlow,
+	GroundLight,
 	FogAbsorption,
 	Duration,
 	MaxBoltsPerFlash,
@@ -48,6 +51,9 @@ namespace
 	constexpr float kGlowRadiusScale = 0.55f;
 	constexpr float kGlowDrop = 0.12f;
 	constexpr float kCloudGlowScale = 0.05f;
+	// Peak flash irradiance on open ground under the strike, relative to a white directional light of 1.
+	constexpr float kGroundFlashScale = 3.0f;
+	constexpr float kMaxGroundLight = 4.0f;
 	constexpr float kBoltLean = 0.08f;
 	constexpr float kViewSpread = 0.7f;
 	constexpr float kWidthToGlow = 4.0f;
@@ -118,6 +124,7 @@ void ProceduralLightning::SetupResources()
 	}
 
 	frameConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<FrameData>(), "ProceduralLightning::FrameData");
+	flashConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<FlashData>(), "ProceduralLightning::FlashData");
 
 	{
 		D3D11_BLEND_DESC blendDesc{};
@@ -173,7 +180,10 @@ void ProceduralLightning::ClearShaderCache()
 {
 	boltVS = nullptr;
 	boltPS = nullptr;
+	flashVS = nullptr;
+	flashPS = nullptr;
 	shaderCompileFailed = false;
+	flashCompileFailed = false;
 
 	GetBoltVS();
 	GetBoltPS();
@@ -198,6 +208,27 @@ ID3D11PixelShader* ProceduralLightning::GetBoltPS()
 		shaderCompileFailed = !boltPS;
 	}
 	return boltPS.get();
+}
+
+ID3D11VertexShader* ProceduralLightning::GetFlashVS()
+{
+	if (!flashVS && !flashCompileFailed) {
+		flashVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\ProceduralLightning\\FlashVS.hlsl", {}, "vs_5_0")));
+		flashCompileFailed = !flashVS;
+	}
+	return flashVS.get();
+}
+
+ID3D11PixelShader* ProceduralLightning::GetFlashPS()
+{
+	if (!flashPS && !flashCompileFailed) {
+		std::vector<std::pair<const char*, const char*>> defines;
+		if (globals::features::terrainBlending.loaded)
+			defines.push_back({ "TERRAIN_BLENDING", nullptr });
+		flashPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\ProceduralLightning\\FlashPS.hlsl", defines, "ps_5_0")));
+		flashCompileFailed = !flashPS;
+	}
+	return flashPS.get();
 }
 
 void ProceduralLightning::PostPostLoad()
@@ -331,6 +362,7 @@ void ProceduralLightning::PollEngineFlash(const RE::Sky* a_sky)
 void ProceduralLightning::UpdateStrikes(float a_deltaTime)
 {
 	frameStrikes = {};
+	flashAmount = {};
 	for (uint32_t i = 0; i < kMaxStrikes; ++i) {
 		Strike& strike = strikes[i];
 		if (!strike.Active)
@@ -373,6 +405,7 @@ void ProceduralLightning::UpdateStrikes(float a_deltaTime)
 			glow = std::max(glow, current.Amplitude * std::exp(-since / (kGlowDecay * settings.Duration)));
 		}
 		data.CloudGlow = glow * settings.CloudGlow * kCloudGlowScale;
+		flashAmount[i] = glow;
 	}
 }
 
@@ -512,6 +545,8 @@ void ProceduralLightning::Draw()
 	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
 	context->RSSetViewports(1, &viewport);
 
+	DrawFlash(context, sceneDepth, resolution);
+
 	ID3D11RenderTargetView* renderTargets[2] = { REX::W32::AsReal(mainTarget.RTV), useTemporalMask ? REX::W32::AsReal(temporalMask.RTV) : nullptr };
 	context->OMSetRenderTargets(useTemporalMask ? 2 : 1, renderTargets, nullptr);
 	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
@@ -543,6 +578,59 @@ void ProceduralLightning::Draw()
 
 	temporalMaskDirty = temporalMaskDirty || useTemporalMask;
 	debug.renderedFrames++;
+}
+
+void ProceduralLightning::DrawFlash(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_depth, const float2& a_resolution)
+{
+	auto& skylighting = globals::features::skylighting;
+	if (settings.GroundLight <= 0.0f || !flashConstants || !skylighting.loaded || !skylighting.texProbeArray)
+		return;
+
+	FlashData flashData{};
+	for (uint32_t i = 0; i < kMaxStrikes; ++i) {
+		if (!strikes[i].Active || flashAmount[i] <= 0.0f)
+			continue;
+		const float scale = flashAmount[i] * settings.GroundLight * kGroundFlashScale;
+		const auto& color = strikes[i].Color;
+		flashData.Source[flashData.Count] = strikes[i].Glow;
+		flashData.Color[flashData.Count] = { std::pow(color.x, 2.2f) * scale, std::pow(color.y, 2.2f) * scale, std::pow(color.z, 2.2f) * scale, 0.0f };
+		flashData.Count++;
+	}
+	if (flashData.Count == 0)
+		return;
+
+	auto renderer = globals::game::renderer;
+	auto& targets = renderer->GetRuntimeData().renderTargets;
+	ID3D11ShaderResourceView* albedo = REX::W32::AsReal(targets[ALBEDO].SRV);
+	ID3D11ShaderResourceView* normals = REX::W32::AsReal(targets[NORMALROUGHNESS].SRV);
+	auto vertexShader = GetFlashVS();
+	auto pixelShader = GetFlashPS();
+	if (!albedo || !normals || !vertexShader || !pixelShader)
+		return;
+
+	flashData.RenderSize = a_resolution;
+	flashConstants->Update(flashData);
+
+	ID3D11RenderTargetView* mainTarget = REX::W32::AsReal(renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]].RTV);
+	a_context->OMSetRenderTargets(1, &mainTarget, nullptr);
+	a_context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
+	a_context->OMSetDepthStencilState(depthStencilState.get(), 0);
+	a_context->RSSetState(rasterizerState.get());
+	a_context->IASetInputLayout(nullptr);
+	a_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+	ID3D11Buffer* flashBuffer = flashConstants->CB();
+	ID3D11Buffer* perFrame = *globals::game::perFrame.get();
+	ID3D11Buffer* sharedBuffers[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
+	ID3D11ShaderResourceView* resources[4] = { a_depth, albedo, normals, skylighting.texProbeArray->srv.get() };
+
+	a_context->VSSetShader(vertexShader, nullptr, 0);
+	a_context->PSSetConstantBuffers(0, 1, &flashBuffer);
+	a_context->PSSetConstantBuffers(5, 2, sharedBuffers);
+	a_context->PSSetConstantBuffers(12, 1, &perFrame);
+	a_context->PSSetShaderResources(0, 4, resources);
+	a_context->PSSetShader(pixelShader, nullptr, 0);
+	a_context->Draw(3, 0);
 }
 
 int ProceduralLightning::GetActiveShapePreset() const
@@ -577,6 +665,9 @@ void ProceduralLightning::DrawSettings()
 		ImGui::SliderFloat(T(TKEY("cloud_glow"), "Cloud Glow"), &settings.CloudGlow, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("cloud_glow_tooltip"), "Soft light in the clouds around the top of each bolt. 0 turns it off."));
+		ImGui::SliderFloat(T(TKEY("ground_light"), "Ground Light"), &settings.GroundLight, 0.0f, kMaxGroundLight, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("ground_light_tooltip"), "How brightly each flash lights the land, buildings and people from the side the bolt struck, fading with distance from it. Places under roofs and overhangs stay dark. Needs Skylighting. 0 turns it off."));
 		ImGui::SliderFloat(T(TKEY("fog_absorption"), "Fog Absorption"), &settings.FogAbsorption, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("fog_absorption_tooltip"), "How much weather fog dims distant bolts."));
@@ -636,18 +727,22 @@ void ProceduralLightning::DrawSettings()
 		ImGui::SliderInt(T(TKEY("max_branch_depth"), "Fork Levels"), reinterpret_cast<int*>(&settings.MaxBranchDepth), 0, 5, "%d", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::TreePop();
 	}
+}
 
-	if (ImGui::TreeNodeEx(T(TKEY("debug"), "Debug"))) {
-		if (Util::Button(T(TKEY("test_strike"), "Trigger Test Strike")))
-			testStrikeQueued = true;
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextWrapped("%s", T(TKEY("test_strike_tooltip"), "Fires a bolt now, in any weather. Outdoors only."));
+void ProceduralLightning::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section)
+		return;
 
-		ImGui::Text("%s: %llu", T(TKEY("total_strikes"), "Bolts drawn"), debug.strikes);
-		ImGui::Text("%s: %u", T(TKEY("last_segments"), "Last bolt segments"), debug.lastSegments);
-		ImGui::Text("%s: %llu", T(TKEY("rendered_frames"), "Rendered frames"), debug.renderedFrames);
-		ImGui::TreePop();
-	}
+	if (Util::Button(T(TKEY("test_strike"), "Trigger Test Strike")))
+		testStrikeQueued = true;
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T(TKEY("test_strike_tooltip"), "Fires a bolt now, in any weather. Outdoors only."));
+
+	ImGui::Text("%s: %llu", T(TKEY("total_strikes"), "Bolts drawn"), debug.strikes);
+	ImGui::Text("%s: %u", T(TKEY("last_segments"), "Last bolt segments"), debug.lastSegments);
+	ImGui::Text("%s: %llu", T(TKEY("rendered_frames"), "Rendered frames"), debug.renderedFrames);
 }
 
 void ProceduralLightning::LoadSettings(json& o_json)
@@ -660,6 +755,7 @@ void ProceduralLightning::LoadSettings(json& o_json)
 	sanitize(settings.Intensity, defaults.Intensity, 1.0f, 64.0f);
 	sanitize(settings.Width, defaults.Width, 0.25f, 4.0f);
 	sanitize(settings.CloudGlow, defaults.CloudGlow, 0.0f, 3.0f);
+	sanitize(settings.GroundLight, defaults.GroundLight, 0.0f, kMaxGroundLight);
 	sanitize(settings.FogAbsorption, defaults.FogAbsorption, 0.0f, 1.0f);
 	sanitize(settings.Duration, defaults.Duration, 0.5f, 3.0f);
 	sanitize(settings.MinDistance, defaults.MinDistance, 10000.0f, 300000.0f);

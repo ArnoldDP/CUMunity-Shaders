@@ -291,7 +291,31 @@
                     "TERRAIN_SHADOWS",
                     "CLOUD_SHADOWS"
                 ]
+            },
+            {
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "LIGHT_LIMIT_FIX",
+                    "TERRAIN_SHADOWS",
+                    "VALLEY_MIST",
+                    "CLOUD_SHADOWS"
+                ]
             }
+        ],
+        "ExponentialHeightFog/VolumetricFogMaterialCS.hlsl": [
+            { "defines": [] },
+            { "defines": ["VALLEY_MIST"] },
+            { "defines": ["VOLUMETRIC_FOG_FAR_GRID"] },
+            { "defines": ["VOLUMETRIC_FOG_FAR_GRID", "VALLEY_MIST"] }
+        ],
+        "ProceduralLightning/FlashPS.hlsl": [
+            { "profile": "ps_5_0", "defines": [] },
+            { "profile": "ps_5_0", "defines": ["TERRAIN_BLENDING"] }
+        ],
+        "Rainbows/RainbowsPS.hlsl": [
+            { "profile": "ps_5_0", "defines": [] },
+            { "profile": "ps_5_0", "defines": ["TERRAIN_BLENDING", "PHYSICAL_SKY", "EXP_HEIGHT_FOG"] }
         ],
         "ViewAtmosphere/Reflection.cs.hlsl": [
             { "defines": ["PHYSICAL_SKY"] },
