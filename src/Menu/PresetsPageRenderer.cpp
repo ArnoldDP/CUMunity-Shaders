@@ -122,10 +122,10 @@ namespace
 		}
 		if (!conflicts.empty())
 			message += UnifiedPresetCatalog::GetSingleton().DescribeConflicts(conflicts);
-		message += T("menu.presets.compat_apply_anyway", "Apply it anyway?");
+		message += T("menu.presets.compat_apply_anyway", "Apply it now?");
 
 		pendingApplyPackId = pack.id;
-		applyConfirmation.title = T("menu.presets.compat_apply_title", "Compatibility warning");
+		applyConfirmation.title = T("menu.presets.compat_apply_title", "Before you apply");
 		applyConfirmation.message = std::move(message);
 		applyConfirmation.confirmLabel = T("menu.presets.apply", "Apply Preset");
 		applyConfirmation.cancelLabel = T("ui.cancel", "Cancel");
