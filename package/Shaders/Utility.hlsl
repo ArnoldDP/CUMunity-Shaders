@@ -125,7 +125,8 @@ float2 SmoothSaturate(float2 value)
 	return value * value * (3 - 2 * value);
 }
 
-#	if defined(TREE_WIND) && defined(VC) && !defined(TREE_ANIM) && !defined(LOD_LANDSCAPE) && !defined(SKINNED)
+// Tree Instancing never batches the LOD draws Tree Wind sways, and its batch constants share b3 with the wind buffer
+#	if defined(TREE_WIND) && defined(VC) && !defined(TREE_ANIM) && !defined(LOD_LANDSCAPE) && !defined(SKINNED) && !defined(TREE_INSTANCING)
 #		define TREE_WIND_VS
 #		include "TreeWind/TreeWind.hlsli"
 #	endif

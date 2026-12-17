@@ -882,7 +882,7 @@ namespace SIE
 			Skinned = 1 << 2,
 			Normals = 1 << 3,
 			BinormalTangent = 1 << 4,
-			TreeInstancing = 1 << 5,  // CS: the batched tree shadow vertex shader of Tree Instancing
+			TreeInstancing = 1 << 5,  // CS: Tree Instancing's batched vertex shader for trees and static objects
 			AlphaTest = 1 << 7,
 			LodLandscape = 1 << 8,
 			RenderNormal = 1 << 9,
