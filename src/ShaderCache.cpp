@@ -192,7 +192,9 @@ namespace SIE
 			static REL::Relocation<void(uint32_t, D3D_SHADER_MACRO*)> VanillaGetLightingShaderDefines(RELOCATION_ID(101631, 108698));
 			constexpr uint32_t softBodyBits = static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Skinned) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::SoftBody);
 			const bool softBody = (descriptor & softBodyBits) == softBodyBits;
-			VanillaGetLightingShaderDefines(descriptor & ~((softBody ? static_cast<uint32_t>(ShaderCache::LightingShaderFlags::SoftBody) : 0u) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Reflections) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoWetness) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps)), defines.data());
+			constexpr uint32_t treeInstancingBit = static_cast<uint32_t>(ShaderCache::LightingShaderFlags::TreeInstancing);
+			const bool treeInstancing = (descriptor & treeInstancingBit) != 0 && ShaderCache::GetLightingTechnique(descriptor) == ShaderCache::LightingShaderTechniques::TreeAnim;
+			VanillaGetLightingShaderDefines(descriptor & ~((softBody ? static_cast<uint32_t>(ShaderCache::LightingShaderFlags::SoftBody) : 0u) | (treeInstancing ? treeInstancingBit : 0u) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Reflections) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoWetness) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps)), defines.data());
 
 			size_t lastIndex = std::ranges::find_if(defines, [](const D3D_SHADER_MACRO& macro) { return macro.Name == nullptr; }) - defines.begin();
 
@@ -224,6 +226,9 @@ namespace SIE
 			}
 			if (softBody) {
 				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
+			}
+			if (treeInstancing) {
+				defines[lastIndex++] = { "TREE_INSTANCING", nullptr };
 			}
 
 			const bool noSnowCover = (descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover)) != 0;

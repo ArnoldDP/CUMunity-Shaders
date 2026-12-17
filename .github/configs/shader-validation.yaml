@@ -17150,6 +17150,17 @@ shaders:
                         - VC
                         - PROJECTED_UV
                         - TREE_ANIM
+                  - entry: Lighting:Vertex:C400001
+                    defines:
+                        - VC
+                        - TREE_ANIM
+                        - TREE_INSTANCING
+                  - entry: Lighting:Vertex:C408001
+                    defines:
+                        - VC
+                        - PROJECTED_UV
+                        - TREE_ANIM
+                        - TREE_INSTANCING
                   - entry: Lighting:Vertex:B000001
                     defines:
                         - VC
@@ -24085,6 +24096,15 @@ shaders:
                         - ALPHA_TEST
                         - RENDER_DEPTH
                         - TREE_ANIM
+                  - entry: Utility:Vertex:40020BB
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - NORMALS
+                        - ALPHA_TEST
+                        - RENDER_DEPTH
+                        - TREE_ANIM
+                        - TREE_INSTANCING
                   - entry: Utility:Vertex:400409B
                     defines:
                         - VC

@@ -758,6 +758,9 @@ namespace SIE
 			DoAlphaTest = 1 << 20,
 			Snow = 1 << 21,
 			CharacterLight = 1 << 22,
+			// CS: Tree Instancing's batched vertex shader. Shares CharacterLight, which ModifyShaderLookup clears from
+			// every lookup, and means this only on the TreeAnim technique
+			TreeInstancing = 1 << 22,
 			AdditionalAlphaMask = 1 << 23,
 			NoWetness = 1u << 29,
 			NoSnowCover = 1u << 30,
