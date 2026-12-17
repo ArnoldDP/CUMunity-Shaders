@@ -189,7 +189,9 @@ namespace SIE
 		static void GetLightingShaderDefines(uint32_t descriptor, std::span<D3D_SHADER_MACRO> defines)
 		{
 			static REL::Relocation<void(uint32_t, D3D_SHADER_MACRO*)> VanillaGetLightingShaderDefines(RELOCATION_ID(101631, 108698));
-			VanillaGetLightingShaderDefines(descriptor & ~(static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Reflections) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoWetness) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps)), defines.data());
+			constexpr uint32_t treeInstancingBit = static_cast<uint32_t>(ShaderCache::LightingShaderFlags::TreeInstancing);
+			const bool treeInstancing = (descriptor & treeInstancingBit) != 0 && ShaderCache::GetLightingTechnique(descriptor) == ShaderCache::LightingShaderTechniques::TreeAnim;
+			VanillaGetLightingShaderDefines(descriptor & ~((treeInstancing ? treeInstancingBit : 0u) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Reflections) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoWetness) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps)), defines.data());
 
 			size_t lastIndex = std::ranges::find_if(defines, [](const D3D_SHADER_MACRO& macro) { return macro.Name == nullptr; }) - defines.begin();
 
@@ -218,6 +220,9 @@ namespace SIE
 			}
 			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps)) != 0) {
 				defines[lastIndex++] = { "DETAIL_MAPS", nullptr };
+			}
+			if (treeInstancing) {
+				defines[lastIndex++] = { "TREE_INSTANCING", nullptr };
 			}
 
 			const bool noSnowCover = (descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover)) != 0;
