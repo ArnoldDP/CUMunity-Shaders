@@ -1286,11 +1286,11 @@ void LightLimitFix::AddParticleLightsToBuffer(eastl::vector<LightData>& a_lights
 
 namespace
 {
-	/** Ordinary burning fire: a flame texture with no cold or magical tint named in its textures, its shape or model nodes, and a red-dominant colour, so Dwemer green flames, frost, shock, soul and magic fires are left out. */
+	/** Ordinary burning fire: a flame texture, a red-dominant colour, and no cold, magical or small-flame word (candle, lantern, lamp, chandelier) in its textures, shape or model nodes; candles are MPSCandleFlame01 particle systems whose bound outgrows the radius cut. */
 	bool IsWarmFlameEffect(RE::BSGeometry* a_geometry, RE::BSEffectShaderProperty* a_property)
 	{
 		static constexpr std::array<std::string_view, 3> kFlameWords{ "fire", "flame", "ember" };
-		static constexpr std::array<std::string_view, 17> kColdWords{ "magic", "green", "blue", "cyan", "teal", "purple", "violet", "pink", "frost", "cold", "shock", "lightning", "soul", "ghost", "spectral", "spirit", "aether" };
+		static constexpr std::array<std::string_view, 21> kColdWords{ "magic", "green", "blue", "cyan", "teal", "purple", "violet", "pink", "frost", "cold", "shock", "lightning", "soul", "ghost", "spectral", "spirit", "aether", "candle", "lantern", "lamp", "chandelier" };
 		auto* material = static_cast<RE::BSEffectShaderMaterial*>(a_property->GetMaterial());
 		if (!material || material->sourceTexturePath.empty())
 			return false;
