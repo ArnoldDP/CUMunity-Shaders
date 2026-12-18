@@ -302,6 +302,8 @@ public:
 	void Save(json& o_json);
 	virtual void SaveSettings(json&) {}
 	virtual void LoadSettings(json&) {}
+	/** @brief Entry schema of each map setting whose keys are data, by setting path. */
+	virtual json GetSettingMapEntrySchemas() const { return nullptr; }
 	virtual void RestoreDefaultSettings() {}
 	/** @brief Rewrites settings saved by an older version into the current shape, in place, before baselines are validated against it. */
 	virtual void MigrateLegacySettings(json&) {}
