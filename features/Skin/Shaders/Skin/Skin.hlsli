@@ -255,6 +255,12 @@ namespace Skin
 		lightingOutput.transmission = min(sssTransmittance * context.lightColor * context.softShadow * material.BaseColor, context.lightColor);
 	}
 
+	// Ambient diffuse occlusion from the skin AO map; direct light does not get it.
+	float3 DiffuseAO(MaterialProperties material)
+	{
+		return MultiBounceAO(material.BaseColor, material.AO);
+	}
+
 	void SkinIndirectLobeWeights(
 		out IndirectLobeWeights lobeWeights,
 		MaterialProperties material,
@@ -282,7 +288,7 @@ namespace Skin
 		horizon *= horizon;
 		lobeWeights.specular *= horizon;
 
-		float3 diffuseAO = MultiBounceAO(material.BaseColor, material.AO);
+		float3 diffuseAO = DiffuseAO(material);
 		float3 specularAO = MultiBounceAO(material.F0, SpecularAOLagarde(NdotV, material.AO, averageRoughness));
 
 		lobeWeights.diffuse *= diffuseAO;

@@ -3685,6 +3685,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 	GetIndirectLobeWeights(indirectLobeWeights, indirectContext, material,
 		uvOriginal);
+#	if defined(CS_SKIN_SHADING) && defined(SSS) && defined(SKIN) && defined(DEFERRED)
+	const float skinDiffuseAO = skinEnabled ? saturate(Skin::DiffuseAO(material).y) : 1.0;
+#	endif
 
 #	if defined(WETNESS_EFFECTS)
 #		if defined(DYNAMIC_CUBEMAPS)
@@ -4132,7 +4135,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (skinEnabled)
 		skinSSSAmount *= skinData.sssParams.z;
 #			endif
-	psout.Masks = float4(saturate(skinSSSAmount), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace), masksZ, psout.Diffuse.w);
+	// Snapped below the smallest normal R11G11B10_FLOAT value, so the stored amount is nonzero exactly where the AO comes out of the albedo.
+	skinSSSAmount = skinSSSAmount < 6.103515625e-5 ? 0.0 : saturate(skinSSSAmount);
+	psout.Masks = float4(skinSSSAmount, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace), masksZ, psout.Diffuse.w);
 #			if defined(FUR_SHELLS)
 	if (input.FurShell > 0.0)
 		psout.Masks.x = 0;
@@ -4153,7 +4158,19 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	// Stored as 1 - vertexAO so the cleared default (0) means no occlusion
 	// for pixels that do not write to this RT (sky, water, grass, effects).
-	psout.Masks2 = float4(1.0 - vertexAO, characterLightFill / (1.0 + characterLightFill), 0, psout.Diffuse.w);
+	float masks2AO = vertexAO;
+#		if defined(SSS) && defined(SKIN)
+	[branch] if (psout.Masks.x > 0.0 && psout.Masks.y < 1.5)
+	{
+		// SSS divides the lit colour by this albedo and direct light never got the skin AO, so it comes out here; Masks2.x carries it back.
+		masks2AO = 1.0;
+#			if defined(CS_SKIN_SHADING)
+		masks2AO = saturate(max(skinDiffuseAO, max(psout.Albedo.x, max(psout.Albedo.y, psout.Albedo.z))));
+		psout.Albedo.xyz /= max(masks2AO, EPSILON_DIVISION);
+#			endif
+	}
+#		endif
+	psout.Masks2 = float4(1.0 - masks2AO, characterLightFill / (1.0 + characterLightFill), 0, psout.Diffuse.w);
 
 	// Additive layers (e.g. weapon blood sheen) only add light, so keep the normals and glossiness beneath them
 	const bool additiveLighting = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting;
