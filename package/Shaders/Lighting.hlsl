@@ -3008,10 +3008,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 	float windowVisibility = 1.0;
+	bool hasWindowShadows = false;
 	if (SharedData::InInterior && SharedData::HasDirectionalShadows) {
 		uint width, height;
 		WindowShadow::NearEntry.GetDimensions(width, height);
-		if (width != 0) {
+		hasWindowShadows = width != 0;
+		if (hasWindowShadows) {
 #	if defined(LIGHT_LIMIT_FIX)
 			float3 worldPositionWS = input.WorldPosition.xyz + (LightLimitFix::FirstPerson ? LightLimitFix::WorldEyePosition.xyz : FrameBuffer::CameraPosAdjust.xyz);
 #	else
@@ -3121,6 +3123,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+	float shadowMapDetailedShadow = dirDetailedShadow;
+
 #	if defined(EMAT) && defined(LANDSCAPE)
 	// The terrain parallax shadow base height (sh0) is read only by the directional shadow below and by
 	// point-light shadows (hasTerrainParallaxShadow), so it is sampled here, once the directional light's
@@ -3194,12 +3198,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 		dirDetailedShadow = PBR::GetFoliageShadowVisibility(dirDetailedShadow, material.Thickness, foliageLeakCap);
 		dirSoftShadow = PBR::GetFoliageShadowVisibility(dirSoftShadow, material.Thickness, foliageLeakCap);
+		shadowMapDetailedShadow = PBR::GetFoliageShadowVisibility(shadowMapDetailedShadow, material.Thickness, foliageLeakCap);
 	}
 	dirDetailedShadow *= dirFrontContactShadow;
 #	endif
 
 	dirDetailedShadow = min(dirDetailedShadow * detailedWindowWeight, windowVisibility);
-	dirSoftShadow = min(dirSoftShadow * softWindowWeight, windowVisibility);
+	// Filtered moments mix window bars with deeper casters and can leak light through both.
+	dirSoftShadow = min(dirSoftShadow * softWindowWeight, hasWindowShadows ? min(shadowMapDetailedShadow * detailedWindowWeight, windowVisibility) : windowVisibility);
 
 	float3 diffuseColor = 0.0.xxx;
 	float3 specularColor = 0.0.xxx;

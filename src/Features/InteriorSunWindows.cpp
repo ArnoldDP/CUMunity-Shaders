@@ -242,8 +242,10 @@ namespace
 		std::vector<InteriorSunOpenings::ShellShape> shell;
 		float3 shellMin{ FLT_MAX }, shellMax{ -FLT_MAX };
 		std::unordered_set<const RE::BSGeometry*> geometries;
-		if (windows.cell != cell)
+		if (windows.cell != cell) {
 			windows.references.clear();
+			windows.detectionFailed = false;
+		}
 		cell->ForEachReference([&](RE::TESObjectREFR* ref) {
 			auto root = ref->Get3D();
 			if (!root || ref->IsDisabled())
