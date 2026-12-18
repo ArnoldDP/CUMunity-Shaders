@@ -153,6 +153,13 @@ float4 Finish(PS_INPUT input, float3 color, float3 highlight, float alpha, float
 	}
 #endif
 
+	// Birds and bats are seen against the sky, which carries its own inscatter: fog fades them out rather than tinting them fog-coloured.
+	if (input.Type & (ParticleSim::FlagBird | ParticleSim::FlagBat)) {
+		alpha *= 1.0 - fogFactor;
+		coverage *= 1.0 - fogFactor;
+		fogFactor = 0.0;
+		heightFogColor = color;
+	}
 	color = lerp(color, fogColor, fogFactor);
 	color = lerp(color, heightFogColor, heightFogFactor);
 	highlight *= (1.0 - fogFactor) * (1.0 - heightFogFactor);
