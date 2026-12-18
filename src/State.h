@@ -457,6 +457,7 @@ public:
 		IsEye = 1 << 7,
 		NoSnow = 1 << 8,
 		NoFoliageTint = 1 << 9,
+		WaterFlowmapAtlas = 1 << 10,
 		IsMoon = 1 << 11,
 		NoSkyScattering = 1 << 12,
 		SnowRooftop = 1 << 13,

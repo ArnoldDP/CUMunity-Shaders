@@ -906,7 +906,6 @@ namespace SharedData
 		WaterEffectsSettings waterEffectsSettings;
 		RadianceCascadesSettings radianceCascadesSettings;
 		SoftBodySettings softBodySettings;
-		uint4 unifiedWaterRuntime;
 		ProceduralSunSettings proceduralSunSettings;
 	};
 

@@ -77,15 +77,18 @@ PS_OUTPUT main(PS_INPUT input)
 #		include "Common/ExtendedHorizon.hlsli"
 #	endif
 
-/** Unified Water resources are validated at runtime, so the permutation alone does not mean they are active. */
-bool UseUnifiedWater()
-{
+// Set per draw only where ObjectUV and CellTexCoordOffset hold flowmap atlas values, so interior water keeps vanilla UVs.
 #	if defined(UNIFIED_WATER)
-	return SharedData::unifiedWaterRuntime.x != 0;
+static const bool useFlowmapAtlas = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::WaterFlowmapAtlas) != 0;
 #	else
-	return false;
+static const bool useFlowmapAtlas = false;
 #	endif
-}
+
+#	if defined(VC)
+static const bool useUnifiedSurface = false;
+#	else
+static const bool useUnifiedSurface = useFlowmapAtlas;
+#	endif
 
 #	if defined(VSHADER)
 struct VS_INPUT
@@ -206,11 +209,9 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.PreviousWorldPosition = mul(PreviousWorld, inputPosition);
 #		else
 
-	if (!UseUnifiedWater()) {
-		float fogDistanceFactor = min(VSFogFarColor.w, pow(saturate(length(FrameBuffer::ToStandardClip(worldViewPos)) * VSFogParam.y - VSFogParam.x), NormalsScale.w));
-		vsout.FogParam.xyz = lerp(ColorManagement::SRGBToWorking(VSFogNearColor.xyz), ColorManagement::SRGBToWorking(VSFogFarColor.xyz), fogDistanceFactor);
-		vsout.FogParam.w = fogDistanceFactor;
-	}
+	float fogDistanceFactor = min(VSFogFarColor.w, pow(saturate(length(FrameBuffer::ToStandardClip(worldViewPos)) * VSFogParam.y - VSFogParam.x), NormalsScale.w));
+	vsout.FogParam.xyz = lerp(ColorManagement::SRGBToWorking(VSFogNearColor.xyz), ColorManagement::SRGBToWorking(VSFogFarColor.xyz), fogDistanceFactor);
+	vsout.FogParam.w = fogDistanceFactor;
 
 	vsout.WPosition.xyz = worldPos.xyz;
 	vsout.WPosition.w = length(worldPos.xyz);
@@ -274,7 +275,7 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.TexCoord3 = 0.0;
 #					elif defined(WADING)
 #						if defined(UNIFIED_WATER)
-	if (UseUnifiedWater()) {
+	if (useFlowmapAtlas) {
 		float2 wadingUV = (input.TexCoord0.xy - 0.5f) * 0.5f;
 		vsout.TexCoord2.zw = (CellTexCoordOffset.xy + wadingUV) / ObjectUV.xy;
 		vsout.TexCoord3.xy = CellTexCoordOffset.zw + wadingUV;
@@ -288,7 +289,7 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.TexCoord3.zw = input.TexCoord0.xy;
 #					elif (defined(REFRACTIONS) || NUM_SPECULAR_LIGHTS == 0 || defined(BLEND_NORMALS))
 #						if defined(UNIFIED_WATER)
-	if (UseUnifiedWater()) {
+	if (useFlowmapAtlas) {
 		float2 dims = float2(ObjectUV.x, ObjectUV.y);
 		vsout.TexCoord2.zw = (CellTexCoordOffset.xy + scaledUV) / dims;
 		vsout.TexCoord3.xy = CellTexCoordOffset.zw + scaledUV;
@@ -816,7 +817,7 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 
 #			if defined(FLOWMAP)
 #				if defined(UNIFIED_WATER)
-	float2 flowmapDimensions = UseUnifiedWater() ? input.TexCoord4.xy : input.TexCoord4.xx;
+	float2 flowmapDimensions = useFlowmapAtlas ? input.TexCoord4.xy : input.TexCoord4.xx;
 #				else
 	float2 flowmapDimensions = input.TexCoord4.xx;
 #				endif
@@ -1346,11 +1347,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float distanceFactor = saturate(lerp(FrameBuffer::FrameParams.w, 1, (length(input.WPosition.xyz) - 8192) / (WaterParams.x - 8192)));
 	float4 distanceMul = saturate(lerp(VarAmounts.z, 1, -(distanceFactor - 1))).xxxx;
-	float distanceBlendFactor = distanceFactor;
-#			if defined(UNIFIED_WATER)
-	if (UseUnifiedWater())
-		distanceBlendFactor = 1.0f;
-#			endif
+	float distanceBlendFactor = useUnifiedSurface ? 1.0 : distanceFactor;
 
 	bool isSpecular = false;
 
@@ -1619,12 +1616,10 @@ PS_OUTPUT main(PS_INPUT input)
 	if (!SharedData::PostWaterComposite) {
 		float fogDistanceFactor = input.FogParam.w;
 		float3 fogColor = input.FogParam.xyz;
-#						if defined(UNIFIED_WATER)
-		if (UseUnifiedWater()) {
+		if (useUnifiedSurface) {
 			fogDistanceFactor = min(FogFarColor.w, pow(saturate(length(input.WPosition.xyz) * FogParam.y - FogParam.x), FresnelRI.y));
 			fogColor = lerp(ColorManagement::SRGBToWorking(FogNearColor.xyz), ColorManagement::SRGBToWorking(FogFarColor.xyz), fogDistanceFactor);
 		}
-#						endif
 
 #						if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL) {
@@ -1698,12 +1693,10 @@ PS_OUTPUT main(PS_INPUT input)
 	if (!SharedData::PostWaterComposite) {
 		float fogDistanceFactor = input.FogParam.w;
 		float3 preFogColor = input.FogParam.xyz;
-#						if defined(UNIFIED_WATER)
-		if (UseUnifiedWater()) {
+		if (useUnifiedSurface) {
 			fogDistanceFactor = min(FogFarColor.w, pow(saturate(length(input.WPosition.xyz) * FogParam.y - FogParam.x), FresnelRI.y));
 			preFogColor = lerp(ColorManagement::SRGBToWorking(FogNearColor.xyz), ColorManagement::SRGBToWorking(FogFarColor.xyz), fogDistanceFactor);
 		}
-#						endif
 
 #						if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL) {
