@@ -159,6 +159,10 @@ bool WaterCache::LoadOrGenerateCaches()
 
 bool WaterCache::RegenerateCaches()
 {
+	// A second build would delete the files the running one is writing and race it on the shared progress.
+	if (IsBuildRunning())
+		return false;
+
 	LoadWatchdog::SetStep("clearing old worldspace caches", "file access to the water cache folder is blocked (mod manager virtual file system or antivirus)");
 
 	namespace fs = std::filesystem;
