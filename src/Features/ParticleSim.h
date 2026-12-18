@@ -237,6 +237,8 @@ struct ParticleSim : Feature
 		pendingRipples.clear();
 		batLocation = nullptr;
 		batLocationFactor = 0.5f;
+		wildlifeWorld = nullptr;
+		wildlifeAllowed = true;
 		{
 			std::scoped_lock lock(hitMutex);
 			pendingHits.clear();
@@ -469,6 +471,10 @@ private:
 	float batLocationFactor = 0.5f;
 	/** @brief Sends out a few bats looping erratically at dusk, most of all around dungeons, ruins and towns. */
 	void BuildBatEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw);
+	const RE::TESWorldSpace* wildlifeWorld = nullptr;
+	bool wildlifeAllowed = true;
+	/** @brief False in skyless and otherworldly worldspaces (Apocrypha, Soul Cairn, Oblivion realms, Sovngarde), where no birds, fish or insects belong. */
+	bool IsWildlifeWorld();
 	float fishBudget = 0.0f;
 	struct PendingRipple
 	{

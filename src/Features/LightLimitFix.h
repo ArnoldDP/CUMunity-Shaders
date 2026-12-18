@@ -60,9 +60,9 @@ struct LightLimitFix : OverlayFeature
 	eastl::hash_map<RE::BSGeometry*, RecentFireEffect> recentFireEffects;
 	eastl::vector<RE::NiPoint4> currentFireEffects;
 	bool collectFireEffects = false;
-	/** @brief Records the bounds of a flame effect mesh drawn this frame, for ember spawning. */
+	/** @brief Records the base of a flame effect mesh drawn this frame, for ember spawning. */
 	void QueueFireEffect(const RE::BSRenderPass* a_pass);
-	/** @brief Flame effect meshes drawn in the last few frames (xyz centre, w bound radius), refreshed in Prepass. */
+	/** @brief Flame effect meshes drawn in the last few frames (xyz flame base from the live particles, w horizontal spread), refreshed in Prepass. */
 	const eastl::vector<RE::NiPoint4>& GetFireEffects() const { return currentFireEffects; }
 
 	/** @brief Inspect particle lights before their geometry draws. */

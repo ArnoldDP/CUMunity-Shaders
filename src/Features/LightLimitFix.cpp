@@ -1324,6 +1324,49 @@ namespace
 		}
 		return color.red > 0.0f && color.green <= color.red * 1.05f && color.blue <= color.red * 1.05f;
 	}
+
+	/** Where the flames burn: xy centroid and low z of the live flame particles, w = their mean horizontal spread; the bound centre sits mid-plume near the placed light. */
+	RE::NiPoint4 GetFlameBase(RE::BSGeometry* a_geometry)
+	{
+		const auto& bound = a_geometry->worldBound;
+		const RE::NiPoint4 fallback{ bound.center.x, bound.center.y, bound.center.z - bound.radius * 0.5f, bound.radius * 0.5f };
+		auto* particles = a_geometry->AsParticlesGeom();
+		if (!particles || a_geometry->GetRTTI() != globals::rtti::NiParticleSystemRTTI.get())
+			return fallback;
+		auto* data = particles->GetParticlesRuntimeData().particleData.get();
+		if (!data)
+			return fallback;
+		const auto* positions = data->GetParticlesRuntimeData().positions;
+		const uint32_t count = std::min<uint32_t>(data->GetActiveVertexCount(), data->maxNumVertices);
+		if (!positions || count == 0)
+			return fallback;
+
+		const bool worldSpace = static_cast<RE::NiParticleSystem*>(particles)->GetParticleSystemRuntimeData().isWorldspace;
+		RE::NiPoint3 sum{};
+		float minZ = std::numeric_limits<float>::max();
+		uint32_t valid = 0;
+		for (uint32_t i = 0; i < count; ++i) {
+			const RE::NiPoint3 p = worldSpace ? positions[i] : a_geometry->world * positions[i];
+			if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+				continue;
+			sum += p;
+			minZ = std::min(minZ, p.z);
+			++valid;
+		}
+		if (valid == 0)
+			return fallback;
+		const RE::NiPoint3 mean = sum / static_cast<float>(valid);
+		if (mean.GetDistance(bound.center) > bound.radius * 2.0f + 64.0f)
+			return fallback;
+
+		float spread = 0.0f;
+		for (uint32_t i = 0; i < count; ++i) {
+			const RE::NiPoint3 p = worldSpace ? positions[i] : a_geometry->world * positions[i];
+			if (std::isfinite(p.x) && std::isfinite(p.y))
+				spread += std::sqrt((p.x - mean.x) * (p.x - mean.x) + (p.y - mean.y) * (p.y - mean.y));
+		}
+		return { mean.x, mean.y, minZ + (mean.z - minZ) * 0.3f, spread / static_cast<float>(valid) };
+	}
 }
 
 void LightLimitFix::QueueFireEffect(const RE::BSRenderPass* a_pass)
@@ -1347,8 +1390,7 @@ void LightLimitFix::QueueFireEffect(const RE::BSRenderPass* a_pass)
 	it->second.lastFrame = frame;
 	if (recentFireEffects.size() >= kMaxFireEffects && recentFireEffects.find(geometry) == recentFireEffects.end())
 		return;
-	const auto& bound = geometry->worldBound;
-	recentFireEffects[geometry] = { { bound.center.x, bound.center.y, bound.center.z, bound.radius }, frame };
+	recentFireEffects[geometry] = { GetFlameBase(geometry), frame };
 }
 
 void LightLimitFix::RefreshFireEffects()

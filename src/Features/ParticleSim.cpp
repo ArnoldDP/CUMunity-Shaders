@@ -1658,7 +1658,7 @@ void ParticleSim::BuildFireflyEvents(const RE::NiPoint3& a_cameraPosition, float
 {
 	auto tes = globals::game::tes;
 	auto camera = RE::Main::WorldRootCamera();
-	if (settings.FireflyIntensity <= 0.0f || !tes || !camera || Util::IsInterior()) {
+	if (settings.FireflyIntensity <= 0.0f || !tes || !camera || Util::IsInterior() || !IsWildlifeWorld()) {
 		fireflyBudget = 0.0f;
 		return;
 	}
@@ -2276,6 +2276,31 @@ void ParticleSim::BuildDeathLeaks(const RE::NiPoint3& a_cameraPosition, float a_
 	}
 }
 
+bool ParticleSim::IsWildlifeWorld()
+{
+	static constexpr std::array<std::string_view, 18> kLifelessWords{ "apocrypha", "soulcairn", "soul cairn", "boneyard", "oblivion", "deadlands", "coldharbo", "sovngarde", "aetherius", "nightmare", "pocket", "dimension", "quagmire", "moonshadow", "evergloam", "ashpit", "burning wasteland", "underworld" };
+	auto player = globals::game::player;
+	const RE::TESWorldSpace* world = player ? player->GetWorldspace() : nullptr;
+	if (world == wildlifeWorld)
+		return wildlifeAllowed;
+	wildlifeWorld = world;
+	wildlifeAllowed = true;
+
+	for (int depth = 0; world && depth < 4; ++depth, world = world->parentWorld) {
+		if (world->flags.any(RE::TESWorldSpace::Flag::kNoSky)) {
+			wildlifeAllowed = false;
+			break;
+		}
+		std::string names = std::string(world->editorID.c_str() ? world->editorID.c_str() : "") + '|' + (world->GetFullName() ? world->GetFullName() : "");
+		std::transform(names.begin(), names.end(), names.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		if (std::any_of(kLifelessWords.begin(), kLifelessWords.end(), [&](std::string_view a_word) { return names.find(a_word) != std::string::npos; })) {
+			wildlifeAllowed = false;
+			break;
+		}
+	}
+	return wildlifeAllowed;
+}
+
 void ParticleSim::BuildLifeEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime)
 {
 	auto tes = globals::game::tes;
@@ -2283,7 +2308,7 @@ void ParticleSim::BuildLifeEvents(const RE::NiPoint3& a_cameraPosition, float a_
 	auto calendar = RE::Calendar::GetSingleton();
 	debug.daylight = 0.0f;
 	const bool anyLife = settings.PollenIntensity > 0.0f || settings.InsectIntensity > 0.0f || settings.ButterflyIntensity > 0.0f || settings.MothIntensity > 0.0f || settings.DragonflyIntensity > 0.0f || settings.BirdIntensity > 0.0f || settings.BatIntensity > 0.0f || settings.FishIntensity > 0.0f;
-	if (!anyLife || !tes || !camera || !calendar || Util::IsInterior()) {
+	if (!anyLife || !tes || !camera || !calendar || Util::IsInterior() || !IsWildlifeWorld()) {
 		pollenBudget = 0.0f;
 		gnatBudget = 0.0f;
 		butterflyBudget = 0.0f;
@@ -2692,12 +2717,15 @@ void ParticleSim::BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a
 		const RE::NiPoint3 position{ flame.x, flame.y, flame.z };
 		if (position.GetDistance(a_cameraPosition) > kEmberReach)
 			continue;
-		const bool merged = std::any_of(emberSources.begin(), emberSources.end(), [&](const RE::NiPoint4& a_source) {
+		const RE::NiPoint4 source{ position.x, position.y, position.z, std::clamp(flame.w, 6.0f, 120.0f) };
+		auto merged = std::find_if(emberSources.begin(), emberSources.end(), [&](const RE::NiPoint4& a_source) {
 			const float dx = a_source.x - position.x, dy = a_source.y - position.y;
 			return dx * dx + dy * dy < kEmberMergeDistance * kEmberMergeDistance;
 		});
-		if (!merged)
-			emberSources.push_back({ position.x, position.y, position.z, std::clamp(flame.w * 0.5f, 6.0f, 120.0f) });
+		if (merged == emberSources.end())
+			emberSources.push_back(source);
+		else if (source.z < merged->z)
+			*merged = source;
 	}
 	debug.emberSources = static_cast<uint32_t>(emberSources.size());
 	if (emberSources.empty() || a_deltaTime <= 0.0f) {
