@@ -5,6 +5,7 @@
 
 #include "../../State.h"
 #include "../../Utils/FileSystem.h"
+#include "../../Utils/WorldCamera.h"
 #include "../HDRDisplay.h"
 #include "../Upscaling.h"
 #include "DX12SwapChain.h"
@@ -330,9 +331,8 @@ void FidelityFX::Present(bool a_useFrameGeneration, bool a_isHDR)
 
 		ffx::DispatchDescFrameGenerationPrepareCameraInfo cameraConfig{};
 
-		const auto& cameraFrame = globals::game::frameBufferCached;
-		auto viewMatrix = cameraFrame.GetCameraViewInverse().Transpose();
-		auto cameraViewToClip = cameraFrame.GetCameraProjUnjittered().Transpose();
+		const auto worldCamera = Util::GetWorldCameraTransforms();
+		const auto& viewMatrix = worldCamera.viewInverse;
 
 		cameraConfig.cameraRight[0] = viewMatrix._11;
 		cameraConfig.cameraRight[1] = viewMatrix._12;
@@ -346,9 +346,9 @@ void FidelityFX::Present(bool a_useFrameGeneration, bool a_isHDR)
 		cameraConfig.cameraForward[1] = viewMatrix._32;
 		cameraConfig.cameraForward[2] = viewMatrix._33;
 
-		cameraConfig.cameraPosition[0] = cameraFrame.GetCameraPosAdjust().x;
-		cameraConfig.cameraPosition[1] = cameraFrame.GetCameraPosAdjust().y;
-		cameraConfig.cameraPosition[2] = cameraFrame.GetCameraPosAdjust().z;
+		cameraConfig.cameraPosition[0] = worldCamera.posAdjust.x;
+		cameraConfig.cameraPosition[1] = worldCamera.posAdjust.y;
+		cameraConfig.cameraPosition[2] = worldCamera.posAdjust.z;
 
 		if (ffx::Dispatch(frameGenContext, dispatchParameters, cameraConfig) != ffx::ReturnCode::Ok) {
 			static Util::OnceFlag dispatchErrorLogged;
