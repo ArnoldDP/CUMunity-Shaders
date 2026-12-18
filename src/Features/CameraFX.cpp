@@ -696,9 +696,19 @@ CameraFX::SceneTarget CameraFX::GetSceneTarget() const
 	}
 
 	auto& framebuffer = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kFRAMEBUFFER];
-	if (!ViewsResource(REX::W32::AsReal(framebuffer.RTV), REX::W32::AsReal(framebuffer.texture)))
+	auto* rtv = REX::W32::AsReal(framebuffer.RTV);
+	auto* texture = REX::W32::AsReal(framebuffer.texture);
+	// The DX11 swap chain's framebuffer slot has no texture, only the back buffer RTV.
+	if (!texture && rtv && !(upscaling.loaded && upscaling.d3d12SwapChainActive)) {
+		winrt::com_ptr<ID3D11Resource> resource;
+		rtv->GetResource(resource.put());
+		if (auto backBuffer = resource.try_as<ID3D11Texture2D>())
+			return { backBuffer.get(), rtv };
 		return {};
-	return { REX::W32::AsReal(framebuffer.texture), REX::W32::AsReal(framebuffer.RTV) };
+	}
+	if (!ViewsResource(rtv, texture))
+		return {};
+	return { texture, rtv };
 }
 
 ID3D11RenderTargetView* CameraFX::GetLensTarget(const SceneTarget& a_scene, bool& o_uiLayer) const
@@ -1426,71 +1436,70 @@ void CameraFX::DrawSettings()
 	ImGui::Checkbox(T(TKEY("photosensitive_safe"), "Photosensitive Safe"), &settings.PhotosensitiveSafe);
 	Util::HoverTip(T(TKEY("photosensitive_safe_tooltip"), "Caps and spaces out flashes, keeps flicker slow and calms the low health heartbeat."));
 
-	if (ImGui::TreeNodeEx(T(TKEY("themes"), "Themed Effects"), ImGuiTreeNodeFlags_DefaultOpen)) {
+	ImGui::Spacing();
+	if (!ImGui::BeginTabBar("##CameraFXTabs"))  // i18n-ignore: tab bar id
+		return;
+
+	if (ImGui::BeginTabItem(T(TKEY("tab_survival"), "Health and Survival"))) {
 		if (!settings.ReplaceModifiers)
 			Util::SettingHint(T(TKEY("themes_need_replace"), "Turn on Replace Imagespace Modifiers to use these."), false);
 		{
 			auto themesDisabled = Util::DisableGuard(!settings.ReplaceModifiers);
 
-			ImGui::Checkbox(T(TKEY("cold_frost"), "Cold: Lens Frost"), &settings.ColdFrost);
-			Util::HoverTip(T(TKEY("cold_frost_tooltip"), "Survival Mode cold grows frost in from the lens edges instead of the blue blur."));
-			{
-				IndentScope indent;
-				auto disabled = Util::DisableGuard(!settings.ColdFrost);
-				Util::PercentageSlider(T(TKEY("frost_strength"), "Frost Strength"), &settings.FrostStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
-			}
-
 			ImGui::Checkbox(T(TKEY("low_health"), "Low Health: Heartbeat"), &settings.LowHealth);
 			Util::HoverTip(T(TKEY("low_health_tooltip"), "Low health darkens and reddens the edges in time with a heartbeat that quickens as health drops."));
-			{
+			if (settings.LowHealth) {
 				IndentScope indent;
-				auto disabled = Util::DisableGuard(!settings.LowHealth);
 				Util::PercentageSlider(T(TKEY("low_health_strength"), "Heartbeat Strength"), &settings.LowHealthStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
 				ImGui::Checkbox(T(TKEY("heartbeat_blur"), "Heartbeat Blur"), &settings.HeartbeatBlur);
 				Util::HoverTip(T(TKEY("heartbeat_blur_tooltip"), "The edges of the view soften with each heartbeat while health is low."));
 			}
 
-			ImGui::Checkbox(T(TKEY("exhaustion"), "Exhaustion: Heavy Eyes"), &settings.Exhaustion);
-			Util::HoverTip(T(TKEY("exhaustion_tooltip"), "Survival Mode exhaustion makes the eyelids droop and blink slowly."));
-			{
-				IndentScope indent;
-				auto disabled = Util::DisableGuard(!settings.Exhaustion);
-				Util::PercentageSlider(T(TKEY("exhaustion_strength"), "Exhaustion Strength"), &settings.ExhaustionStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
-			}
-
-			ImGui::Checkbox(T(TKEY("hunger"), "Hunger: Fading Colour"), &settings.Hunger);
-			Util::HoverTip(T(TKEY("hunger_tooltip"), "Survival Mode hunger drains colour from the view in slow waves."));
-			{
-				IndentScope indent;
-				auto disabled = Util::DisableGuard(!settings.Hunger);
-				Util::PercentageSlider(T(TKEY("hunger_strength"), "Hunger Strength"), &settings.HungerStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
-			}
-
 			ImGui::Checkbox(T(TKEY("poison"), "Poison: Sickly Edges"), &settings.Poison);
 			Util::HoverTip(T(TKEY("poison_tooltip"), "Poison tints the edges green and makes the view sway."));
-			{
+			if (settings.Poison) {
 				IndentScope indent;
-				auto disabled = Util::DisableGuard(!settings.Poison);
 				Util::PercentageSlider(T(TKEY("poison_strength"), "Poison Strength"), &settings.PoisonStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
 			}
 
 			ImGui::Checkbox(T(TKEY("transformation"), "Beast Transformation"), &settings.Transformation);
 			Util::HoverTip(T(TKEY("transformation_tooltip"), "Turning into a werewolf or Vampire Lord floods the edges with a pounding, blurred red (or violet) haze on top of the game's own effect."));
-			{
+			if (settings.Transformation) {
 				IndentScope indent;
-				auto disabled = Util::DisableGuard(!settings.Transformation);
 				Util::PercentageSlider(T(TKEY("transformation_strength"), "Transformation Strength"), &settings.TransformationStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
 			}
+
+			ImGui::SeparatorText(T(TKEY("survival_mode"), "Survival Mode"));
+
+			ImGui::Checkbox(T(TKEY("cold_frost"), "Cold: Lens Frost"), &settings.ColdFrost);
+			Util::HoverTip(T(TKEY("cold_frost_tooltip"), "Survival Mode cold grows frost in from the lens edges instead of the blue blur."));
+			if (settings.ColdFrost) {
+				IndentScope indent;
+				Util::PercentageSlider(T(TKEY("frost_strength"), "Frost Strength"), &settings.FrostStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
+			}
+
+			ImGui::Checkbox(T(TKEY("exhaustion"), "Exhaustion: Heavy Eyes"), &settings.Exhaustion);
+			Util::HoverTip(T(TKEY("exhaustion_tooltip"), "Survival Mode exhaustion makes the eyelids droop and blink slowly."));
+			if (settings.Exhaustion) {
+				IndentScope indent;
+				Util::PercentageSlider(T(TKEY("exhaustion_strength"), "Exhaustion Strength"), &settings.ExhaustionStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
+			}
+
+			ImGui::Checkbox(T(TKEY("hunger"), "Hunger: Fading Colour"), &settings.Hunger);
+			Util::HoverTip(T(TKEY("hunger_tooltip"), "Survival Mode hunger drains colour from the view in slow waves."));
+			if (settings.Hunger) {
+				IndentScope indent;
+				Util::PercentageSlider(T(TKEY("hunger_strength"), "Hunger Strength"), &settings.HungerStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
+			}
 		}
-		ImGui::TreePop();
+		ImGui::EndTabItem();
 	}
 
-	if (ImGui::TreeNodeEx(T(TKEY("lens"), "Sun and Moon on the Lens"), ImGuiTreeNodeFlags_DefaultOpen)) {
+	if (ImGui::BeginTabItem(T(TKEY("tab_sun_moon"), "Sun and Moon"))) {
 		ImGui::Checkbox(T(TKEY("sun_lens"), "Sun Glare"), &settings.SunLens);
 		Util::HoverTip(T(TKEY("sun_lens_tooltip"), "A low sun in a clear sky veils the lens and lights its dust. Hidden as soon as anything stands between you and the sun."));
-		{
+		if (settings.SunLens) {
 			IndentScope indent;
-			auto disabled = Util::DisableGuard(!settings.SunLens);
 			Util::PercentageSlider(T(TKEY("sun_lens_strength"), "Glare Strength"), &settings.SunLensStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::SliderFloat(T(TKEY("sun_max_height"), "Sun Height Limit"), &settings.SunMaxHeight, kMinSunMaxHeight, kMaxSunMaxHeight, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 			Util::HoverTip(T(TKEY("sun_max_height_tooltip"), "Sun elevation (as a sine) at which the glare has faded out. Lower keeps it to sunrise and sunset."));
@@ -1498,112 +1507,108 @@ void CameraFX::DrawSettings()
 
 		ImGui::Checkbox(T(TKEY("moon_lens"), "Moon Glow"), &settings.MoonLens);
 		Util::HoverTip(T(TKEY("moon_lens_tooltip"), "A full or nearly full moon on a clear night lights the lens gently."));
-		{
+		if (settings.MoonLens) {
 			IndentScope indent;
-			auto disabled = Util::DisableGuard(!settings.MoonLens);
 			Util::PercentageSlider(T(TKEY("moon_lens_strength"), "Glow Strength"), &settings.MoonLensStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
 		}
 
-		{
-			auto disabled = Util::DisableGuard(!settings.SunLens && !settings.MoonLens);
+		if (settings.SunLens || settings.MoonLens) {
+			ImGui::Spacing();
 			Util::PercentageSlider(T(TKEY("lens_dirt"), "Lens Dirt"), &settings.LensDirt, 0.0f, 100.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
 			Util::HoverTip(T(TKEY("lens_dirt_tooltip"), "Dust and smudges on the lens that only show against the sun or moon."));
 		}
-		ImGui::TreePop();
+		ImGui::EndTabItem();
 	}
 
-	if (ImGui::TreeNodeEx(T(TKEY("weather"), "Weather on the Lens"), ImGuiTreeNodeFlags_DefaultOpen)) {
+	if (ImGui::BeginTabItem(T(TKEY("tab_weather"), "Weather"))) {
 		ImGui::Checkbox(T(TKEY("rain_drops"), "Rain Drops"), &settings.RainDrops);
 		Util::HoverTip(T(TKEY("rain_drops_tooltip"), "Rain beads and runs on the lens while you are out in it. More lands when you look up; none under a roof."));
-		{
+		if (settings.RainDrops) {
 			IndentScope indent;
-			auto disabled = Util::DisableGuard(!settings.RainDrops);
 			Util::PercentageSlider(T(TKEY("rain_strength"), "Rain Strength"), &settings.RainStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
 		}
 
 		ImGui::Checkbox(T(TKEY("weather_frost"), "Snow and Blizzard Frost"), &settings.WeatherFrost);
 		Util::HoverTip(T(TKEY("weather_frost_tooltip"), "Snowfall frosts the lens edges lightly, blizzards heavily. Melts near fires while Heat Haze is on."));
-		{
+		if (settings.WeatherFrost) {
 			IndentScope indent;
-			auto disabled = Util::DisableGuard(!settings.WeatherFrost);
 			Util::PercentageSlider(T(TKEY("weather_frost_strength"), "Snow Frost Strength"), &settings.WeatherFrostStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
 		}
 
 		ImGui::Checkbox(T(TKEY("atmosphere"), "Ash, Dust and Embers"), &settings.Atmosphere);
 		Util::HoverTip(T(TKEY("atmosphere_tooltip"), "Ash storms settle grey ash on the lens, dry gales blow dust past it and burning skies carry embers."));
-		{
+		if (settings.Atmosphere) {
 			IndentScope indent;
-			auto disabled = Util::DisableGuard(!settings.Atmosphere);
 			Util::PercentageSlider(T(TKEY("atmosphere_strength"), "Ash and Dust Strength"), &settings.AtmosphereStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
 		}
 
+		ImGui::SeparatorText(T(TKEY("lens_moisture"), "Water and Fog"));
 		ImGui::Checkbox(T(TKEY("water_sheet"), "Water After Swimming"), &settings.WaterSheet);
 		Util::HoverTip(T(TKEY("water_sheet_tooltip"), "Swimming splashes the lens; surfacing or climbing out leaves a sheet of water that drains off it in drops and runs."));
-		ImGui::Checkbox(T(TKEY("cold_breath"), "Cold Breath"), &settings.ColdBreath);
-		Util::HoverTip(T(TKEY("cold_breath_tooltip"), "In first person your breath shows as vapour in the cold, faster when you are out of breath."));
-		ImGui::Checkbox(T(TKEY("entry_fog"), "Fogged Lens Indoors"), &settings.EntryFog);
-		Util::HoverTip(T(TKEY("entry_fog_tooltip"), "Stepping into a warm interior from the cold fogs the lens, which clears from the centre."));
 		ImGui::Checkbox(T(TKEY("fog_condensation"), "Fog Condensation"), &settings.FogCondensation);
 		Util::HoverTip(T(TKEY("fog_condensation_tooltip"), "Dense fog beads fine droplets on the lens edges."));
-		ImGui::TreePop();
+		ImGui::Checkbox(T(TKEY("entry_fog"), "Fogged Lens Indoors"), &settings.EntryFog);
+		Util::HoverTip(T(TKEY("entry_fog_tooltip"), "Stepping into a warm interior from the cold fogs the lens, which clears from the centre."));
+		ImGui::Checkbox(T(TKEY("cold_breath"), "Cold Breath"), &settings.ColdBreath);
+		Util::HoverTip(T(TKEY("cold_breath_tooltip"), "In first person your breath shows as vapour in the cold, faster when you are out of breath."));
+		ImGui::EndTabItem();
 	}
 
-	if (ImGui::TreeNodeEx(T(TKEY("combat"), "Combat"), ImGuiTreeNodeFlags_DefaultOpen)) {
+	if (ImGui::BeginTabItem(T(TKEY("tab_combat"), "Combat"))) {
 		ImGui::Checkbox(T(TKEY("combat_enabled"), "Combat Effects"), &settings.Combat);
 		Util::HoverTip(T(TKEY("combat_enabled_tooltip"), "Lens and camera effects from fighting."));
 		{
-			IndentScope combatIndent;
 			auto combatDisabled = Util::DisableGuard(!settings.Combat);
 
+			ImGui::SeparatorText(T(TKEY("combat_lens"), "On the Lens"));
 			ImGui::Checkbox(T(TKEY("blood"), "Blood Splatter"), &settings.Blood);
 			Util::HoverTip(T(TKEY("blood_tooltip"), "Close hits spray blood (or oil from machines) onto the lens. Ghosts do not bleed."));
-			{
+			if (settings.Blood) {
 				IndentScope indent;
-				auto disabled = Util::DisableGuard(!settings.Blood);
 				Util::PercentageSlider(T(TKEY("blood_strength"), "Blood Strength"), &settings.BloodStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
 			}
 
 			ImGui::Checkbox(T(TKEY("blood_blur"), "Blood Blur"), &settings.BloodBlur);
 			Util::HoverTip(T(TKEY("blood_blur_tooltip"), "Blood, oil and venom on the lens blur what is behind them, and blood and oil leave a soft smudge around the splash."));
-			{
+			if (settings.BloodBlur) {
 				IndentScope indent;
-				auto disabled = Util::DisableGuard(!settings.BloodBlur);
 				Util::PercentageSlider(T(TKEY("blood_blur_strength"), "Blood Blur Strength"), &settings.BloodBlurStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
-			}
-
-			ImGui::Checkbox(T(TKEY("impact_flash"), "Impact Flash"), &settings.ImpactFlash);
-			Util::HoverTip(T(TKEY("impact_flash_tooltip"), "Heavy hits and spells flash the view briefly."));
-			{
-				IndentScope indent;
-				auto disabled = Util::DisableGuard(!settings.ImpactFlash);
-				Util::PercentageSlider(T(TKEY("flash_strength"), "Flash Strength"), &settings.FlashStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
-			}
-
-			ImGui::Checkbox(T(TKEY("hit_shake"), "Hit Shake"), &settings.HitShake);
-			Util::HoverTip(T(TKEY("hit_shake_tooltip"), "The camera jolts when you are hit, harder from power attacks and big creatures. Uses the game camera, so frame generation stays correct."));
-			{
-				IndentScope indent;
-				auto disabled = Util::DisableGuard(!settings.HitShake);
-				Util::PercentageSlider(T(TKEY("hit_shake_strength"), "Shake Strength"), &settings.HitShakeStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
-			}
-
-			ImGui::Checkbox(T(TKEY("hit_blur"), "Hit Blur"), &settings.HitBlur);
-			Util::HoverTip(T(TKEY("hit_blur_tooltip"), "Taking a hit briefly smears the view outward from the attacker, harder from power attacks, bashes and big creatures. Blocked hits blur less."));
-			{
-				IndentScope indent;
-				auto disabled = Util::DisableGuard(!settings.HitBlur);
-				Util::PercentageSlider(T(TKEY("hit_blur_strength"), "Hit Blur Strength"), &settings.HitBlurStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
 			}
 
 			ImGui::Checkbox(T(TKEY("elemental"), "Elemental Hits"), &settings.ElementalSplats);
 			Util::HoverTip(T(TKEY("elemental_tooltip"), "Fire scorches, frost freezes, shock crackles and poison spatters the lens; giants and dragons throw up grit."));
 			ImGui::Checkbox(T(TKEY("slash"), "Slash Streaks"), &settings.SlashStreaks);
 			Util::HoverTip(T(TKEY("slash_tooltip"), "Melee hits you take leave a streak across the view from the side they came from."));
+
+			ImGui::SeparatorText(T(TKEY("combat_camera"), "On the Camera"));
+			ImGui::Checkbox(T(TKEY("hit_shake"), "Hit Shake"), &settings.HitShake);
+			Util::HoverTip(T(TKEY("hit_shake_tooltip"), "The camera jolts when you are hit, harder from power attacks and big creatures. Uses the game camera, so frame generation stays correct."));
+			if (settings.HitShake) {
+				IndentScope indent;
+				Util::PercentageSlider(T(TKEY("hit_shake_strength"), "Shake Strength"), &settings.HitShakeStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
+			}
+
+			ImGui::Checkbox(T(TKEY("hit_blur"), "Hit Blur"), &settings.HitBlur);
+			Util::HoverTip(T(TKEY("hit_blur_tooltip"), "Taking a hit briefly smears the view outward from the attacker, harder from power attacks, bashes and big creatures. Blocked hits blur less."));
+			if (settings.HitBlur) {
+				IndentScope indent;
+				Util::PercentageSlider(T(TKEY("hit_blur_strength"), "Hit Blur Strength"), &settings.HitBlurStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
+			}
+
+			ImGui::Checkbox(T(TKEY("impact_flash"), "Impact Flash"), &settings.ImpactFlash);
+			Util::HoverTip(T(TKEY("impact_flash_tooltip"), "Heavy hits and spells flash the view briefly."));
+			if (settings.ImpactFlash) {
+				IndentScope indent;
+				Util::PercentageSlider(T(TKEY("flash_strength"), "Flash Strength"), &settings.FlashStrength, 0.0f, 200.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp);
+			}
+
 			ImGui::Checkbox(T(TKEY("stamina_breath"), "Stamina Breaths"), &settings.StaminaBreath);
 			Util::HoverTip(T(TKEY("stamina_breath_tooltip"), "Low stamina darkens the edges in time with your breathing."));
 		}
-		ImGui::TreePop();
+		ImGui::EndTabItem();
 	}
+
+	ImGui::EndTabBar();
 }
 
 void CameraFX::DrawDebugSection()
