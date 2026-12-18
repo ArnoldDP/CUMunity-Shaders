@@ -474,7 +474,6 @@ public:
 		IsStarField = 1 << 24,
 		IsGalaxyLayer = 1 << 25,
 		PlacedEffect = 1 << 26,
-		CharacterLightEquipment = 1 << 27,
 		SnowInactive = 1 << 29,
 	};
 

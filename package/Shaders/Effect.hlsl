@@ -1269,11 +1269,11 @@ PS_OUTPUT main(PS_INPUT input)
 	psout.Albedo = float4(psout.Diffuse.xyz, finalColor.w);
 	psout.Reflectance = float4(psout.Diffuse.xyz, finalColor.w);
 	psout.Masks = float4(Color::RGBToLuminance(psout.Diffuse.xyz).xxx, finalColor.w);
-	// Masks2 gets the multiplicative blend too; write the identity so vertex AO and character-light share survive.
+	// Masks2 gets the multiplicative blend too; write the identity so vertex AO survives.
 #			if defined(MULTBLEND_DECAL)
-	psout.Masks2 = float4(finalColor.w, finalColor.w, 0, finalColor.w);
+	psout.Masks2 = float4(finalColor.w, 0, 0, finalColor.w);
 #			else
-	psout.Masks2 = float4(1, 1, 0, finalColor.w);
+	psout.Masks2 = float4(1, 0, 0, finalColor.w);
 #			endif
 #		else
 	psout.Albedo = float4(psout.Diffuse.xyz * !(Permutation::VertexShaderDescriptor & Permutation::EffectFlags::SkyObject), finalColor.w);

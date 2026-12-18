@@ -3504,6 +3504,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	diffuseColor += lightsDiffuseColor;
 	specularColor += lightsSpecularColor;
 
+#	if !defined(LANDSCAPE)
+	if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::CharacterLight) {
+		float charLightMul = saturate(dot(viewDirection, worldNormal.xyz)) * CharacterLightParams.x + CharacterLightParams.y * saturate(dot(float2(0.164398998, -0.986393988), worldNormal.yz));
+		float charLightColor = min(CharacterLightParams.w, max(0, CharacterLightParams.z));
+		diffuseColor += (charLightMul * charLightColor).xxx;
+	}
+#	endif
+
 #	if defined(EYE) && defined(VANILLA_EYE_NORMAL)
 	worldNormal.xyz = input.EyeNormal;
 #	endif  // EYE
@@ -3637,20 +3645,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		ambientKept = SharedData::radianceCascadesSettings.AmbientKept;
 #	endif
 
-	float characterLightFill = 0;
-	float3 characterLightIrradiance = 0;
-#	if !defined(LANDSCAPE)
-	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::CharacterLight) && (CharacterLightParams.x + CharacterLightParams.y) > 0 && CharacterLightParams.z > 0) {
-		float secondaryWeight = saturate(CharacterLightParams.y / max(CharacterLightParams.x, EPSILON_DIVISION));
-		float groundFacing = saturate(dot(float2(0.164398998, -0.986393988), worldNormal.yz));
-		characterLightFill = 0.5 * min(CharacterLightParams.z, 3.0) * (saturate(dot(viewDirection, worldNormal.xyz)) + secondaryWeight * groundFacing);
-		if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::CharacterLightEquipment)
-			characterLightFill *= saturate(CharacterLightParams.w);
-		characterLightIrradiance = directionalAmbientColor * characterLightFill;
-	}
-#	endif
-	// As in the composite, the character light's share stays whole.
-	directionalAmbientColor *= ambientKept + characterLightFill;
+	directionalAmbientColor *= ambientKept;
 
 	directionalAmbientColor += ShadowSampling::GetCloudScatterLighting(cloudScatterColor, cloudScatter, ambientNormal);
 
@@ -3847,10 +3842,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	skylightingAlbedo /= Color::PBRLightingScale;
 #		endif
 	Skylighting::ApplySkylighting(color.xyz, directionalAmbientColor, skylightingAlbedo, skylightingDiffuse);
-#	endif
-
-#	if defined(DEFERRED) || defined(DYNAMIC_CUBEMAPS)
-	specularColor += indirectLobeWeights.specular * ColorManagement::SceneToLinear(characterLightIrradiance);
 #	endif
 
 #	if defined(TRUE_PBR)
@@ -4176,7 +4167,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 	}
 #		endif
-	psout.Masks2 = float4(1.0 - masks2AO, characterLightFill / (1.0 + characterLightFill), 0, psout.Diffuse.w);
+	psout.Masks2 = float4(1.0 - masks2AO, 0, 0, psout.Diffuse.w);
 
 	// Additive layers (e.g. weapon blood sheen) only add light, so keep the normals and glossiness beneath them
 	const bool additiveLighting = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting;

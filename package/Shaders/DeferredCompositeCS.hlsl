@@ -12,7 +12,7 @@ Texture2D<float3> SpecularTexture : register(t0);
 Texture2D<unorm float3> AlbedoTexture : register(t1);
 Texture2D<unorm float3> NormalRoughnessTexture : register(t2);
 Texture2D<float3> MasksTexture : register(t3);
-Texture2D<unorm float2> Masks2Texture : register(t14);  // x: 1 - vertex AO, y: share of the ambient term that is character light
+Texture2D<unorm float2> Masks2Texture : register(t14);  // x: 1 - vertex AO
 
 RWTexture2D<float4> MainRW : register(u0);
 RWTexture2D<float4> NormalTAAMaskSpecularMaskRW : register(u1);
@@ -258,7 +258,6 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 		else
 			rc = RcTexture[dispatchID.xy];
 		float3 linAlbedo = ColorManagement::SceneToLinear(albedo / Color::PBRLightingScale);
-		const float2 masks2 = Masks2Texture[dispatchID.xy];
 		float vertexAO = subsurfaceSkin ? 1.0 : masks2AO;
 		ao = saturate(rc.a / max(vertexAO, EPSILON_DIVISION));
 #	if defined(CAPSULE_SHADOWS)
@@ -266,7 +265,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 #	endif
 		float3 multiBounceAo = MultiBounceAO(linAlbedo, ao);
 		// Replace Ambient: the cascades supply the bounced light themselves, so the ambient gets the plain
-		// traced visibility and only the kept share of the game's term; the character light's share stays whole.
+		// traced visibility and only the kept share of the game's term.
 		const bool replaceAmbient = SharedData::radianceCascadesSettings.ReplaceAmbient != 0;
 		float3 ambientVisibility = replaceAmbient ? ao : multiBounceAo;
 		[branch] if (RcAmbientActive())
@@ -279,7 +278,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 			ambientVisibility = min(1.0, (replaceAmbient ? tracedVisibility : MultiBounceAO(linAlbedo, tracedVisibility)) * (tracedAmbient / tracedLuminance));
 		}
 		if (replaceAmbient)
-			ambientVisibility *= lerp(SharedData::radianceCascadesSettings.AmbientKept, 1.0, masks2.y);
+			ambientVisibility *= SharedData::radianceCascadesSettings.AmbientKept;
 
 		// The ambient's share of the diffuse target is its luminance (Masks.z) over the target's, split off with the target's own colour so no chroma is left behind as direct light.
 		const float diffuseLuma = Color::RGBToYCoCg(diffuseColor).x;

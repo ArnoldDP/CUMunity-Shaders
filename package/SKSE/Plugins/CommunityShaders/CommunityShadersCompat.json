@@ -78,7 +78,6 @@
             "SurfaceThickness": 0.02
         },
         "SubsurfaceScattering": {
-            "EnableCharacterLighting": 0,
             "SSMode": 1
         },
         "WetnessEffects": {
@@ -144,8 +143,6 @@
             "OcclusionUpdateInterval"
         ],
         "SubsurfaceScattering": [
-            "CharacterLightingEquipment",
-            "CharacterLightingHumanoidOnly",
             "FoliageProfile",
             "MeanFreePathFoliage",
             "MeanFreePathTranslucent",
