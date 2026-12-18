@@ -29,6 +29,7 @@ Texture2D<float4> SrcMasks : register(t4);         // z: luminance of the ambien
 Texture2D<float4> PrevIrradiance : register(t5);   // last frame's resolved indirect light, work grid
 Texture2D<float2> MotionVectors : register(t6);    // full resolution, uv units
 Texture2D<float4> PrevDepthNormal : register(t8);  // last frame's work-grid view z and normal
+Texture2D<float2> SrcMasks2 : register(t9);        // x: 1 - the skin AO Lighting divided out of the albedo on SSS skin
 
 RWTexture2D<float4> OutDepthNormal : register(u0);  // x: view z, yzw: view normal
 RWTexture2D<float4> OutRadiance : register(u1);
@@ -183,7 +184,9 @@ float RelativeSlope(float centre, float before, float after)
 					}
 				}
 			}
-			const float3 albedo = ColorManagement::SceneToLinear(SrcAlbedo[fullPixel].rgb / Color::PBRLightingScale);
+			const float2 skinMask = SrcMasks[fullPixel].xy;
+			const float skinAO = skinMask.x > 0.0 && skinMask.y < 1.5 ? 1.0 - SrcMasks2[fullPixel].x : 1.0;
+			const float3 albedo = saturate(ColorManagement::SceneToLinear(SrcAlbedo[fullPixel].rgb * skinAO / Color::PBRLightingScale));
 			if (weight > 1e-3)
 				radiance += max(bounce / weight, 0) * albedo * MultiBounce;
 		}

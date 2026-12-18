@@ -1119,10 +1119,11 @@ void RadianceCascades::Draw()
 			REX::W32::AsReal(rts[RE::RENDER_TARGETS::kMOTION_VECTOR].SRV),
 			prepSkylighting ? skylighting.texProbeArray->srv.get() : nullptr,
 			prevDepthNormal->srv.get(),
+			REX::W32::AsReal(rts[MASKS2].SRV),
 		};
 		const bool measureAlbedo = cb.MeasureAlbedo != 0;
 		ID3D11UnorderedAccessView* uavs[] = { depthNormal->uav.get(), uavRadianceMips[0].get(), texDepthSlope->uav.get() };
-		context->CSSetShaderResources(0, 9, srvs);
+		context->CSSetShaderResources(0, 10, srvs);
 		context->CSSetShaderResources(76, 2, iblSRVs);
 		context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
 		// Under dynamic resolution only the top-left WorkSize region is written; clear the rest so
