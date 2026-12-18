@@ -1195,6 +1195,8 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	float4 refractionNormal = mul(transpose(TextureProj), float4((VarAmounts.w * SharedData::waterCustomizationSettings.RefractionAmount * refractionsDepthFactor * normal.xy) + input.MPosition.xy, input.MPosition.z, 1));
 
 	float2 refractionUvRaw = float2(refractionNormal.x, refractionNormal.w - refractionNormal.y) / refractionNormal.ww;
+	// Before the clamp below, which would turn a NaN coordinate into a bound.
+	bool refractionUvFinite = all(isfinite(refractionUvRaw));
 	uint2 refractionDimensions;
 	RefractionTex.GetDimensions(refractionDimensions.x, refractionDimensions.y);
 	float2 refractionRenderSize = float2(refractionDimensions) * FrameBuffer::DynamicResolutionParams1.xy;
@@ -1220,7 +1222,7 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	float muddiness = SharedData::enbSettings.EnableWater ? SharedData::enbSettings.WaterMuddiness : 1.0;
 	float4 candidateDistanceMul = float4(1, muddiness, 1, 1) * refractionPlaneMul * float4(length(refractionDepthAdjustedViewDirection).xx, abs(refractionViewSurfaceAngle).xx) / FogParam.z;
 	float4 candidateWorldPosition = mul(FrameBuffer::CameraViewProjInverse, float4((refractionUvRaw * 2 - 1) * float2(1, -1), refractionRawDepth, 1));
-	bool refractionSampleValid = refractionRawDepth >= 0.0 && refractionRawDepth <= 1.0 && isfinite(refractionDepth) && isfinite(refractionPlaneMul) && refractionPlaneMul >= 0.0 &&
+	bool refractionSampleValid = refractionUvFinite && refractionRawDepth >= 0.0 && refractionRawDepth <= 1.0 && isfinite(refractionDepth) && isfinite(refractionPlaneMul) && refractionPlaneMul >= 0.0 &&
 	                             all(isfinite(candidateDistanceMul)) && all(isfinite(candidateWorldPosition)) && abs(candidateWorldPosition.w) > 1e-6;
 	candidateWorldPosition.xyz /= refractionSampleValid ? candidateWorldPosition.w : 1.0;
 	refractionSampleValid = refractionSampleValid && all(isfinite(candidateWorldPosition.xyz));
