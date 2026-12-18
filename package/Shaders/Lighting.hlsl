@@ -3149,6 +3149,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
+#		if defined(SNOW_COVER)
+	const float preParallaxDirShadow = dirDetailedShadow;
+#		endif
 	[branch] if (inWorld && SharedData::extendedMaterialSettings.EnableShadows && windowVisibility > 0)
 	{
 		float3 dirLightDirectionTS = mul(refractedDirLightDirection, tbn).xyz;
@@ -3166,6 +3169,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			dirDetailedShadow *= ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, dirLightDirectionTS, sh0, TexParallaxSampler, SampParallaxSampler, 0, parallaxShadowQuality, parallaxFarFade, screenNoise, displacementParams, applyMeshTV, meshOffset);
 #		endif  // LANDSCAPE
 	}
+#		if defined(SNOW_COVER)
+	// snow buries the height map, so its relief casts no shadow on the snow layer
+	dirDetailedShadow = lerp(dirDetailedShadow, preParallaxDirShadow, snowFactor);
+#		endif
 #	endif  // defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 
 #	if defined(CS_SKIN_SHADING)
@@ -3475,6 +3482,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				parallaxShadow = ExtendedMaterials::GetParallaxSoftShadowMultiplier(uv, mipLevel, lightDirectionTS, sh0, TexParallaxSampler, SampParallaxSampler, 0, parallaxShadowQuality, parallaxFarFade, screenNoise, displacementParams, applyMeshTV, meshOffset);
 #				endif
 		}
+#				if defined(SNOW_COVER)
+		parallaxShadow = lerp(parallaxShadow, 1.0, snowFactor);
+#				endif
 #			endif  // defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 
 		DirectContext pointLightContext;
