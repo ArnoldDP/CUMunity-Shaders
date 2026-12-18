@@ -27,8 +27,6 @@ SamplerState LinearSampler : register(s0);
 #	include "Common/ViewMedium.hlsli"
 #endif
 
-static const uint MaxPillarLights = 16;
-
 cbuffer RainbowFrame : register(b0)
 {
 	float4 FogParams;
@@ -43,9 +41,6 @@ cbuffer RainbowFrame : register(b0)
 	float RainStart;
 	float2 Padding;
 	float4 Halo;    // x 22 degree halo, y 46 degree halo, z sun dogs, w circumzenithal arc
-	float4 Pillar;  // x sun or moon pillar, y light pillars, z light pillar count
-	float4 PillarLights[MaxPillarLights];  // xyz camera-relative position, w column half-width in degrees
-	float4 PillarColors[MaxPillarLights];  // rgb scene-space light color, w weight
 };
 
 // Moonlight reads nearly white to night-adapted eyes.
@@ -150,48 +145,7 @@ float3 HaloRadiance(float3 direction, float3 toLight)
 		halo += Halo.w * arc * smoothstep(0.0, 8.0, lightElevation) * (1.0 - smoothstep(26.0, 32.2, lightElevation));
 	}
 
-	// Sun pillar: plates tilted a few degrees mirror a low sun into a column above it and a short one below.
-	[branch] if (Pillar.x > 0.0 && lightElevation < 12.0)
-	{
-		float separation = azimuth * cosView;
-		float up = viewElevation - lightElevation;
-		float column = up > 0.0 ? exp(-up / 4.0) : exp(up / 1.2);
-		halo += Pillar.x * exp(-separation * separation / 0.36) * column * (1.0 - smoothstep(6.0, 12.0, lightElevation));
-	}
-
 	return max(halo, 0.0) * smoothstep(-0.01, 0.05, direction.z);
-}
-
-float3 LightPillarRadiance(Rainbows::Interpolants input, float3 direction)
-{
-	float rawDepth = SceneDepth.Load(int3(input.Position.xy, 0));
-	float sceneDistance = 1e9;
-	if (abs(rawDepth - FrameBuffer::FarPlaneDepth()) >= 1e-6) {
-		float4 depthRow = FrameBuffer::CameraViewProj[3];
-		sceneDistance = (SharedData::GetScreenDepth(rawDepth) - dot(depthRow.xyz, input.Eye) - depthRow.w) / max(dot(depthRow.xyz, direction), 1e-4);
-	}
-
-	float cosView = sqrt(saturate(1.0 - direction.z * direction.z));
-	float2 viewAzimuth = direction.xy / max(cosView, 1e-4);
-	float viewElevation = asin(clamp(direction.z, -1.0, 1.0)) * Degrees;
-	float3 pillars = 0.0;
-	uint count = min((uint)Pillar.z, MaxPillarLights);
-	[loop] for (uint i = 0; i < count; ++i)
-	{
-		float3 toLight = PillarLights[i].xyz - input.Eye;
-		float distance = length(toLight);
-		// The crystals hang in the near air, so only what stands closer than them hides the column.
-		if (sceneDistance < min(distance, 1500.0) * 0.8)
-			continue;
-		toLight /= max(distance, 1e-3);
-		float cosLight = sqrt(saturate(1.0 - toLight.z * toLight.z));
-		float separation = acos(clamp(dot(viewAzimuth, toLight.xy / max(cosLight, 1e-4)), -1.0, 1.0)) * Degrees * cosView;
-		float up = viewElevation - asin(clamp(toLight.z, -1.0, 1.0)) * Degrees;
-		float width = PillarLights[i].w;
-		float column = exp(-max(up, 0.0) / 7.0) * smoothstep(-1.0, 0.0, up);
-		pillars += ColorManagement::SceneToLinear(PillarColors[i].rgb) * PillarColors[i].w * exp(-separation * separation / (width * width)) * column;
-	}
-	return pillars * Pillar.y;
 }
 
 float4 main(Rainbows::Interpolants input) :
@@ -218,14 +172,10 @@ float4 main(Rainbows::Interpolants input) :
 		}
 	}
 
-	float3 pillars = 0.0;
-	[branch] if (Pillar.y > 0.0 && Pillar.z > 0.5)
-		pillars = LightPillarRadiance(input, direction);
-
-	if (all(radiance <= 0.0) && all(pillars <= 0.0))
+	if (all(radiance <= 0.0))
 		discard;
 
 	// The profiles are linear light, so the light's color must be too (a no-op under Linear Lighting).
 	float3 light = ColorManagement::SceneToLinear(Color::DirectionalLight(SharedData::DirLightColor.xyz)) * Color::BRDFScale;
-	return float4(PreExposure::Encode(radiance * light + pillars), 0.0);
+	return float4(PreExposure::Encode(radiance * light), 0.0);
 }

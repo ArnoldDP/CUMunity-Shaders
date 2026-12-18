@@ -6,7 +6,6 @@
 #include "Features/LinearLighting.h"
 #include "Features/PhysicalSky.h"
 #include "Features/Rainbows/RainbowOptics.h"
-#include "Features/SnowCover.h"
 #include "Features/TerrainBlending.h"
 #include "Globals.h"
 #include "ShaderCache.h"
@@ -34,10 +33,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	OuterHalo,
 	SunDogs,
 	ZenithArc,
-	HaloChance,
-	Pillars,
-	SunPillar,
-	LightPillars)
+	HaloChance)
 
 namespace
 {
@@ -65,12 +61,6 @@ namespace
 	constexpr float kMaxHaloStrength = 4.0f;
 	constexpr float kMaxHaloFeature = 3.0f;
 	constexpr float kHaloFadeSeconds = 20.0f;
-	constexpr float kSunPillarScale = 2.0f;
-	constexpr float kLightPillarScale = 0.04f;
-	constexpr float kMaxPillar = 3.0f;
-	constexpr float kPillarMinDistance = 400.0f;
-	constexpr float kPillarMaxDistance = 30000.0f;
-	constexpr float kPillarMinRadius = 200.0f;
 
 	struct BSShaderAccumulator_RenderEffects
 	{
@@ -291,7 +281,6 @@ void Rainbows::UpdateWeather(float a_deltaTime)
 	debug.rain = rain;
 	debug.sunshine = sunshine;
 	UpdateHalos(sky, exterior, a_deltaTime);
-	UpdatePillars(sky, exterior, a_deltaTime);
 
 	// Game time drives the lingering, so it keeps pace with the timescale. A load, wait, sleep or fast travel
 	// jumps the clock, and any shower from before the jump is gone.
@@ -362,94 +351,12 @@ void Rainbows::UpdateHalos(const RE::Sky* a_sky, bool a_exterior, float a_deltaT
 		haloVisibility = 0.0f;
 }
 
-void Rainbows::UpdatePillars(const RE::Sky* a_sky, bool a_exterior, float a_deltaTime)
-{
-	auto* calendar = RE::Calendar::GetSingleton();
-	auto* player = globals::game::player;
-	if (!a_exterior || !settings.Pillars || settings.LightPillars <= 0.0f || !calendar || !player) {
-		pillarVisibility = 0.0f;
-		debug.cold = 0.0f;
-		return;
-	}
-
-	using Flag = RE::TESWeather::WeatherDataFlag;
-	const auto* weather = a_sky->currentWeather;
-	const bool snowing = weather && weather->data.flags.any(Flag::kSnow);
-	const bool raining = weather && weather->data.flags.any(Flag::kRainy);
-	auto& snowCover = globals::features::snowCover;
-	const bool snowyGround = snowCover.loaded && snowCover.SeasonalSnowAt(player->GetPosition()).value_or(0.0f) > 0.15f;
-	debug.cold = snowing ? 1.0f : (snowyGround ? 0.7f : 0.0f);
-
-	auto smoothstep = [](float a_edge0, float a_edge1, float a_value) {
-		const float t = std::clamp((a_value - a_edge0) / (a_edge1 - a_edge0), 0.0f, 1.0f);
-		return t * t * (3.0f - 2.0f * t);
-	};
-	const float hour = calendar->GetHour();
-	const float night = std::max(smoothstep(18.5f, 20.0f, hour), 1.0f - smoothstep(5.0f, 6.5f, hour));
-	const float still = 1.0f - smoothstep(0.3f, 0.6f, std::clamp(a_sky->windSpeed, 0.0f, 1.0f));
-	const float target = previewHalos ? 1.0f : (raining ? 0.0f : debug.cold * night * still);
-	pillarVisibility += (target - pillarVisibility) * (previewHalos ? 1.0f : 1.0f - std::exp(-a_deltaTime / kHaloFadeSeconds));
-	if (pillarVisibility < 1e-4f && target <= 0.0f)
-		pillarVisibility = 0.0f;
-}
-
-uint32_t Rainbows::GatherPillarLights(FrameData& a_frameData) const
-{
-	auto* shadowSceneNode = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr;
-	if (!shadowSceneNode)
-		return 0;
-
-	struct Candidate
-	{
-		RE::NiPoint3 offset;
-		RE::NiColor color;
-		float weight;
-		float score;
-	};
-	std::vector<Candidate> candidates;
-	const RE::NiPoint3 eye = Util::GetEyePosition();
-	auto& linearLighting = globals::features::linearLighting;
-	auto consider = [&](RE::BSLight* a_light) {
-		auto* niLight = a_light ? a_light->light.get() : nullptr;
-		if (!niLight || niLight->GetFlags().any(RE::NiAVObject::Flag::kHidden))
-			return;
-		const auto& runtime = niLight->GetLightRuntimeData();
-		const float brightness = (runtime.diffuse.red + runtime.diffuse.green + runtime.diffuse.blue) * runtime.fade;
-		if (runtime.radius.x < kPillarMinRadius || brightness < 0.3f)
-			return;
-		const RE::NiPoint3 offset = niLight->world.translate - eye;
-		const float distance = offset.Length();
-		if (distance < kPillarMinDistance || distance > kPillarMaxDistance)
-			return;
-		const auto color = linearLighting.LightColorToWorking(niLight) * runtime.fade;
-		const float weight = std::min(runtime.radius.x / 600.0f, 2.0f) / (1.0f + distance / 4000.0f);
-		candidates.push_back({ offset, color, weight, brightness * weight });
-	};
-	auto& runtimeData = shadowSceneNode->GetRuntimeData();
-	for (auto& entry : runtimeData.activeLights)
-		consider(entry.get());
-	for (auto& entry : runtimeData.activeShadowLights)
-		consider(entry.get());
-
-	const size_t count = std::min<size_t>(candidates.size(), kMaxPillarLights);
-	std::partial_sort(candidates.begin(), candidates.begin() + count, candidates.end(), [](const Candidate& a_left, const Candidate& a_right) { return a_left.score > a_right.score; });
-	for (size_t i = 0; i < count; ++i) {
-		const auto& candidate = candidates[i];
-		const float distance = candidate.offset.Length();
-		const float weight = candidate.weight;
-		a_frameData.PillarLights[i] = { candidate.offset.x, candidate.offset.y, candidate.offset.z, 0.35f + std::atan(20.0f / distance) * 57.2957795f };
-		a_frameData.PillarColors[i] = { candidate.color.red, candidate.color.green, candidate.color.blue, weight };
-	}
-	return static_cast<uint32_t>(count);
-}
-
 void Rainbows::Prepass()
 {
 	if (!settings.Enabled || globals::state->isLoadingMenuOpen) {
 		visibility = 0.0f;
 		haloVisibility = 0.0f;
 		haloWeather = nullptr;
-		pillarVisibility = 0.0f;
 		lastGameHours = -1.0f;
 		EndShower();
 		return;
@@ -482,8 +389,7 @@ void Rainbows::Render(RE::BSShaderAccumulator* a_accumulator)
 		return;
 	const bool bow = settings.Strength > 0.0f && visibility > 0.0f;
 	const bool halos = settings.Halos && settings.HaloStrength > 0.0f && haloVisibility > 0.0f;
-	const bool pillars = settings.Pillars && settings.LightPillars > 0.0f && pillarVisibility > 0.0f;
-	if (!bow && !halos && !pillars)
+	if (!bow && !halos)
 		return;
 
 	auto state = globals::state;
@@ -547,9 +453,6 @@ void Rainbows::Draw()
 	frameData.RainStart = rainStart;
 	const float halo = settings.Halos ? settings.HaloStrength * kHaloAlbedo * haloVisibility : 0.0f;
 	frameData.Halo = { halo, halo * settings.OuterHalo, halo * settings.SunDogs, halo * settings.ZenithArc };
-	const uint32_t pillarLights = settings.Pillars && pillarVisibility > 0.0f ? GatherPillarLights(frameData) : 0;
-	debug.pillarLights = pillarLights;
-	frameData.Pillar = { settings.Pillars ? halo * settings.SunPillar * kSunPillarScale : 0.0f, settings.LightPillars * kLightPillarScale * pillarVisibility, static_cast<float>(pillarLights), 0.0f };
 	frameConstants->Update(frameData);
 
 	Effects11Util::D3D11FullStateBackup backup;
@@ -645,16 +548,6 @@ void Rainbows::DrawSettings()
 
 		ImGui::SliderFloat(T(TKEY("halo_chance"), "Chance per Weather"), &settings.HaloChance, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		Util::HoverTip(T(TKEY("halo_chance_tooltip"), "Chance that a dry overcast, fair or light snow weather carries halo-forming ice. Rolled when the weather changes."));
-
-		ImGui::Checkbox(T(TKEY("pillars_enabled"), "Light Pillars"), &settings.Pillars);
-		Util::HoverTip(T(TKEY("pillars_enabled_tooltip"), "Flat ice crystals drifting in still, cold air reflect light into tall columns: above the moon when it is low, and above town lights and fires on cold nights."));
-		{
-			Util::DisableGuard disable(!settings.Pillars);
-			ImGui::SliderFloat(T(TKEY("sun_pillar"), "Moon Pillar"), &settings.SunPillar, 0.0f, kMaxPillar, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			Util::HoverTip(T(TKEY("sun_pillar_tooltip"), "A column of light straight up from the moon near the horizon, in the same icy weather as the halos."));
-			ImGui::SliderFloat(T(TKEY("light_pillars"), "Pillars Above Lights"), &settings.LightPillars, 0.0f, kMaxPillar, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			Util::HoverTip(T(TKEY("light_pillars_tooltip"), "Glowing columns rising above bright lights and fires on cold, still nights, in snowy weather or over snowy land."));
-		}
 		ImGui::TreePop();
 	}
 }
@@ -682,9 +575,6 @@ void Rainbows::DrawDebugSection()
 	ImGui::Text("%s: %.2f", T(TKEY("debug_ice"), "Ice cloud"), debug.ice);
 	ImGui::Text("%s: %s", T(TKEY("debug_halo_rolled"), "Weather has halos"), haloRolled ? T(TKEY("yes"), "Yes") : T(TKEY("no"), "No"));
 	ImGui::Text("%s: %.3f", T(TKEY("debug_halo_visibility"), "Halo visibility"), haloVisibility);
-	ImGui::Text("%s: %.2f", T(TKEY("debug_cold"), "Cold air"), debug.cold);
-	ImGui::Text("%s: %.3f", T(TKEY("debug_pillar_visibility"), "Light pillar visibility"), pillarVisibility);
-	ImGui::Text("%s: %u", T(TKEY("debug_pillar_lights"), "Lights with pillars"), debug.pillarLights);
 	ImGui::Text("%s: %llu", T(TKEY("rendered_frames"), "Rendered frames"), debug.renderedFrames);
 }
 
@@ -707,8 +597,6 @@ void Rainbows::LoadSettings(json& o_json)
 	sanitize(settings.SunDogs, defaults.SunDogs, 0.0f, kMaxHaloFeature);
 	sanitize(settings.ZenithArc, defaults.ZenithArc, 0.0f, kMaxHaloFeature);
 	sanitize(settings.HaloChance, defaults.HaloChance, 0.0f, 1.0f);
-	sanitize(settings.SunPillar, defaults.SunPillar, 0.0f, kMaxPillar);
-	sanitize(settings.LightPillars, defaults.LightPillars, 0.0f, kMaxPillar);
 }
 
 void Rainbows::SaveSettings(json& o_json)

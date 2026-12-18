@@ -16,8 +16,7 @@ struct Rainbows : Feature
 				T("feature.rainbows.key_feature_2", "Appear as showers pass and linger while the rain moves off, tinted red at sunset and faint white moonbows at night"),
 				T("feature.rainbows.key_feature_3", "Form in the rain in front of hills and mountains, hidden by nearby objects and dimmed by fog"),
 				T("feature.rainbows.key_feature_4", "No GPU cost outside sunlit showers"),
-				T("feature.rainbows.key_feature_5", "Ice halos, moon dogs and the circumzenithal arc around the moon in high thin cloud and light snow"),
-				T("feature.rainbows.key_feature_6", "Sun and moon pillars near the horizon, and glowing columns above town lights and fires on cold, still nights") } };
+				T("feature.rainbows.key_feature_5", "Ice halos, moon dogs and the circumzenithal arc around the moon in high thin cloud and light snow") } };
 	}
 
 	static constexpr uint32_t kLutSize = 1024;
@@ -40,12 +39,7 @@ struct Rainbows : Feature
 		float SunDogs = 1.5f;
 		float ZenithArc = 0.6f;
 		float HaloChance = 0.5f;
-		bool Pillars = true;
-		float SunPillar = 1.0f;
-		float LightPillars = 1.0f;
 	};
-
-	static constexpr uint32_t kMaxPillarLights = 16;
 
 	struct alignas(16) FrameData
 	{
@@ -61,11 +55,8 @@ struct Rainbows : Feature
 		float RainStart;
 		float pad[2];
 		float4 Halo;
-		float4 Pillar;
-		float4 PillarLights[kMaxPillarLights];
-		float4 PillarColors[kMaxPillarLights];
 	};
-	static_assert(sizeof(FrameData) == 608);
+	static_assert(sizeof(FrameData) == 80);
 
 	Settings settings;
 
@@ -96,17 +87,11 @@ private:
 		float rain = 0.0f;
 		float sunshine = 0.0f;
 		float ice = 0.0f;
-		float cold = 0.0f;
-		uint32_t pillarLights = 0;
 		uint64_t renderedFrames = 0;
 	};
 
 	void UpdateWeather(float a_deltaTime);
 	void UpdateHalos(const RE::Sky* a_sky, bool a_exterior, float a_deltaTime);
-	/** @brief Fades light pillars in on cold, still nights, when ice plates hang low in the air. */
-	void UpdatePillars(const RE::Sky* a_sky, bool a_exterior, float a_deltaTime);
-	/** @brief Picks the brightest placed lights for pillars and returns how many were written. */
-	uint32_t GatherPillarLights(FrameData& a_frameData) const;
 	void EndShower();
 	void BuildLut();
 	void Draw();
@@ -124,7 +109,6 @@ private:
 	float haloVisibility = 0.0f;
 	const RE::TESWeather* haloWeather = nullptr;
 	bool haloRolled = false;
-	float pillarVisibility = 0.0f;
 	bool preview = false;
 	bool previewHalos = false;
 	std::mt19937 rng{ std::random_device{}() };
