@@ -317,9 +317,9 @@ namespace
 		auto* property = moon && moon->moonMesh ? skyrim_cast<RE::BSSkyShaderProperty*>(moon->moonMesh->GetGeometryRuntimeData().shaderProperty.get()) : nullptr;
 		const auto* bound = property ? property->GetBaseTexture() : nullptr;
 		const std::string_view boundPath = bound ? bound->name.c_str() : "";
-		if (boundPath == photometry.texturePath && linearLighting == photometry.linearLighting)
+		if (boundPath == photometry.texturePath)
 			return;
-		photometry = { .texturePath = std::string(boundPath), .linearLighting = linearLighting };
+		photometry = { .texturePath = std::string(boundPath) };
 		const auto full = bound ? MoonTexture::GetMeanColor(moon->stateTextures[RE::Moon::Phases::Phase::kFull].c_str(), linearLighting) : std::nullopt;
 		const auto current = full ? MoonTexture::GetMeanColor(boundPath, linearLighting) : std::nullopt;
 		const float fullLuminance = full ? GetWorkingLuminance(*full) : 0.f;

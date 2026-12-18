@@ -124,14 +124,18 @@ namespace
 	};
 	static_assert(sizeof(SunRaysData) == 80);
 
+	/** @brief Picks the visible sun, else the Sky Sync moon when moon rays are on; false when neither qualifies. */
 	bool SelectSunRaysLight(RE::Sky* a_sky, const Effects11::PerFrame& a_perFrame, bool a_sunRays, bool a_moonRays, SunRaysLight& a_light)
 	{
+		// The sun disc's mask falls off much more sharply than the larger, softer moon discs
+		static constexpr float sunMaskExponent = 32.0f;
+		static constexpr float moonMaskExponent = 4.0f;
 		const auto& skySync = globals::features::skySync;
 
 		if (a_sunRays && Util::Sun::GetVisibility() > 0.0f && a_sky->sun && a_sky->sun->sunBase) {
 			if (const auto prop = skyrim_cast<RE::BSSkyShaderProperty*>(a_sky->sun->sunBase->GetGeometryRuntimeData().shaderProperty.get())) {
 				const auto& blend = prop->kBlendColor;
-				a_light = { float3(blend.red, blend.green, blend.blue) * blend.alpha, skySync.GetCelestialDirection(a_sky, SkySync::Caster::Sun), a_perFrame.SunBillboardTan, 32.0f, true };
+				a_light = { float3(blend.red, blend.green, blend.blue) * blend.alpha, skySync.GetCelestialDirection(a_sky, SkySync::Caster::Sun), a_perFrame.SunBillboardTan, sunMaskExponent, true };
 				return true;
 			}
 		}
@@ -147,7 +151,7 @@ namespace
 		const auto moonColor = Util::Moon::GetLightColor(masser ? a_sky->masser : a_sky->secunda, masser ? Util::Moon::MasserBaseColor : Util::Moon::SecundaBaseColor,
 			skySync.settings.NewMoonIntensity, skySync.settings.CrescentMoonIntensity, skySync.settings.FullMoonIntensity)
 		                           .GetColor();
-		a_light = { float3(moonColor.x, moonColor.y, moonColor.z), skySync.GetCelestialDirection(a_sky, caster), masser ? a_perFrame.MasserBillboardTan : a_perFrame.SecundaBillboardTan, 4.0f, false };
+		a_light = { float3(moonColor.x, moonColor.y, moonColor.z), skySync.GetCelestialDirection(a_sky, caster), masser ? a_perFrame.MasserBillboardTan : a_perFrame.SecundaBillboardTan, moonMaskExponent, false };
 		return true;
 	}
 
@@ -246,6 +250,7 @@ void Effects11::UpdateSkyScattering(PerFrame& a_data)
 	a_data.CloudsLightingForwardScattering = std::max(0.0f, timeOfDay("CloudsLightingForwardScattering"));
 	a_data.CloudsLightingDensity = std::max(0.0f, timeOfDay("CloudsLightingDensity"));
 
+	// Fallback sun size matches the vanilla sun billboard; moons without a bound get no rim or glow
 	a_data.SunBillboardTan = 425.0f / 400.0f;
 	a_data.MasserBillboardTan = 0.0f;
 	a_data.SecundaBillboardTan = 0.0f;
@@ -318,14 +323,13 @@ Effects11::PerFrame Effects11::GetCommonBufferData()
 
 	data.GameVolumetricRaysDisableDithering = interiorSunRays ? interiorSunSettings.Effects11VolumetricDisableDithering : settingManager.GetValue<bool>("DisableGameDithering", "GAMEVOLUMETRICRAYS");
 	const auto& gameVolumetricLighting = VolumetricLighting::GetRenderData();
-	const float gameVolumetricLightFade = globals::features::volumetricLighting.GetLightFade();
 	float3 gameVolumetricSunColor = volumetricSunColor;
 	float3 gameVolumetricCustomColor = { gameVolumetricLighting.color.red, gameVolumetricLighting.color.green, gameVolumetricLighting.color.blue };
 	linearLighting.SRGBToWorking(&gameVolumetricSunColor.x);
 	linearLighting.SRGBToWorking(&gameVolumetricCustomColor.x);
-	data.GameVolumetricRaysSunColor = gameVolumetricSunColor * gameVolumetricLightFade;
+	data.GameVolumetricRaysSunColor = gameVolumetricSunColor;
 	data.GameVolumetricRaysCustomContribution = gameVolumetricLighting.customColor.contribution;
-	data.GameVolumetricRaysCustomColor = gameVolumetricCustomColor * gameVolumetricLightFade;
+	data.GameVolumetricRaysCustomColor = gameVolumetricCustomColor;
 
 	data.ParticleIntensity = settingManager.GetInterpolatedTimeOfDayValue("Intensity", "PARTICLE");
 	data.ParticleLightingInfluence = settingManager.GetInterpolatedTimeOfDayValue("LightingInfluence", "PARTICLE");
@@ -575,7 +579,6 @@ namespace
 	constexpr float minEffectLightingScale = 0.25f;
 	constexpr float maxEffectLightingScale = 8.0f;
 	constexpr float maxTransitionCorrection = 8.0f;
-	constexpr float moonFadeGamma = 2.2f;
 
 	float ColorMean(float3 color)
 	{
@@ -817,7 +820,7 @@ float3 Effects11::GradeSkyColors(std::span<RE::NiColor, RE::TESWeather::ColorTyp
 	return sunTint;
 }
 
-void Effects11::BlendGradedWeathers(RE::Sky* a_sky, std::span<RE::NiColor, RE::TESWeather::ColorTypes::kTotal> a_graded)
+void Effects11::BlendGradedWeathers(RE::Sky* a_sky, std::span<RE::NiColor, RE::TESWeather::ColorTypes::kTotal> a_graded) const
 {
 	const auto transition = GetGradedTransition(a_sky);
 	if (!transition)
@@ -862,23 +865,8 @@ void Effects11::BlendGradedWeathers(RE::Sky* a_sky, std::span<RE::NiColor, RE::T
 		GradeSkyColors(currentColors);
 	}
 
-	const bool lastHidesMoons = lastColors[ColorTypes::kMoonGlare] == RE::NiColor{};
-	const bool currentHidesMoons = currentColors[ColorTypes::kMoonGlare] == RE::NiColor{};
-	if (nightSunlight) {
-		nightLightLast = lastHidesMoons ? 0.0f : 1.0f;
-		nightLightCurrent = currentHidesMoons ? 0.0f : 1.0f;
-		lastColors[ColorTypes::kSunlight] *= nightLightLast;
-		currentColors[ColorTypes::kSunlight] *= nightLightCurrent;
-	}
-
-	SkyColors targets;
 	for (uint32_t type = 0; type < ColorTypes::kTotal; ++type)
-		targets[type] = lastColors[type] * (1.0f - pct) + currentColors[type] * pct;
-	if (lastHidesMoons != currentHidesMoons)
-		targets[ColorTypes::kMoonGlare] = lastHidesMoons ? currentColors[ColorTypes::kMoonGlare] * std::pow(pct, moonFadeGamma) : lastColors[ColorTypes::kMoonGlare] * std::pow(1.0f - pct, moonFadeGamma);
-
-	for (uint32_t type = 0; type < ColorTypes::kTotal; ++type)
-		a_graded[type] = CorrectTransition(a_graded[type], targets[type], blendedColors[type]);
+		a_graded[type] = CorrectTransition(a_graded[type], lastColors[type] * (1.0f - pct) + currentColors[type] * pct, blendedColors[type]);
 }
 
 void Effects11::OverrideWeather(RE::Sky* a_sky)
@@ -1059,8 +1047,6 @@ void Effects11::OnSkyUpdateColors(RE::Sky* a_sky)
 {
 	sunlightGraded = false;
 	gameVolumetricRaysIntensityApplied = false;
-	nightLightLast = 1.0f;
-	nightLightCurrent = 1.0f;
 	CheckCommonData();
 	if (enableEffect)
 		OverrideWeather(a_sky);
@@ -1430,6 +1416,7 @@ void Effects11::DrawSunRays()
 	if (!EnsureSunRaysResources(halfTexWidth, halfTexHeight))
 		return;
 
+	// Step counts are indexed by [RAYS] Quality + 2, blur factors by Type, or MoonType for moon rays
 	static constexpr uint32_t blurSteps[3][5] = { { 7, 6, 5, 4, 4 }, { 7, 6, 6, 5, 4 }, { 7, 7, 6, 5, 4 } };
 	static constexpr uint32_t compositeSteps[5] = { 8, 8, 7, 6, 4 };
 	static constexpr float shortBlur[5] = { 0.15f, 0.3f, 0.6f, 0.3f, 0.9f };

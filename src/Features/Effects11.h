@@ -218,8 +218,6 @@ public:
 	bool gameVolumetricRaysIntensityApplied = false;
 	float gameVolumetricRaysIntensityLast = 1.0f;
 	float gameVolumetricRaysIntensityCurrent = 1.0f;
-	float nightLightLast = 1.0f;
-	float nightLightCurrent = 1.0f;
 
 	PerFrame GetCommonBufferData();
 	void UpdateSkyScattering(PerFrame& a_data);
@@ -257,7 +255,6 @@ public:
 	 * @return False when Effects 11 left the intensity alone this tick.
 	 */
 	bool GetGameVolumetricRaysIntensityEndpoints(float& a_last, float& a_current) const;
-	std::pair<float, float> GetNightLightEndpoints() const { return { nightLightLast, nightLightCurrent }; }
 	void OverrideWeather(RE::Sky* a_sky);
 	void CheckCommonData();
 	void OverridePointLightColor(float3& a_color);
@@ -303,7 +300,7 @@ private:
 	 */
 	float3 GradeSkyColors(std::span<RE::NiColor, RE::TESWeather::ColorTypes::kTotal> a_colors) const;
 	/** @brief Per-weather counterpart of BlendGradedAmbient for the sky colours graded by GradeSkyColors. */
-	void BlendGradedWeathers(RE::Sky* a_sky, std::span<RE::NiColor, RE::TESWeather::ColorTypes::kTotal> a_graded);
+	void BlendGradedWeathers(RE::Sky* a_sky, std::span<RE::NiColor, RE::TESWeather::ColorTypes::kTotal> a_graded) const;
 	/** @brief Matches presetActive to IsPresetEnabled(), reloading the shader cache on a change when a_reloadShaders is set. */
 	void SyncPresetActive(bool a_reloadShaders);
 	bool presetActive = false;

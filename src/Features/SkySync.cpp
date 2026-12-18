@@ -2,7 +2,6 @@
 #include "../I18n/I18n.h"
 #include "RE/B/BSVolumetricLightingRenderData.h"
 
-#include "Effects11.h"
 #include "LinearLighting.h"
 #include "Utils/Climate.h"
 #include "Utils/ColorSpace.h"
@@ -222,17 +221,15 @@ void SkySync::OnSkyUpdateColors(RE::Sky* sky)
 	if (!settings.Enabled || !active || !sky)
 		return;
 
-	const bool moonsHidden = lightNightWeight >= 1.0f && globals::features::effects11.enableEffect && sky->skyColor[RE::TESWeather::ColorTypes::kMoonGlare] == RE::NiColor{};
-	const float moonsVisible = moonsHidden ? 0.0f : 1.0f;
-
 	auto& dirLight = sky->skyColor[static_cast<uint>(RE::TESWeather::ColorTypes::kSunlight)];
 	// Lightning strikes from overhead rather than the caster, so only the light under the flash is dimmed
 	const float flash = GetDirectionalFlash(sky);
 	const RE::NiColor flashLight{ std::min(flash, dirLight.red), std::min(flash, dirLight.green), std::min(flash, dirLight.blue) };
-	dirLight = (dirLight - flashLight) * GetLightFactor(settings.DimSunlightUnderHorizon) * moonsVisible + flashLight;
+	dirLight = (dirLight - flashLight) * GetLightFactor(settings.DimSunlightUnderHorizon) + flashLight;
 
-	if (gVolumetricLighting)
-		gVolumetricLighting->intensity *= (settings.DimVolumetricLighting ? GetLightFactor(true) : 1.0f) * moonsVisible;
+	// Only dim VL when fade toggle is enabled.
+	if (gVolumetricLighting && settings.DimVolumetricLighting)
+		gVolumetricLighting->intensity *= GetLightFactor(settings.DimVolumetricLighting);
 }
 
 void SkySync::ApplyMoonlightColors(RE::Sky* sky)
@@ -444,9 +441,6 @@ bool SkySync::Update(const RE::Sky* sky)
 	lastGameHour = hour;
 
 	const bool transitionCompleted = std::exchange(immediateTransitionReady, false);
-	twilightCap = GetTwilightCap(climate->timing, hour, sunHeight);
-	UpdateMoonlightFade(fadeAdvance / SecondsPerGameHour, transitionCompleted);
-
 	const bool wasTransitioning = shadowFader.transitioning;
 	const Caster previousTarget = shadowFader.target;
 	shadowFader.Update(sky, directions, intensities, settings.ShadowTransitionDuration, fadeAdvance, transitionCompleted || resetTransition);
@@ -454,6 +448,8 @@ bool SkySync::Update(const RE::Sky* sky)
 	// A swap can also start and finish in one update (zero duration), so a changed target counts too.
 	const bool casterSettled = (wasTransitioning || shadowFader.target != previousTarget) && !shadowFader.transitioning;
 
+	twilightCap = GetTwilightCap(climate->timing, hour, sunHeight);
+	UpdateMoonlightFade(fadeAdvance / SecondsPerGameHour, transitionCompleted);
 	// At night follow the light's own direction, so the dim stays continuous while it swings between moons
 	currentDim = sunBelowHorizon ? moonlightFade * GetHorizonDim(GetHeightAboveHorizon(shadowFader.dimDir)) : GetHorizonDim(sunHeight);
 	ApplyLightColor(sky);
@@ -710,12 +706,7 @@ void SkySync::ProcessMoon(const RE::Sky* sky, const Caster type, RE::NiPoint3 di
 	colors[idx] = {};
 
 	const auto moon = type == Caster::Masser ? sky->masser : sky->secunda;
-	if (!moon)
-		return;
-
-	const auto rootFlags = moon->root->GetFlags();
-	const bool hiddenByWeather = rootFlags.any(RE::NiAVObject::Flag::kHidden) && sky->skyColor[RE::TESWeather::ColorTypes::kMoonGlare] == RE::NiColor{};
-	if (rootFlags.none(RE::NiAVObject::Flag::kDisplayObject) || hiddenByWeather)
+	if (!moon || moon->root->GetFlags().any(RE::NiAVObject::Flag::kHidden))
 		return;
 
 	dirs[idx] = Util::Moon::GetFacingAxis(moon->root->local.rotate);
