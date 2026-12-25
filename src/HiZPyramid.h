@@ -40,8 +40,10 @@ public:
 	/** @brief Clears shaders and compilation failures for a retry on next use. */
 	void ClearShaderCache();
 
-private:
+	/** Source depth pixels per base texel, on each axis. */
 	static constexpr uint32_t kDownsampleFactor = 4;
+
+private:
 	// Padding to 64x64 preserves every texel through six reductions.
 	static constexpr uint32_t kOutputMipCount = 6;
 	static constexpr uint32_t kTileSize = 64;

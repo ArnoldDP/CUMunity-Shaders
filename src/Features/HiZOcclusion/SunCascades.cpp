@@ -495,4 +495,9 @@ namespace SunCascades
 	{
 		return installed;
 	}
+
+	bool Draining()
+	{
+		return draining;
+	}
 }

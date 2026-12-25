@@ -127,7 +127,7 @@ float2 SmoothSaturate(float2 value)
 	return value * value * (3 - 2 * value);
 }
 
-// Tree Instancing never batches the LOD draws Tree Wind sways, and its batch constants share b3 with the wind buffer
+// Tree Instancing never groups the LOD draws Tree Wind sways, and its instance constants share b3 with the wind buffer
 #	if defined(TREE_WIND) && defined(VC) && !defined(TREE_ANIM) && !defined(LOD_LANDSCAPE) && !defined(SKINNED) && !defined(TREE_INSTANCING)
 #		define TREE_WIND_VS
 #		include "TreeWind/TreeWind.hlsli"
@@ -148,7 +148,7 @@ VS_OUTPUT main(VS_INPUT input)
 {
 	VS_OUTPUT vsout;
 #	if defined(TREE_INSTANCING)
-	// One draw covers a batch of trees: each reads the constants the engine wrote for it
+	// One draw covers a group of trees or static objects, and each instance reads its own constants
 	const TreeInstancing::UtilityInstance treeInstance = TreeInstancing::LoadUtility(instanceID);
 	const float4x4 world = treeInstance.World;
 	const float4 treeParams = treeInstance.TreeParams;

@@ -223,7 +223,7 @@ VS_OUTPUT main(VS_INPUT input
 	VS_OUTPUT vsout;
 
 #	if defined(TREE_INSTANCING)
-	// One draw covers a batch of trees: each reads the constants the engine wrote for it
+	// One draw covers a group of trees, and each instance reads its own constants
 	const TreeInstancing::LightingInstance treeInstance = TreeInstancing::LoadLighting(instanceID);
 	const float3x4 geometryWorld = treeInstance.World;
 	const float3x4 geometryPreviousWorld = treeInstance.PreviousWorld;
