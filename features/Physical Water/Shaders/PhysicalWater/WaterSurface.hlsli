@@ -70,35 +70,37 @@ namespace WaterSurface
 	// overlaps, which the map from one patch to the bed cannot follow, so the brightest caustic is held to ten times the
 	// light under a level surface.
 	static const float kMinCausticSpread = 0.1;
-	static const uint kShaftSamples = 8;          // shadow samples along the view through the water
-	static const float kShaftCutoff = 0.01;       // transmittance, in the clearest channel, beyond which the view's light is not sampled
-	static const float kMinWaveHeight = 0.05;     // significant wave height, metres, below which water forms no crests and no surf
-	static const float kLoopPeriod = 1024.0;      // Mirrors PhysicalWater::kLoopPeriod: seconds after which FlowClock starts over
-	static const float kSurfBands = 2.5;          // without the shore field, waves between the depth the tallest break at and the shore
-	static const float kRollerShare = 0.12;       // share of the period a broken wave's crest stays white behind its face
-	static const float kFaceShare = 0.08;         // share of the period ahead of a breaking crest, its steep face, that whitens
-	static const float kFrontSoftness = 0.02;     // without the shore field, share of the period over which a bore's front whitens
-	static const float kSurfFoamLife = 3.0;       // seconds for the foam a broken wave leaves behind to thin to 1/e
-	static const float kSurfMaxCurrent = 0.4;     // current, metres per second, from which water is a river and its banks have no surf
-	static const float kSwashDepth = 0.2;         // depth the swash covers as a wave runs ashore, relative to the deepest breaking depth
-	static const float kSwashLife = 1.5;          // seconds for the swash's foam to thin to 1/e
-	static const float kLaceCell = 1.2;           // foam lace cell size, metres: the holes foam leaves as it drains
-	static const float kLaceFineCell = 0.35;      // finer cells that break up the strands
-	static const float kLaceFineWeight = 0.35;    // share of the finer cells in the pattern
-	static const float kLaceBorder = 0.6;         // distance from a cell border, in cells, from which the pattern is a hole
-	static const float kLaceHoleRadius = 0.75;    // distance from a cell's feature point, in cells, at which a hole has closed
-	static const float kLaceRoundness = 0.5;      // share of the round holes against the cells' straight borders
-	static const float kLaceWarp = 1.0;           // metres the pattern is pushed about by, which bends the cells' borders
-	static const float kLaceWarpSize = 2.5;       // metres over which the push changes
-	static const float kLaceFray = 0.35;          // share of the pattern's range the fine noise adds, which frays the lace's edges
-	static const float kLaceFrayCell = 0.3;       // metres; size of the coarser of its two octaves
-	static const float kLaceSoftness = 0.1;       // softness of the lace's edges, in the pattern's range
-	static const float kLaceMinPixels = 3.0;      // cell size, pixels, below which a scale of cells has faded to even coverage
-	static const float kLaceFadePixels = 5.0;     // ... over this many pixels more
-	static const float kThinFoamDensity = 0.55;   // opacity of thin foam, a film of bubbles the water shows through ...
-	static const float kSolidFoamCoverage = 0.7;  // ... rising to opaque by this coverage
-	static const float kFoamFilm = 0.15;          // opacity, per unit of coverage, of the scattered bubbles between the strands
-	static const float kFoamGrain = 0.3;          // share of the foam's opacity the fine noise takes away in its thinner patches
+	static const float kMinBedLight = 1.0 / 1024.0;     // share of the bed's unscattered sunlight reaching the eye below which caustics are too faint to see
+	static const uint kShaftSamples = 8;                // shadow samples along the view through the water
+	static const float kShaftCutoff = 0.01;             // transmittance, in the clearest channel, beyond which the view's light is not sampled
+	static const float kMinWaveHeight = 0.05;           // significant wave height, metres, below which water forms no crests and no surf
+	static const float kLoopPeriod = 1024.0;            // Mirrors PhysicalWater::kLoopPeriod: seconds after which FlowClock starts over
+	static const float kSurfBands = 2.5;                // without the shore field, waves between the depth the tallest break at and the shore
+	static const float kRollerShare = 0.12;             // share of the period a broken wave's crest stays white behind its face
+	static const float kFaceShare = 0.08;               // share of the period ahead of a breaking crest, its steep face, that whitens
+	static const float kFrontSoftness = 0.02;           // without the shore field, share of the period over which a bore's front whitens
+	static const float kSurfFoamLife = 3.0;             // seconds for the foam a broken wave leaves behind to thin to 1/e
+	static const float kSurfMaxCurrent = 0.4;           // current, metres per second, from which water is a river and its banks have no surf
+	static const float kSwashDepth = 0.2;               // depth the swash covers as a wave runs ashore, relative to the deepest breaking depth
+	static const float kSwashLife = 1.5;                // seconds for the swash's foam to thin to 1/e
+	static const float kLaceCell = 1.2;                 // foam lace cell size, metres: the holes foam leaves as it drains
+	static const float kLaceFineCell = 0.35;            // finer cells that break up the strands
+	static const float kLaceFineWeight = 0.35;          // share of the finer cells in the pattern
+	static const float kLaceBorder = 0.6;               // distance from a cell border, in cells, from which the pattern is a hole
+	static const float kLaceHoleRadius = 0.75;          // distance from a cell's feature point, in cells, at which a hole has closed
+	static const float kLaceRoundness = 0.5;            // share of the round holes against the cells' straight borders
+	static const float kLaceWarp = 1.0;                 // metres the pattern is pushed about by, which bends the cells' borders
+	static const float kLaceWarpSize = 2.5;             // metres over which the push changes
+	static const float kLaceFray = 0.35;                // share of the pattern's range the fine noise adds, which frays the lace's edges
+	static const float kLaceFrayCell = 0.3;             // metres; size of the coarser of its two octaves
+	static const float kLaceSoftness = 0.1;             // softness of the lace's edges, in the pattern's range
+	static const float kLaceMinPixels = 3.0;            // cell size, pixels, below which a scale of cells has faded to even coverage
+	static const float kLaceFadePixels = 5.0;           // ... over this many pixels more
+	static const float kThinFoamDensity = 0.55;         // opacity of thin foam, a film of bubbles the water shows through ...
+	static const float kSolidFoamCoverage = 0.7;        // ... rising to opaque by this coverage
+	static const float kFoamFilm = 0.15;                // opacity, per unit of coverage, of the scattered bubbles between the strands
+	static const float kFoamGrain = 0.3;                // share of the foam's opacity the fine noise takes away in its thinner patches
+	static const float kMinLaceCoverage = 1.0 / 512.0;  // foam cover below which its lace is too faint to see
 	static const uint kLaceSeed = 0xBB67AE85u;
 	static const uint kSurfLaceSeed = 0x3C6EF372u;
 	static const float kSurfLaceChurn = 0.2;         // cells the surf lace's feature points wander by as its foam drains
@@ -449,24 +451,32 @@ namespace WaterSurface
 	{
 		// A wave of the sea's significant height, grown to this depth
 		const float grown = body.breakingHeight * ShoreWaves::Shoaling(shore.depth, body.period);
-		const float wave = floor(shore.phase);
-		const float age = shore.phase - wave;
-		const float latestBroken = ShoreWaves::Broken(grown * ShoreWaves::SetHeight(positionMetres, wave), shore.depth);
-		const float previousBroken = ShoreWaves::Broken(grown * ShoreWaves::SetHeight(positionMetres, max(wave - 1.0, 0.0)), shore.depth);
-		const float nextBroken = ShoreWaves::Broken(grown * ShoreWaves::SetHeight(positionMetres, wave + 1.0), shore.depth);
-		const float life = kSurfFoamLife / body.period;
-		const float latest = latestBroken * exp(-max(age - kRollerShare, 0.0) / life);
-		const float left = previousBroken * exp(-(age + 1.0 - kRollerShare) / life);
-		const float face = nextBroken * smoothstep(1.0 - kFaceShare, 1.0, age);
-		const float waves = 1.0 - (1.0 - latest) * (1.0 - left) * (1.0 - face);
+		float foam = 0.0;
+		// Where the tallest wave of a set has not broken, none has
+		[branch] if (ShoreWaves::Broken(grown * ShoreWaves::kSetMax, shore.depth) > 0.0)
+		{
+			const float wave = floor(shore.phase);
+			const float age = shore.phase - wave;
+			const float life = kSurfFoamLife / body.period;
+			// What the wave before the latest left, the latest, and the face of the next
+			const float3 strength = float3(exp(-(age + 1.0 - kRollerShare) / life), exp(-max(age - kRollerShare, 0.0) / life), smoothstep(1.0 - kFaceShare, 1.0, age));
+			float clear = 1.0;
+			[loop] for (uint i = 0; i < 3; i++)
+			{
+				const float share = i == 0 ? strength.x : (i == 1 ? strength.y : strength.z);
+				[branch] if (share > 0.0)
+					clear *= 1.0 - share * ShoreWaves::Broken(grown * ShoreWaves::SetHeight(positionMetres, max(wave + float(i) - 1.0, 0.0)), shore.depth);
+			}
 
-		// The same over a whole period, for a wave of middling height
-		const float tail = exp(-(1.0 - kRollerShare) / life);
-		const float meanLatest = kRollerShare + life * (1.0 - tail);
-		const float meanLeft = life * tail * (1.0 - exp(-1.0 / life));
-		const float meanBroken = ShoreWaves::Broken(grown * 0.5 * (ShoreWaves::kSetMin + ShoreWaves::kSetMax), shore.depth);
-		const float mean = meanBroken * (1.0 - (1.0 - meanLatest) * (1.0 - meanLeft) * (1.0 - 0.5 * kFaceShare));
-		return lerp(waves, mean, smoothstep(0.15, 0.5, phaseWidth));
+			// The same over a whole period, for a wave of middling height
+			const float tail = exp(-(1.0 - kRollerShare) / life);
+			const float meanLatest = kRollerShare + life * (1.0 - tail);
+			const float meanLeft = life * tail * (1.0 - exp(-1.0 / life));
+			const float meanBroken = ShoreWaves::Broken(grown * 0.5 * (ShoreWaves::kSetMin + ShoreWaves::kSetMax), shore.depth);
+			const float mean = meanBroken * (1.0 - (1.0 - meanLatest) * (1.0 - meanLeft) * (1.0 - 0.5 * kFaceShare));
+			foam = lerp(1.0 - clear, mean, smoothstep(0.15, 0.5, phaseWidth));
+		}
+		return foam;
 	}
 
 	/**
@@ -613,15 +623,20 @@ namespace WaterSurface
 		const float film = kFoamFilm * coverage;
 		float foam = 1.0 - (1.0 - coverage * density) * (1.0 - film);
 		const float detail = saturate((kLaceCell / footprint - kLaceMinPixels) / kLaceFadePixels);
-		[branch] if (coverage > 0.0 && detail > 0.0)
+		[branch] if (coverage > kMinLaceCoverage && detail > 0.0)
 		{
 			const float2 position = restPosition / PhysicalWater::kUnitsPerMetre;
 			const float2 warpPosition = position / kLaceWarpSize;
 			const float2 warped = position + kLaceWarp * (float2(PhysicalWater::ValueNoise(warpPosition, seed + 2), PhysicalWater::ValueNoise(warpPosition, seed + 3)) - 0.5);
-			float pattern = CellPattern(warped / kLaceCell, seed, churn);
 			const float fineDetail = saturate((kLaceFineCell / footprint - kLaceMinPixels) / kLaceFadePixels);
-			[branch] if (fineDetail > 0.0)
-				pattern = lerp(pattern, CellPattern(warped / kLaceFineCell, seed + 1, churn), kLaceFineWeight * fineDetail);
+			// The coarse cells, then the finer ones where they show; a loop, so the cells compile once
+			float pattern = 0.0;
+			[loop] for (uint size = 0; size < 2; size++)
+			{
+				const float share = size == 0 ? 1.0 : kLaceFineWeight * fineDetail;
+				[branch] if (share > 0.0)
+					pattern = lerp(pattern, CellPattern(warped / (size == 0 ? kLaceCell : kLaceFineCell), seed + size, churn), share);
+			}
 
 			// Two octaves of finer noise fray the edges and thin the foam in patches
 			const float frayDetail = saturate((kLaceFrayCell / footprint - kLaceMinPixels) / kLaceFadePixels);
@@ -874,19 +889,27 @@ namespace WaterSurface
 	}
 
 	/**
-	 * Unshadowed share of the sunlight at a point in the water.
+	 * How far from a point in the water its shadow is looked up, per unit of its depth.
 	 *
 	 * Sunlight crosses the surface further toward the sun than the straight ray from the sun through the point, then
 	 * refracts down more steeply. Whatever stands over the water shades the point along the straight ray through that
 	 * crossing, so the shadow maps, which hold straight rays, are read where that ray reaches the point's depth.
-	 * @param position Camera-relative position in the water, game units
-	 * @param depth Depth of the position below the surface, game units
 	 * @param sunInWater SunInWater()
 	 */
-	float SunVisibility(float3 position, float depth, float3 sunInWater)
+	float2 SunShadowShift(float3 sunInWater)
 	{
 		const float3 sun = SunAbove();
-		const float2 shift = sunInWater.xy / sunInWater.z - sun.xy / sun.z;
+		return sunInWater.xy / sunInWater.z - sun.xy / sun.z;
+	}
+
+	/**
+	 * Unshadowed share of the sunlight at a point in the water.
+	 * @param position Camera-relative position in the water, game units
+	 * @param depth Depth of the position below the surface, game units
+	 * @param shift SunShadowShift()
+	 */
+	float SunVisibility(float3 position, float depth, float2 shift)
+	{
 		const float3 lookup = float3(position.xy + shift * depth, position.z);
 		float detailedShadow;
 		return ShadowSampling::GetLightingShadow(lookup, detailedShadow) * ShadowSampling::GetWorldShadow(lookup, FrameBuffer::CameraPosAdjust.xyz);
@@ -911,13 +934,14 @@ namespace WaterSurface
 		const float sampleExtinction = max(min(extinction.x, min(extinction.y, extinction.z)), 1e-7);
 		const float reach = 1.0 - max(exp(-sampleExtinction * pathLength), kShaftCutoff);
 		const float descent = max(-direction.z, 0.0);
+		const float2 shift = SunShadowShift(sunInWater);
 		float3 visible = 0.0;
 		float3 total = 0.0;
 		[loop] for (uint i = 0; i < kShaftSamples; i++)
 		{
 			const float distance = -log(1.0 - reach * (float(i) + noise) / kShaftSamples) / sampleExtinction;
 			const float3 weight = extinction * exp((sampleExtinction - extinction) * distance);
-			visible += weight * SunVisibility(surface + direction * distance, distance * descent, sunInWater);
+			visible += weight * SunVisibility(surface + direction * distance, distance * descent, shift);
 			total += weight;
 		}
 		return visible / max(total, 1e-20);
@@ -975,12 +999,21 @@ namespace WaterSurface
 		// Where the light reaching the bed crossed the surface
 		const float2 entry = bed.xy + FrameBuffer::CameraPosAdjust.xy + sunInWater.xy * (depth / sunInWater.z);
 		const float width = max(footprint, depth * kCausticSmoothing);
-		const float2 slope = CausticSlope(entry, width, flowVelocity, slopeScale, shoreScale, levelMetres, body);
-		const float2 slopeX = CausticSlope(entry + float2(width, 0.0), width, flowVelocity, slopeScale, shoreScale, levelMetres, body);
-		const float2 slopeY = CausticSlope(entry + float2(0.0, width), width, flowVelocity, slopeScale, shoreScale, levelMetres, body);
-		const float2 landing = CausticLanding(slope, depth, sun);
-		const float2 alongX = float2(1.0, 0.0) + (CausticLanding(slopeX, depth, sun) - landing) / width;
-		const float2 alongY = float2(0.0, 1.0) + (CausticLanding(slopeY, depth, sun) - landing) / width;
+		// Where the light from the entry point and from a width along either axis lands; a loop, so the waves compile once
+		float2 landing = 0.0;
+		float2 alongX = 0.0;
+		float2 alongY = 0.0;
+		[loop] for (uint i = 0; i < 3; i++)
+		{
+			const float2 side = float2(i == 1, i == 2);
+			const float2 slope = CausticSlope(entry + side * width, width, flowVelocity, slopeScale, shoreScale, levelMetres, body);
+			const float2 lands = CausticLanding(slope, depth, sun);
+			[flatten] if (i == 0)
+				landing = lands;
+			else if (i == 1)
+				alongX = side + (lands - landing) / width;
+			else alongY = side + (lands - landing) / width;
+		}
 		return 1.0 / max(abs(alongX.x * alongY.y - alongX.y * alongY.x), kMinCausticSpread);
 	}
 }
@@ -1217,7 +1250,9 @@ PS_OUTPUT main(PS_INPUT input)
 		}
 
 		// The bed's sunlight as the waves focus it, in the share of the bed's light the sun gives
-		[branch] if ((PhysicalWater::LightFlags & PhysicalWater::kLightCaustics) && PhysicalWater::Active && body.hasScene && WaterHasSceneDepth() && !WaterSurface::HasFlag(Permutation::WaterFlags::Interior))
+		// where enough of it reaches the eye unscattered to show
+		const float3 bedShown = bedCoherence * transmittance;
+		[branch] if (max(bedShown.x, max(bedShown.y, bedShown.z)) > WaterSurface::kMinBedLight && (PhysicalWater::LightFlags & PhysicalWater::kLightCaustics) && PhysicalWater::Active && body.hasScene && WaterHasSceneDepth() && !WaterSurface::HasFlag(Permutation::WaterFlags::Interior))
 		{
 			const float bedDepth = max(body.verticalDepth, 0.0);
 			const float waveAmplitude = SharedData::waterCustomizationSettings.WaveAmplitude;
@@ -1225,7 +1260,7 @@ PS_OUTPUT main(PS_INPUT input)
 			const float shoreScale = WaterSurface::HasFlag(Permutation::WaterFlags::Flowmap) ? 0.0 : waveAmplitude * surface.calm;
 			const float levelMetres = (WaterSurface::RestPosition(input).z + FrameBuffer::CameraPosAdjust.z) / PhysicalWater::kUnitsPerMetre;
 			const float caustics = WaterSurface::Caustics(bedPosition, bedDepth, bedFootprint, surface.flow, normalsDepthFactor * waveAmplitude * surface.calm, shoreScale, levelMetres, sunInWater);
-			const float bedSun = Color::RGBToLuminance(sunLight) * WaterSurface::SunVisibility(bedPosition, bedDepth, sunInWater);
+			const float bedSun = Color::RGBToLuminance(sunLight) * WaterSurface::SunVisibility(bedPosition, bedDepth, WaterSurface::SunShadowShift(sunInWater));
 			const float sunShare = bedSun / max(bedSun + Color::RGBToLuminance(WaterSurface::kSkyTransmission * ambientLight), 1e-6);
 			bedLight = 1.0 + (sunShare * (caustics - 1.0)) * bedCoherence;
 		}
@@ -1308,11 +1343,16 @@ PS_OUTPUT main(PS_INPUT input)
 	const float depthMetres = clamp(body.verticalDepth / PhysicalWater::kUnitsPerMetre, 0.0, 1e3);
 	const float depthWidth = fwidth(depthMetres);
 	const float shorePhaseWidth = fwidth(surface.shore.phase);
-	float foam = WaterSurface::FoamLace(restPosition, footprint, surface.foam, WaterSurface::kLaceSeed, 0.0);
+	float surf = 0.0;
 	[branch] if (bottomKnown || surface.shore.weight > 0.0)
+		surf = WaterSurface::ShoreFoam(surface, depthMetres, depthWidth, bottomKnown, shorePhaseWidth, restPosition) * surface.calm;
+	// The waves' foam, then the surf's; a loop, so the lace compiles once
+	float foam = 0.0;
+	[loop] for (uint layer = 0; layer < 2; layer++)
 	{
-		const float surf = WaterSurface::ShoreFoam(surface, depthMetres, depthWidth, bottomKnown, shorePhaseWidth, restPosition) * surface.calm;
-		foam = 1.0 - (1.0 - foam) * (1.0 - WaterSurface::FoamLace(restPosition, footprint, surf, WaterSurface::kSurfLaceSeed, WaterSurface::kSurfLaceChurn));
+		const float coverage = layer == 0 ? surface.foam : surf;
+		[branch] if (coverage > 0.0)
+			foam = 1.0 - (1.0 - foam) * (1.0 - WaterSurface::FoamLace(restPosition, footprint, coverage, layer == 0 ? WaterSurface::kLaceSeed : WaterSurface::kSurfLaceSeed, layer == 0 ? 0.0 : WaterSurface::kSurfLaceChurn));
 	}
 	[branch] if (bottomKnown)
 		foam = 1.0 - (1.0 - foam) * (1.0 - WaterSurface::BankFoam(surface, depthMetres, footprint, restPosition) * surface.calm);

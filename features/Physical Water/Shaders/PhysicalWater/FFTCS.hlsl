@@ -60,7 +60,8 @@ void LoadSpectrum(uint2 texel, uint cascade)
 // Runs the kLog2N butterfly stages; the result ends in sharedAB/CD[kLog2N & 1]
 void InverseFFT(uint thread)
 {
-	[unroll] for (uint stage = 0; stage < kLog2N; stage++)
+	// A loop rather than unrolled stages, which take fxc about seven times as long to compile
+	[loop] for (uint stage = 0; stage < kLog2N; stage++)
 	{
 		GroupMemoryBarrierWithGroupSync();
 
