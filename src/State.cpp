@@ -36,8 +36,10 @@
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
 #include "Features/SnowDeformation.h"
+#include "Features/SoftBody.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
+#include "Features/TreeWind.h"
 #include "Features/Upscaling.h"
 #include "Features/ViewAtmosphere.h"
 #include "Features/VolumetricShadows.h"
@@ -48,6 +50,7 @@
 #include "PostProcessingMode.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "ShaderCache.h"
+#include "ShaderTools/LegacyGraphicsCompatibility.h"
 #include "TruePBR.h"
 #include "Utils/FileSystem.h"
 #include "Utils/SettingsCatalog.h"
@@ -97,6 +100,52 @@ namespace
 		return feature == RE::BSShaderMaterial::Feature::kEnvironmentMap &&
 		       a_pass->geometry &&
 		       ContainsEye(a_pass->geometry->name.c_str());
+	}
+
+	class LoadingMenuEvents final : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
+	{
+	public:
+		RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
+		{
+			if (event && event->menuName == RE::LoadingMenu::MENU_NAME) {
+				std::scoped_lock lock(mutex);
+				pending.push_back(event->opening);
+			}
+			return RE::BSEventNotifyControl::kContinue;
+		}
+
+		std::vector<bool> TakePending()
+		{
+			std::scoped_lock lock(mutex);
+			return std::exchange(pending, {});
+		}
+
+	private:
+		std::mutex mutex;
+		std::vector<bool> pending;
+	};
+
+	LoadingMenuEvents loadingMenuEvents;
+}
+
+void State::RegisterSceneTransitions()
+{
+	if (auto* ui = globals::game::ui)
+		ui->AddEventSink<RE::MenuOpenCloseEvent>(&loadingMenuEvents);
+	else
+		logger::error("Cannot register scene transitions: UI event source not found");
+}
+
+void State::DispatchSceneTransitions()
+{
+	// Never invalidate caches between shadow and world passes in one frame.
+	if (!sceneTransitionFrame.IsNewFrame(frameCount))
+		return;
+
+	for (bool opening : loadingMenuEvents.TakePending()) {
+		isLoadingMenuOpen = opening;
+		logger::debug("Dispatching loading menu {} on frame {}", opening ? "open" : "close", frameCount);
+		Feature::ForEachLoadedFeature("OnSceneTransitionReset", [opening](Feature* feature) { feature->OnSceneTransitionReset(opening); });
 	}
 }
 
@@ -298,6 +347,15 @@ void State::Draw(bool a_isCompute)
 			truePBR.SetShaderResources(context);
 		}
 
+		// Dispatches keep the last graphics shader in currentShader, and their compute shaders read no wind
+		if (globals::features::treeWind.loaded && !a_isCompute) {
+			ZoneScopedN("TreeWind::SetShaderResources");
+			globals::features::treeWind.SetShaderResources(context);
+		}
+
+		if (globals::features::softBody.loaded)
+			globals::features::softBody.PreDraw();
+
 		if (permutationData != permutationDataPrevious) {
 			permutationCB->Update(permutationData);
 			permutationDataPrevious = permutationData;
@@ -334,6 +392,37 @@ void State::Draw(bool a_isCompute)
 
 		updateShader = false;
 	}
+}
+
+bool State::BeginTessellation(ID3D11HullShader* a_hull, ID3D11DomainShader* a_domain, ID3D11Buffer* a_constants)
+{
+	auto* context = globals::d3d::context;
+	D3D11_PRIMITIVE_TOPOLOGY topology;
+	context->IAGetPrimitiveTopology(&topology);
+	if (topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST)
+		return false;
+
+	context->HSSetShader(a_hull, nullptr, 0);
+	context->DSSetShader(a_domain, nullptr, 0);
+	context->HSSetConstantBuffers(0, 1, &a_constants);
+	context->DSSetConstantBuffers(0, 1, &a_constants);
+	// A hull shader only accepts patches. The vertex and index buffers are unchanged: each triangle of the list is read as one patch.
+	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
+	tessellating = true;
+	return true;
+}
+
+void State::EndTessellation()
+{
+	if (!tessellating)
+		return;
+	// The engine never binds a hull or domain shader, so it would not clear them for its next draw.
+	// BeginTessellation only replaced a triangle list.
+	auto* context = globals::d3d::context;
+	context->HSSetShader(nullptr, nullptr, 0);
+	context->DSSetShader(nullptr, nullptr, 0);
+	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	tessellating = false;
 }
 
 void State::Debug()
@@ -381,7 +470,10 @@ void State::Debug()
 
 	if (currentShader && updateShader && AnnotateDraws()) {
 		BeginPerfEvent(std::format("Draw: CS {}::{:x}::{}", magic_enum::enum_name(currentShader->shaderType.get()), permutationData.PixelShaderDescriptor, currentShader->fxpFilename));
-		SetPerfMarker(std::format("Defines: {}", SIE::ShaderCache::GetDefinesString(*currentShader, permutationData.PixelShaderDescriptor)));
+		auto definesDescriptor = permutationData.PixelShaderDescriptor;
+		if (currentShader->shaderType.get() == RE::BSShader::Type::Utility && LegacyGraphicsCompatibility::IsLegacyVersion())
+			definesDescriptor = LegacyGraphicsCompatibility::NormalizeLegacyUtilityDescriptor(definesDescriptor);
+		SetPerfMarker(std::format("Defines: {}", SIE::ShaderCache::GetDefinesString(*currentShader, definesDescriptor)));
 		EndPerfEvent();
 	}
 }
@@ -484,13 +576,6 @@ void State::Reset()
 		isStatsMenuOpen = false;
 	}
 
-	// The first frame the Loading Menu is open, and the first frame it is closed again, bracket a scene transition
-	if (isLoadingMenuOpen != wasLoadingMenuOpen) {
-		wasLoadingMenuOpen = isLoadingMenuOpen;
-		const bool opening = isLoadingMenuOpen;
-		Feature::ForEachLoadedFeature("OnSceneTransitionReset", [opening](Feature* feature) { feature->OnSceneTransitionReset(opening); });
-	}
-
 	Feature::ForEachLoadedFeature("Reset", [](Feature* feature) { feature->Reset(); });
 	LODBlendRingFix::GetInstance().Update();
 	SunShadowMaskFix::Update();
@@ -507,15 +592,6 @@ void State::Reset()
 	postProcessingFallback = false;
 	// Publish for off-thread readers (e.g. the MCP listener thread).
 	frameCountAtomic.store(frameCount, std::memory_order_relaxed);
-
-	if (auto* imageSpaceManager = globals::game::imageSpaceManager) {
-		auto& BSImagespaceShaderApplyReflections = imageSpaceManager->GetRuntimeData().BSImagespaceShaderApplyReflections;
-
-		// Disable reflections being applied to things other than water
-		if (BSImagespaceShaderApplyReflections.get()) {
-			BSImagespaceShaderApplyReflections->active = false;
-		}
-	}
 
 	// Disable "improved" snow shader, unsupported
 	static RE::Setting* improvedSnow = nullptr;
@@ -727,7 +803,8 @@ void State::Load(bool a_allowReload)
 	MigrateRenamedFeatures(userSettings);
 
 	// Before the layering below, so a newly applied default pack's Baseline and boot toggles take effect this launch.
-	const auto defaultPackBootToggles = UnifiedPresetCatalog::GetSingleton().ApplyDefaultPackIfNew();
+	auto packBootToggles = UnifiedPresetCatalog::GetSingleton().ApplyDefaultPackIfNew();
+	UnifiedPresetCatalog::GetSingleton().AutoEnableNewBaselines(defaultSettings, packBootToggles);
 
 	// Step 3: Layer each feature's settings; the user's edits win over Baseline packs
 	BaselineManager::GetSingleton()->DiscoverFiles();
@@ -774,8 +851,8 @@ void State::Load(bool a_allowReload)
 		}
 
 		json& disabledFeaturesJson = settings["Disable at Boot"];
-		if (defaultPackBootToggles)
-			disabledFeaturesJson.update(*defaultPackBootToggles);
+		if (packBootToggles)
+			disabledFeaturesJson.update(*packBootToggles);
 		logger::info("Loading 'Disable at Boot' settings");
 
 		// Load runs again on config switches; stale entries would otherwise outlive the config that set them.
@@ -826,7 +903,7 @@ void State::Load(bool a_allowReload)
 		if (settings["Version"].is_string() && settings["Version"].get<std::string>() != Plugin::VERSION.string()) {
 			logger::info("Found older config for version {}; upgrading to {}", (std::string)settings["Version"], Plugin::VERSION.string());
 			Save();
-		} else if (defaultPackBootToggles) {
+		} else if (packBootToggles) {
 			// Unsaved, the pack's boot toggles would fall back to the feature defaults next launch.
 			Save();
 		}
@@ -873,6 +950,7 @@ void State::SaveCoreToJson(json& settings)
 	advanced["Dump Shaders"] = shaderCache->IsDump();
 	advanced["Log Level"] = logLevel;
 	advanced["Developer Mode"] = enableDeveloperMode;
+	advanced["Shader Debug Info"] = enableShaderDebugInfo;
 	advanced["Shader Defines"] = GetDefinesString();
 	advanced["Compiler Threads"] = shaderCache->compilationThreadCount;
 	advanced["Background Compiler Threads"] = shaderCache->backgroundCompilationThreadCount;
@@ -972,7 +1050,7 @@ void State::CheckCoreSettingsChanged()
 	coreSettingsChanged = current != saved;
 }
 
-bool State::SaveCoreSettings(std::span<const std::string_view> paths)
+bool State::SaveCoreSettings(std::span<const std::string_view> paths, bool force)
 {
 	if (savedCore.is_null())
 		return false;
@@ -983,7 +1061,7 @@ bool State::SaveCoreSettings(std::span<const std::string_view> paths)
 		if (!current.contains(pointer))
 			continue;
 		const auto& value = current.at(pointer);
-		if (!savedCore.contains(pointer) || savedCore.at(pointer) != value)
+		if (force || !savedCore.contains(pointer) || savedCore.at(pointer) != value)
 			patch[pointer] = value;
 	}
 	if (patch.empty())
@@ -1025,6 +1103,8 @@ void State::LoadFromJson(nlohmann::json& settings)
 			logLevel = magic_enum::enum_cast<spdlog::level::level_enum>(advanced["Log Level"].get<int>()).value_or(spdlog::level::info);
 		if (advanced.contains("Developer Mode") && advanced["Developer Mode"].is_boolean())
 			enableDeveloperMode = advanced["Developer Mode"];
+		if (advanced.contains("Shader Debug Info") && advanced["Shader Debug Info"].is_boolean())
+			enableShaderDebugInfo = advanced["Shader Debug Info"];
 		if (advanced.contains("Shader Defines") && advanced["Shader Defines"].is_string())
 			SetDefines(advanced["Shader Defines"]);
 		if (advanced.contains("Compiler Threads") && advanced["Compiler Threads"].is_number_integer())
@@ -1446,7 +1526,7 @@ void State::CheckTypedUAVLoadSupport()
 	static const FormatEntry kFormats[] = {
 		{ DXGI_FORMAT_R11G11B10_FLOAT, "R11G11B10_FLOAT", "Dynamic Cubemaps (envCapture/Raw/Position) — non-HDR" },
 		{ DXGI_FORMAT_R16G16B16A16_FLOAT, "R16G16B16A16_FLOAT", "Dynamic Cubemaps (HDR), Skylighting outProbeArray" },
-		{ DXGI_FORMAT_R16G16B16A16_UNORM, "R16G16B16A16_UNORM", "Grass Collision (collisionTexture)" },
+		{ DXGI_FORMAT_R32G32B32A32_FLOAT, "R32G32B32A32_FLOAT", "Grass Collision (collisionTexture)" },
 		{ DXGI_FORMAT_R16G16_UNORM, "R16G16_UNORM", "Terrain Shadows (RWTexShadowHeights)" },
 		{ DXGI_FORMAT_R8G8B8A8_UNORM, "R8G8B8A8_UNORM", "HDR Display UI brightness (uiTexture)" },
 		{ DXGI_FORMAT_R8_UINT, "R8_UINT", "Skylighting accumulation frames (outAccumFramesArray)" },
@@ -1563,6 +1643,13 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::BaseObjectIsSnow);
 
 				{
+					// Seams is a runtime branch on landscape; eyes keep the bit as EYE_SHADING.
+					const auto technique = SIE::ShaderCache::GetLightingTechnique(a_pixelDescriptor);
+					if (technique == SIE::ShaderCache::LightingShaderTechniques::MTLand || technique == SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend)
+						a_pixelDescriptor &= ~(uint32_t)SIE::ShaderCache::LightingShaderFlags::LandscapeSeams;
+				}
+
+				{
 					const auto technique = SIE::ShaderCache::GetLightingTechnique(a_pixelDescriptor);
 					if (technique != SIE::ShaderCache::LightingShaderTechniques::LODLand &&
 						technique != SIE::ShaderCache::LightingShaderTechniques::LODLandNoise &&
@@ -1572,7 +1659,6 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 											   (uint32_t)SIE::ShaderCache::LightingShaderFlags::SoftLighting |
 											   (uint32_t)SIE::ShaderCache::LightingShaderFlags::RimLighting |
 											   (uint32_t)SIE::ShaderCache::LightingShaderFlags::BackLighting);
-
 				}
 
 				if (a_pixelDescriptor & (uint32_t)SIE::ShaderCache::LightingShaderFlags::AdditionalAlphaMask) {
@@ -1760,19 +1846,21 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 		const auto shaderManager = globals::game::smState;
 		const RE::NiTransform& dalcTransform = shaderManager->directionalAmbientTransform;
 
-		auto shadowSceneNode = shaderManager->shadowSceneNode[0];
-		auto dirLight = skyrim_cast<RE::NiDirectionalLight*>(shadowSceneNode->GetRuntimeData().sunLight->light.get());
+		// Menu frames reach this while a load has the sun light torn down; a zero direction would normalize to NaN in shaders.
+		data.DirLightDirection = { 0.0f, 0.0f, 1.0f, 0.0f };
+		const auto* sunLight = shaderManager->shadowSceneNode[0]->GetRuntimeData().sunLight;
+		if (auto* dirLight = sunLight ? skyrim_cast<RE::NiDirectionalLight*>(sunLight->light.get()) : nullptr) {
+			auto& lightRuntimeData = dirLight->GetLightRuntimeData();
+			lighting.directionalLight = dirLight;
+			lighting.directional.color = lightRuntimeData.diffuse;
+			lighting.directional.intensity = lightRuntimeData.fade;
+			lighting.directional.intensity *= globals::features::linearLighting.GetSunlightScale(dirLight);
+			lighting.directional.alpha = lighting.directional.intensity;
 
-		auto& lightRuntimeData = dirLight->GetLightRuntimeData();
-		lighting.directionalLight = dirLight;
-		lighting.directional.color = lightRuntimeData.diffuse;
-		lighting.directional.intensity = lightRuntimeData.fade;
-		lighting.directional.intensity *= globals::features::linearLighting.GetSunlightScale(dirLight);
-		lighting.directional.alpha = lighting.directional.intensity;
-
-		const auto& direction = dirLight->GetWorldDirection();
-		data.DirLightDirection = { -direction.x, -direction.y, -direction.z, 0.0f };
-		data.DirLightDirection.Normalize();
+			const auto& direction = dirLight->GetWorldDirection();
+			data.DirLightDirection = { -direction.x, -direction.y, -direction.z, 0.0f };
+			data.DirLightDirection.Normalize();
+		}
 
 		data.CameraData = Util::GetCameraData();
 		data.BufferDim = { (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight, 1.0f / (float)globals::game::graphicsState->screenWidth, 1.0f / (float)globals::game::graphicsState->screenHeight };

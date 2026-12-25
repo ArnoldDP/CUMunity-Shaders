@@ -14,6 +14,17 @@
 Texture2D<float> SnowMapTexture : register(t1);
 SamplerState LinearSampler : register(s0);
 
+float WaterFadeAt(float2 worldPosition, float2 windowPosition, float landHeight)
+{
+	float2 cameraRelative = windowPosition + EyeOffset.xy;
+	float2 cellFloor = floor(worldPosition / 4096.0);
+	float2 cellFraction = worldPosition / 4096.0 - cellFloor;
+	int2 waterCell = (int2)(cellFloor - floor((worldPosition - cameraRelative) / 4096.0)) + 2;
+	float waterHeight = SharedData::BlendWaterData(waterCell, cellFraction, landHeight + EyeOffset.z).w;
+	// placed rivers and ponds the cell water misses, traced only where their bed lies under them so they fade from the waterline down
+	return max(smoothstep(-64.0, 8.0, waterHeight - (landHeight + EyeOffset.z)), smoothstep(0.0, 8.0, IceCover::GetPlacedWater(worldPosition, LinearSampler) - landHeight));
+}
+
 float SnowCoverAt(float2 worldPosition, float2 windowPosition, float landHeight, float normalZ)
 {
 	float amount = 0.0;
@@ -22,17 +33,10 @@ float SnowCoverAt(float2 worldPosition, float2 windowPosition, float landHeight,
 		float2 uv = worldPosition * SharedData::snowCoverSettings.mapScale + SharedData::snowCoverSettings.mapOffset;
 		float height = landHeight - SharedData::snowCoverSettings.SnowHeightOffset + (SnowMapTexture.SampleLevel(LinearSampler, uv, 0) - 0.5) * SharedData::snowCoverSettings.mapZscale;
 		float environment = (height + SharedData::snowCoverSettings.SeasonalAltitude) / max(SharedData::snowCoverSettings.BlendSmoothness, 1.0);
-		float timeSnowing = SharedData::snowCoverSettings.TimeSnowing;
-		float weather = timeSnowing * timeSnowing * timeSnowing * max(500.0, SharedData::snowCoverSettings.SnowingDensity) / 500.0;
+		float weather = SharedData::snowCoverSettings.TimeSnowing;
 		weather = clamp(weather * max(SharedData::snowCoverSettings.minAngle, normalZ), -1.0, 1.0);
 
-		float2 cameraRelative = windowPosition + EyeOffset.xy;
-		float2 cellFloor = floor(worldPosition / 4096.0);
-		float2 cellFraction = worldPosition / 4096.0 - cellFloor;
-		int2 waterCell = (int2)(cellFloor - floor((worldPosition - cameraRelative) / 4096.0)) + 2;
-		float waterHeight = SharedData::BlendWaterData(waterCell, cellFraction, landHeight + EyeOffset.z).w;
-		// placed rivers and ponds the cell water misses, traced only where their bed lies under them so they fade from the waterline down
-		float waterFade = max(smoothstep(-64.0, 8.0, waterHeight - (landHeight + EyeOffset.z)), smoothstep(0.0, 8.0, IceCover::GetPlacedWater(worldPosition, LinearSampler) - landHeight));
+		float waterFade = WaterFadeAt(worldPosition, windowPosition, landHeight);
 
 		amount = max(saturate(max(environment, weather)) - waterFade, 0.0) * smoothstep(SharedData::snowCoverSettings.minAngle, SharedData::snowCoverSettings.maxAngle, normalZ);
 	}

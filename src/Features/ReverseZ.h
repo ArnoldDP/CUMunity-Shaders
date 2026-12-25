@@ -5,6 +5,7 @@
 struct ID3D11DepthStencilState;
 struct ID3D11RasterizerState;
 struct ID3D11DepthStencilView;
+struct D3D11_VIEWPORT;
 
 namespace globals
 {
@@ -61,6 +62,8 @@ struct ReverseZ : Feature
 	void ClearSkyDepthBias();
 
 	[[nodiscard]] bool IsReverseDepthView(ID3D11DepthStencilView* a_view) const;
+	/** @brief Reads the immediate context's raster state and viewports as requested, before mirroring; false when the hooks aren't tracking them. */
+	bool GetRequestedRasterization(ID3D11RasterizerState*& a_state, D3D11_VIEWPORT* a_viewports, UINT& a_count) const;
 	[[nodiscard]] ID3D11DepthStencilView* ResolveCubemapFaceDepthView(ID3D11RenderTargetView* a_renderTarget, ID3D11DepthStencilView* a_depthView) const;
 	[[nodiscard]] ID3D11DepthStencilState* GetReversedState(ID3D11DepthStencilState* a_state);
 	[[nodiscard]] ID3D11RasterizerState* GetReversedRasterizerState(ID3D11RasterizerState* a_state, int a_depthBias = 0);

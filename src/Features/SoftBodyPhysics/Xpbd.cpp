@@ -85,8 +85,10 @@ namespace SOMBody::Xpbd
 		// on a worker: the first body built starts it, so picking XPBD later costs the frame nothing
 		void CompileShaders()
 		{
+			// Its entries are listed in .github/configs/runtime-shader-variants.json for the offline shader check
+			constexpr auto path = L"Data\\Shaders\\SoftBodyPhysics\\XPBD.hlsl";
 			const auto compile = [](const char* a_entry) {
-				return static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SoftBodyPhysics\\XPBD.hlsl", {}, "cs_5_0", a_entry));
+				return static_cast<ID3D11ComputeShader*>(Util::CompileShader(path, {}, "cs_5_0", a_entry));
 			};
 			g_shaders.begin = compile("xBegin");
 			g_shaders.pairs = compile("xPairs");

@@ -29,7 +29,7 @@ RWTexture2D<uint> OutPacked7 : register(u7);
 float cortao_loadDepth(int2 pixelCoords)
 {
 	const float depth = SrcDepth[pixelCoords];
-	return abs(depth - 1.0) > 1e-6 ? 1.0 / SharedData::GetScreenDepth(depth) : 0.0;
+	return abs(depth - FrameBuffer::FarPlaneDepth()) > 1e-6 ? 1.0 / SharedData::GetScreenDepth(depth) : 0.0;
 }
 
 float3 cortao_loadNormal(int2 pixelCoords)

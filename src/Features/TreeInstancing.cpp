@@ -1,6 +1,5 @@
 #include "TreeInstancing.h"
 
-#include "Features/HiZOcclusion/LampShadows.h"
 #include "Features/LightLimitFix.h"
 #include "ShaderCache.h"
 #include "State.h"
@@ -114,9 +113,10 @@ namespace
 		Bit(UtilityFlags::GrayscaleMask) | Bit(UtilityFlags::RenderShadowmask) | Bit(UtilityFlags::RenderShadowmaskSpot) |
 		Bit(UtilityFlags::RenderShadowmaskPb) | Bit(UtilityFlags::RenderShadowmaskDpb) | Bit(UtilityFlags::RenderBaseTexture) |
 		Bit(UtilityFlags::LodObject) | Bit(UtilityFlags::LocalMapFogOfWar) | Bit(UtilityFlags::OpaqueEffect) |
-		Bit(UtilityFlags::TruePbr);
+		Bit(UtilityFlags::TruePbr) | Bit(UtilityFlags::SoftBody);
 
 	// Bits that mean a Lighting vertex shader is not the plain tree shader the instanced variant stands in for.
+	// WorldMap shares its bit with SoftBody.
 	constexpr std::uint32_t kLightingRejectedBits =
 		Bit(LightingFlags::Skinned) | Bit(LightingFlags::FurShells) | Bit(LightingFlags::FurShellsDepth) |
 		Bit(LightingFlags::Reflections) | Bit(LightingFlags::WorldMap) | Bit(LightingFlags::TreeInstancing);
@@ -469,12 +469,6 @@ bool TreeInstancing::TryCapture(View a_view, RE::BSRenderPass* a_pass, std::uint
 			return false;
 		}
 	}
-	// Hi-Z's shadow cache records a lamp's or cascade's statics pass by pass and skips the ones its copy holds, so
-	// those passes reach it one at a time. Trees are never in the copy.
-	if (LampShadows::NeedsOwnPass(geometry)) {
-		++stats.shadowCachePasses;
-		return false;
-	}
 
 	CapturePass(a_view, a_pass, a_technique, a_alphaTest, a_renderFlags);
 	return true;
@@ -821,10 +815,25 @@ bool TreeInstancing::OnDrawIndexed(ID3D11DeviceContext* a_context, UINT a_indexC
 		return false;
 	}
 
+	// The rows and the batch constants are bound for this draw alone. Tree Wind binds its wind buffer at VS b3 for
+	// every Lighting and Utility draw and skips the call while its last binding stands, so the slots get back
+	// exactly what they held.
+	winrt::com_ptr<ID3D11ShaderResourceView> savedSRV;
+	winrt::com_ptr<ID3D11Buffer> savedCB;
+	a_context->VSGetShaderResources(kInstanceSlot, 1, savedSRV.put());
+	a_context->VSGetConstantBuffers(kBatchSlot, 1, savedCB.put());
 	batchCB->Update(BatchConstants{ replay.batch->firstRow });
+	auto* srv = instanceBuffer->SRV();
+	auto* cb = batchCB->CB();
+	a_context->VSSetShaderResources(kInstanceSlot, 1, &srv);
+	a_context->VSSetConstantBuffers(kBatchSlot, 1, &cb);
 	a_context->VSSetShader(reinterpret_cast<ID3D11VertexShader*>(replay.vertexShader->shader), nullptr, 0);
 	a_context->DrawIndexedInstanced(a_indexCount, static_cast<UINT>(replay.batch->passes.size()), a_startIndexLocation, a_baseVertexLocation, 0);
 	a_context->VSSetShader(bound.get(), nullptr, 0);
+	auto* restoredSRV = savedSRV.get();
+	auto* restoredCB = savedCB.get();
+	a_context->VSSetShaderResources(kInstanceSlot, 1, &restoredSRV);
+	a_context->VSSetConstantBuffers(kBatchSlot, 1, &restoredCB);
 	replay.drawn = true;
 	return true;
 }
@@ -1010,17 +1019,6 @@ void TreeInstancing::Flush()
 		instanceBuffer->UpdatePartial(instanceData.data(), instanceData.size() * sizeof(Row));
 		frameStats.peakInstances = std::max(frameStats.peakInstances, totalTrees);
 
-		auto* context = globals::d3d::context;
-		winrt::com_ptr<ID3D11ShaderResourceView> savedSRV;
-		winrt::com_ptr<ID3D11Buffer> savedCB;
-		context->VSGetShaderResources(kInstanceSlot, 1, savedSRV.put());
-		context->VSGetConstantBuffers(kBatchSlot, 1, savedCB.put());
-
-		auto* srv = instanceBuffer->SRV();
-		auto* cb = batchCB->CB();
-		context->VSSetShaderResources(kInstanceSlot, 1, &srv);
-		context->VSSetConstantBuffers(kBatchSlot, 1, &cb);
-
 		for (const auto& [batch, vertexShader] : instanced) {
 			ApplyEntryState(batch->key.entry);
 			replay = { batch, vertexShader, false, false };
@@ -1043,11 +1041,6 @@ void TreeInstancing::Flush()
 				ReplayNative(captured[i]);
 			}
 		}
-
-		auto* restoredSRV = savedSRV.get();
-		auto* restoredCB = savedCB.get();
-		context->VSSetShaderResources(kInstanceSlot, 1, &restoredSRV);
-		context->VSSetConstantBuffers(kBatchSlot, 1, &restoredCB);
 	}
 
 	for (auto i : natives) {
@@ -1219,7 +1212,6 @@ void TreeInstancing::DrawDebugSection()
 		row(T(TKEY("skinned_passes"), "Skinned, left alone"), [](const ViewStats& v) { return v.skinnedPasses; });
 		row(T(TKEY("other_geometry_passes"), "Other geometry, left alone"), [](const ViewStats& v) { return v.otherGeometryPasses; });
 		row(T(TKEY("blended_passes"), "Alpha blended, left alone"), [](const ViewStats& v) { return v.blendedPasses; });
-		row(T(TKEY("shadow_cache_passes"), "Left to Hi-Z's shadow cache"), [](const ViewStats& v) { return v.shadowCachePasses; });
 		row(T(TKEY("rejected_passes"), "Shader setup not covered"), [](const ViewStats& v) { return v.rejectedPasses; });
 		row(T(TKEY("rejected_no_shader"), "  no CS shader"), [](const ViewStats& v) { return v.rejectedNoCustomShader; });
 		row(T(TKEY("rejected_forward"), "  drawn forward"), [](const ViewStats& v) { return v.rejectedForward; });

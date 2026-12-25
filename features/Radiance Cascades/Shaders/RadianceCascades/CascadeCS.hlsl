@@ -319,11 +319,9 @@ static const float3 kLuminance = float3(0.2126, 0.7152, 0.0722);
 static const float kParentRingThreshold = 0.25;  // weight of same-surface parents below which the outer ring is read
 static const float kParentRingWeight = 0.5;
 
-// Parent probe pp's merged light toward this direction (the four child directions of `local`, one
-// filtered read each), and its affinity: how much it lies on the plane of, and faces like, the
-// surface at P with normal N.
-void ReadParent(int2 pp, uint2 local, uint parentTile, float2 parentSize, bool traceAmbient, float3 P, float3 N, float viewZ,
-	out float4 sum, out float4 sumMoment, out float4 sumEnv, out float sumShare, out float affinity)
+// Parent probe pp's merged light toward this direction: the four child directions of `local`, one filtered read each.
+void ReadParent(int2 pp, uint2 local, uint parentTile, float2 parentSize, bool traceAmbient,
+	out float4 sum, out float4 sumMoment, out float4 sumEnv, out float sumShare)
 {
 	const float2 parentUV = ((uint2)pp * parentTile + 2 * local + 1) / parentSize;
 	sum = Parent.SampleLevel(samplerLinearClamp, parentUV, 0);
@@ -332,13 +330,20 @@ void ReadParent(int2 pp, uint2 local, uint parentTile, float2 parentSize, bool t
 	[branch] if (traceAmbient)
 		sumEnv = ParentEnv.SampleLevel(samplerLinearClamp, parentUV, 0);
 	sumShare = ParentShare.SampleLevel(samplerLinearClamp, parentUV, 0);
+}
 
+// How much parent probe pp lies on the plane of, and faces like, the surface at P with normal N.
+float ParentAffinity(int2 pp, float3 P, float3 N, float viewZ)
+{
 	const uint2 parentPixel = (uint2)clamp(ProbeCentre((uint2)pp, ProbeSpacing * 2), 0.5, (float2)WorkSize - 0.5);
 	const float4 parentDN = DepthNormal[parentPixel];
 	const float3 parentP = WorkToViewPosition(parentPixel + 0.5, parentDN.x);
 	const float facing = saturate(dot(parentDN.yzw, N));
-	affinity = exp(-abs(dot(parentP - P, N)) / max(viewZ * 0.05, 1.0)) * (facing * facing + 0.02);
+	return exp(-abs(dot(parentP - P, N)) / max(viewZ * 0.05, 1.0)) * (facing * facing + 0.02);
 }
+
+groupshared float4 gNormalTaps[64];
+groupshared float gParentAffinity[256];
 
 float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 {
@@ -362,13 +367,20 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 	return float4(share * weight, weight);
 }
 
-[numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
+[numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID) {
 	const uint tile = TileSize;
 	const uint dirCount = tile * tile;
 	const uint2 probe = dtid.xy / tile;
 	const uint2 local = dtid.xy % tile;
 	const uint j = DirectionIndex(local);
 	const bool inRange = all(probe * ProbeSpacing < WorkSize);
+
+	const uint span = min(tile, 8u);
+	const uint2 slotXY = gtid.xy / span;
+	const uint slot = slotXY.x + slotXY.y * (8u / span);
+	const uint2 inProbe = gtid.xy % span;
+	const uint lane = inProbe.x + inProbe.y * span;
+	const uint lanes = span * span;
 
 	const float2 probePos = clamp(ProbeCentre(probe, ProbeSpacing), 0.5, (float2)WorkSize - 0.5);
 	const uint2 probePixel = (uint2)probePos;
@@ -379,6 +391,40 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 	float3 N = dn.yzw;
 	const float3 P = WorkToViewPosition(probePixel + 0.5, viewZ);
 
+	const bool smoothNormal = ProbeSpacing > kProbeSpacing0 && viewZ > SharedData::CameraData.y && viewZ <= 1e6;
+	[branch] if (smoothNormal && lane < 16)
+	{
+		const float2 offset = (float2(lane & 3, lane >> 2) - 1.5) * (ProbeSpacing * 0.25);
+		const uint2 q = (uint2)clamp(probePos + offset, 0.5, (float2)WorkSize - 0.5);
+		const float4 qdn = DepthNormal[q];
+		const float3 Q = WorkToViewPosition(q + 0.5, qdn.x);
+		const float w = (qdn.x <= 1e6) * exp(-abs(dot(Q - P, dn.yzw)) / max(viewZ * 0.05, 1.0)) * saturate(dot(qdn.yzw, dn.yzw) + 0.5);
+		gNormalTaps[slot * 16 + lane] = float4(qdn.yzw, w);
+	}
+	GroupMemoryBarrierWithGroupSync();
+	[branch] if (smoothNormal)
+	{
+		float3 normalSum = 0;
+		[unroll] for (uint k = 0; k < 16; ++k)
+		{
+			const float4 tap = gNormalTaps[slot * 16 + k];
+			normalSum += tap.w * tap.xyz;
+		}
+		N = dot(normalSum, normalSum) > 1e-8 ? normalize(normalSum) : N;
+	}
+
+	const bool hasParent = CascadeIndex + 1 < CascadeCount;
+	const float2 parentGrid = probePos / (ProbeSpacing * 2) - 0.5;
+	const int2 base = (int2)floor(parentGrid);
+	[branch] if (hasParent)
+	{
+		[loop] for (uint i = lane; i < 16; i += lanes)
+		{
+			const int2 pp = clamp(base + int2(i & 3, i >> 2) - 1, 0, (int2)ParentProbes - 1);
+			gParentAffinity[slot * 16 + i] = ParentAffinity(pp, P, N, viewZ);
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
 
 	if (!inRange) {
 		OutCascade[dtid.xy] = float4(0, 0, 0, 1);
@@ -386,20 +432,6 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 		OutEnv[dtid.xy] = 0.5;
 		OutShare[dtid.xy] = 0;
 		return;
-	}
-	[branch] if (ProbeSpacing > kProbeSpacing0 && viewZ > SharedData::CameraData.y && viewZ <= 1e6)
-	{
-		float3 normalSum = 0;
-		[unroll] for (uint k = 0; k < 16; ++k)
-		{
-			const float2 offset = (float2(k & 3, k >> 2) - 1.5) * (ProbeSpacing * 0.25);
-			const uint2 q = (uint2)clamp(probePos + offset, 0.5, (float2)WorkSize - 0.5);
-			const float4 qdn = DepthNormal[q];
-			const float3 Q = WorkToViewPosition(q + 0.5, qdn.x);
-			const float w = (qdn.x <= 1e6) * exp(-abs(dot(Q - P, dn.yzw)) / max(viewZ * 0.05, 1.0)) * saturate(dot(qdn.yzw, dn.yzw) + 0.5);
-			normalSum += w * qdn.yzw;
-		}
-		N = dot(normalSum, normalSum) > 1e-8 ? normalize(normalSum) : N;
 	}
 
 	const float2 dir = DirectionFromIndex(j, dirCount);
@@ -497,14 +529,12 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 	float4 env = 0.5;
 	float share = 0;
 
-	if (CascadeIndex + 1 < CascadeCount) {
+	if (hasParent) {
 		// Parent probes are twice as far apart and have four directions per direction here.
 		const uint parentTile = tile * 2;
 		float2 parentSize;
 		Parent.GetDimensions(parentSize.x, parentSize.y);
-		float2 parentGrid = probePos / (ProbeSpacing * 2) - 0.5;
-		int2 base = (int2)floor(parentGrid);
-		float2 f = parentGrid - base;
+		const float2 f = parentGrid - base;
 
 		float4 acc = 0;
 		float4 plain = 0;
@@ -520,8 +550,9 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 			const int2 pp = clamp(base + int2(k & 1, k >> 1), 0, (int2)ParentProbes - 1);
 			float w = ((k & 1) ? f.x : 1 - f.x) * ((k >> 1) ? f.y : 1 - f.y);
 			float4 sum, sumMoment, sumEnv;
-			float sumShare, affinity;
-			ReadParent(pp, local, parentTile, parentSize, traceAmbient, P, N, viewZ, sum, sumMoment, sumEnv, sumShare, affinity);
+			float sumShare;
+			ReadParent(pp, local, parentTile, parentSize, traceAmbient, sum, sumMoment, sumEnv, sumShare);
+			const float affinity = gParentAffinity[slot * 16 + 5 + (k & 1) + 4 * (k >> 1)];
 			plain += w * sum;
 			plainMoment += w * sumMoment;
 			plainEnv += w * sumEnv;
@@ -545,8 +576,9 @@ float4 TopEnvironment(float3 P, float3 N, float3 rayStep, uint mask)
 				if (all(offset >= 0 && offset <= 1) || any(pp < 0) || any(pp >= (int2)ParentProbes))
 					continue;
 				float4 sum, sumMoment, sumEnv;
-				float sumShare, affinity;
-				ReadParent(pp, local, parentTile, parentSize, traceAmbient, P, N, viewZ, sum, sumMoment, sumEnv, sumShare, affinity);
+				float sumShare;
+				ReadParent(pp, local, parentTile, parentSize, traceAmbient, sum, sumMoment, sumEnv, sumShare);
+				const float affinity = gParentAffinity[slot * 16 + k];
 				const float2 d = (float2)pp - parentGrid;
 				const float w = kParentRingWeight * rcp(1.0 + dot(d, d)) * affinity;
 				acc += w * sum;

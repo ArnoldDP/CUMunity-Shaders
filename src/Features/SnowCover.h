@@ -37,8 +37,8 @@ private:
 	static constexpr float2 DEFAULT_MAP_MAX = float2(253952.0, -176128.0);
 	static constexpr float DEFAULT_SUMMER_HEIGHT_OFFSET = 20000.0f;
 	static constexpr float DEFAULT_WINTER_HEIGHT_OFFSET = -20000.0f;
-	static constexpr float DEFAULT_SUMMER_SNOW_ALTITUDE = 2000.0f;
-	static constexpr float DEFAULT_WINTER_SNOW_ALTITUDE = -18000.0f;
+	static constexpr float DEFAULT_SUMMER_SNOW_ALTITUDE = 1000.0f;
+	static constexpr float DEFAULT_WINTER_SNOW_ALTITUDE = -19500.0f;
 	static constexpr uint DEFAULT_PEAK_SUMMER_MONTH = 6;
 	static constexpr uint DEFAULT_PEAK_WINTER_MONTH = 0;
 	static constexpr uint32_t FIRST_SRV_SLOT = 38;
@@ -75,6 +75,14 @@ public:
 	std::optional<float> SeasonalSnowMaximum(float a_minX, float a_minY, float a_maxX, float a_maxY, float a_z) const;
 	/** @brief The peak winter month or the one before it. */
 	bool IsPeakWinter() const;
+	/** @brief Whether the Winter Cover master switch is on. */
+	bool IsActive() const { return active.load(std::memory_order_relaxed); }
+	/** @brief Snow line lakes freeze by: the winter line through the ice season, the summer line the rest of the year. */
+	float IceAltitude() const;
+	/** @brief Seasonal snow from 0 to 1 at a world position on the ice snow line, or nothing when Snow Cover is off for this worldspace. */
+	std::optional<float> IceSnowAt(const RE::NiPoint3& a_position) const;
+	/** @brief Upper bound of the ice snow line over a world rectangle at a height, or nothing when Snow Cover is off or the rectangle leaves the map. */
+	std::optional<float> IceSnowMaximum(float a_minX, float a_minY, float a_maxX, float a_maxY, float a_z) const;
 	std::string GetDisplayName() override { return T("feature.snow_cover.name", "Winter Cover"); }
 	std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
@@ -229,6 +237,8 @@ public:
 	void UploadFireMelt();
 	/** @brief Fire list key for a model path: lowercase, backslashes, no meshes prefix. */
 	static std::string GetFireModelKey(std::string_view a_model);
+	/** @brief Reads every fire list json (shipped lists, then the user list) into model key -> melt radius. */
+	static void ReadFireModels(std::unordered_map<std::string, float>& a_models, std::unordered_set<std::string>* a_userModels = nullptr);
 	void LoadFireModels();
 	void SaveUserFire(const std::string& a_model, std::optional<float> a_radius);
 	void DrawFireModels();
@@ -278,6 +288,8 @@ public:
 	void ClearShaderCache() override { ice.ClearShaderCache(); }
 
 	void DrawSettings() override;
+	bool HasDebugSection() const override { return true; }
+	void DrawDebugSection() override;
 
 	void LoadSettings(json& o_json) override;
 	void SaveSettings(json& o_json) override;

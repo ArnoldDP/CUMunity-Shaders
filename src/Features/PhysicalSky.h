@@ -44,11 +44,14 @@ struct PhysicalSky final : public Feature
 	void RestoreDefaultSettings() override;
 	void LoadSettings(json& o_json) override;
 	void SaveSettings(json& o_json) override;
+	json GetSettingMapEntrySchemas() const override;
 
 	/** @brief Whether Physical Sky can run with the current lighting mode and cell settings. */
 	bool IsActive() const;
 	/** @brief Whether Physical Sky rendered this frame. */
 	bool IsRendering() const { return loaded && cbData.enabled; }
+	/** @brief Whether Physical Sky rendered this frame and Sky Sync steers the directional light, not the scene's own. */
+	bool OwnsDirectionalLight() const { return IsRendering() && cbData.directionalLightEnabled; }
 	/** @brief Whether volumetric clouds are enabled and their screen targets have not failed to allocate. */
 	bool VolumetricCloudsEnabled() const { return settings.enableVolumetricClouds && !volumetricScreenResourcesFailed; }
 
@@ -333,7 +336,6 @@ struct PhysicalSky final : public Feature
 		float3 fullMean{};
 		float3 currentMean{};
 		std::string texturePath;  // bound texture the values were measured for
-		bool linearLighting = false;
 	};
 	std::array<MoonPhotometry, 2> moonPhotometry;  // Masser, Secunda
 
@@ -714,6 +716,10 @@ struct PhysicalSky final : public Feature
 	bool EnsureCloudAmbientTransportResources();
 	/** @brief Creates the full-resolution cloud targets on first use; on failure disables volumetric clouds for the session. @return True when they exist. */
 	bool EnsureVolumetricScreenResources();
+	/** @brief Frees the full-resolution cloud targets; EnsureVolumetricScreenResources recreates them. */
+	void ReleaseVolumetricScreenResources();
+	uint32_t volumetricIdleFrames = 0;
+	static constexpr uint32_t kVolumetricIdleReleaseFrames = 600;
 	bool volumetricScreenResourcesFailed = false;
 	/** @brief Clears every cloud output to white transmittance and black luminance. */
 	void ClearVolumetricToNeutral();

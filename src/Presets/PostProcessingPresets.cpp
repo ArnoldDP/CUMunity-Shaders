@@ -121,3 +121,55 @@ bool PostProcessingPresets::WriteBaseline(const std::filesystem::path& packRoot)
 	globals::state->ReapplySettingsLayers();
 	return true;
 }
+
+bool PostProcessingPresets::MigrateLegacyLut(json& document)
+{
+	if (!document.is_object())
+		return false;
+	const auto lutIt = document.find("LUT");
+	if (lutIt == document.end())
+		return false;
+	const json lut = std::move(*lutIt);
+	document.erase(lutIt);
+	if (!lut.is_object())
+		return true;
+
+	const auto settingsIt = lut.find("settings");
+	const json settings = settingsIt != lut.end() && settingsIt->is_object() ? *settingsIt : json::object();
+	const auto pathIt = settings.find("LutPath");
+	std::string path = pathIt != settings.end() && pathIt->is_string() ? pathIt->get<std::string>() : std::string{};
+	const auto enabledIt = lut.find("enabled");
+	const bool enabled = enabledIt == lut.end() ||
+	                     (enabledIt->is_boolean() ? enabledIt->get<bool>() : enabledIt->is_number() && enabledIt->get<double>() != 0.0);
+	// An enabled block without a path drew nothing; a disabled one still switches off a lower layer's LUT.
+	if (enabled && path.empty())
+		return true;
+	const auto strengthIt = settings.find("Strength");
+	const float strength = strengthIt != settings.end() && strengthIt->is_number() ? std::clamp(strengthIt->get<float>(), 0.0f, 1.0f) : 1.0f;
+
+	auto colorGradingIt = document.find("Color Grading and Tone Mapping");
+	if (colorGradingIt == document.end())
+		colorGradingIt = document.emplace("Color Grading and Tone Mapping", json::object()).first;
+	if (!colorGradingIt->is_object())
+		return true;
+	auto settingsNodeIt = colorGradingIt->find("settings");
+	if (settingsNodeIt == colorGradingIt->end())
+		settingsNodeIt = colorGradingIt->emplace("settings", json::object()).first;
+	if (!settingsNodeIt->is_object())
+		return true;
+	if (const auto existing = settingsNodeIt->find("finishingLut"); existing != settingsNodeIt->end() && existing->is_object())
+		if (const auto states = existing->find("states"); states != existing->end() && states->is_array() && !states->empty())
+			return true;
+
+	json state = json::object();
+	state["enabled"] = enabled;
+	state["path"] = std::move(path);
+	state["strength"] = strength;
+	json entry = json::object();
+	entry["value"] = std::move(state);
+	entry["weight"] = 1.0f;
+	json blend = json::object();
+	blend["states"] = json::array({ std::move(entry) });
+	(*settingsNodeIt)["finishingLut"] = std::move(blend);
+	return true;
+}

@@ -39,6 +39,12 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	bool firefly = (particle.Type & ParticleSim::FlagFirefly) != 0;
 	bool gnat = (particle.Type & ParticleSim::FlagGnat) != 0;
 	bool pollen = (particle.Type & ParticleSim::FlagPollen) != 0;
+	bool winged = (particle.Type & ParticleSim::FlagWinged) != 0;
+	bool dragonfly = (particle.Type & ParticleSim::FlagDragonfly) != 0;
+	bool insect = winged || dragonfly;
+	bool bird = (particle.Type & ParticleSim::FlagBird) != 0;
+	bool bat = (particle.Type & ParticleSim::FlagBat) != 0;
+	bool ember = (particle.Type & ParticleSim::FlagEmber) != 0;
 	bool resting = (particle.Type & ParticleSim::FlagResting) != 0;
 	bool floating = (particle.Type & ParticleSim::FlagFloating) != 0;
 
@@ -71,10 +77,19 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	float pixelWorld = 2.0 * centerDepth / max(abs(FrameBuffer::CameraProj[1][1]) * ParticleSim::RenderHeight, 1.0);
 	float minHalfSize = pixelWorld * 0.6;
 	float halfLength = particle.Size;
-	float halfWidth = particle.Size * (needle ? 0.3 : ((fluff || firefly || gnat) ? 1.0 : 0.62));
+	float halfWidth = particle.Size * (needle ? 0.3 : ((fluff || firefly || gnat || insect) ? 1.0 : 0.62));
 	if (firefly) {
 		halfLength *= 6.0;
 		halfWidth *= 6.0;
+	}
+	if (bird) {
+		halfLength = particle.Size * 0.6;
+		halfWidth = particle.Size;
+	}
+	if (winged) {
+		uint species = ParticleSim::WingSpecies(particle.Type, seed);
+		halfWidth = particle.Size * (species == ParticleSim::WingBrownMoth ? 0.65 : 1.0);
+		halfLength = halfWidth * ParticleSim::WingBodyAxis(species).x;
 	}
 	float footprint = saturate(halfLength / minHalfSize) * saturate(halfWidth / minHalfSize);
 	bool highlight = (ParticleSim::LeafFlags & ParticleSim::LeafFlagHighlight) != 0;
@@ -86,7 +101,7 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	halfLength = max(halfLength, minHalfSize);
 	halfWidth = max(halfWidth, minHalfSize);
 	float2 puff = corner;
-	if (fluff || firefly || gnat) {
+	if (fluff || firefly || gnat || insect) {
 		lengthAxis = FrameBuffer::ViewToWorld(float3(1.0, 0.0, 0.0), false);
 		widthAxis = FrameBuffer::ViewToWorld(float3(0.0, 1.0, 0.0), false);
 		normal = -normalize(center);
@@ -110,37 +125,80 @@ VS_OUTPUT LeafVertex(ParticleSim::Particle particle, uint vertexID, uint instanc
 	uint fireflyKind = 0u;
 	float fireflyFlash = 0.0;
 	if (firefly && !highlight) {
-		fireflyFlash = ParticleSim::FireflyFlash(seed, ParticleSim::Hash(asuint(particle.GroundZ)), ParticleSim::Time, fireflyKind);
+		if (ember) {
+			float heat = exp(-particle.Age * particle.Extra.y);
+			float twinkle = 0.72 + 0.28 * sin(particle.Age * 17.0 + seed * 50.0) * sin(particle.Age * 29.3 + yawSeed * 40.0);
+			fireflyFlash = heat * twinkle;
+		} else {
+			fireflyFlash = ParticleSim::FireflyFlash(seed, ParticleSim::Hash(asuint(particle.GroundZ)), ParticleSim::Time, fireflyKind);
+		}
 		float3 motion = particle.Velocity - normal * dot(particle.Velocity, normal);
 		float speed = length(motion);
 		float streak = 0.0;
 		if (speed > 1.0) {
 			lengthAxis = motion / speed;
 			widthAxis = cross(normal, lengthAxis);
-			streak = min(speed * 0.045 / halfLength, 1.2);
+			streak = min(speed * 0.045 / halfLength, ember ? 3.0 : 1.2);
 			halfLength *= 1.0 + streak;
 		}
 		puff = float2(streak, fireflyFlash);
 	}
+	if (insect && !highlight) {
+		float3 travel = dragonfly ? float3(cos(particle.Growth), sin(particle.Growth), 0.0) : particle.Velocity;
+		float3 motion = travel - normal * dot(travel, normal);
+		float speed = length(motion);
+		if (speed > (dragonfly ? 0.05 : 1.0)) {
+			lengthAxis = motion / speed;
+			widthAxis = cross(normal, lengthAxis);
+		}
+		puff = float2(winged ? ParticleSim::WingOpen(particle, seed) : 1.0, 0.0);
+	}
+	if (bird && !highlight) {
+		float planarSpeed = length(particle.Velocity.xy);
+		lengthAxis = planarSpeed > 1e-3 ? float3(particle.Velocity.xy / planarSpeed, 0.0) : float3(1.0, 0.0, 0.0);
+		widthAxis = cross(up, lengthAxis);
+		float3 viewDirection = normalize(center);
+		float3 facingAxis = cross(viewDirection, lengthAxis);
+		float facingLength = length(facingAxis);
+		if (facingLength > 0.2) {
+			facingAxis *= (dot(facingAxis, widthAxis) < 0.0 ? -1.0 : 1.0) / facingLength;
+			widthAxis = normalize(lerp(widthAxis, facingAxis, (1.0 - saturate(abs(viewDirection.z) * 3.0)) * 0.55));
+		}
+		normal = normalize(cross(lengthAxis, widthAxis));
+		float beat = 0.5 + 0.5 * sin(particle.Age * (bat ? lerp(34.0, 40.0, seed) : lerp(20.0, 26.0, seed)) + seed * 40.0);
+		float flapping = (particle.Extra.w > 0.0 && !bat) ? smoothstep(0.6, 0.9, sin(particle.Age * 0.45 + seed * 17.0)) : 1.0;
+		puff = float2(lerp(1.0, lerp(0.55, 1.0, beat), flapping), 0.0);
+	}
 	float3 positionWS = center + lengthAxis * corner.x * halfLength + widthAxis * corner.y * halfWidth;
 
-	float fade = (1.0 - smoothstep(particle.Lifetime - 1.5, particle.Lifetime, particle.Age)) * ((pollen || gnat) ? smoothstep(0.0, 1.0, particle.Age) : 1.0);
+	float fade = (1.0 - smoothstep(particle.Lifetime - 1.5, particle.Lifetime, particle.Age)) * ((pollen || gnat || insect) ? smoothstep(0.0, 1.0, particle.Age) : 1.0);
 	float distance = length(center);
+	float farFade = 1.0 - smoothstep(3500.0, 5000.0, distance);
+	if (bird) {
+		fade = smoothstep(0.0, 3.0, particle.Age) * (1.0 - smoothstep(particle.Lifetime - 3.0, particle.Lifetime, particle.Age));
+		farFade = bat ? 1.0 - smoothstep(2500.0, 4000.0, distance) : 1.0 - smoothstep(9000.0, 12000.0, distance);
+	}
 
 	output.Position = mul(FrameBuffer::CameraViewProj, float4(positionWS, 1.0));
 	output.ViewDepth = output.Position.w;
 	output.TexCoord = corner;
 	output.SphereCoord = puff;
-	output.Color = float4(particle.Color, highlight ? 1.0 : particle.Opacity * fade * footprint * smoothstep(8.0, 48.0, output.Position.w) * (1.0 - smoothstep(3500.0, 5000.0, distance)));
+	output.Color = float4(particle.Color, highlight ? 1.0 : particle.Opacity * fade * footprint * smoothstep(8.0, 48.0, output.Position.w) * farFade);
 	if (firefly && !highlight) {
 		float3 tint = fireflyKind == 2u ? float3(0.35, 1.0, 0.6) * 2.4 : particle.Color;
 		float fadeInOut = smoothstep(0.0, 1.5, particle.Age) * (1.0 - smoothstep(particle.Lifetime - 1.5, particle.Lifetime, particle.Age));
 		output.Color = float4(tint * (0.02 + fireflyFlash) * ParticleSim::FireflyParams.x, fadeInOut * footprint * (1.0 - smoothstep(3500.0, 5000.0, distance)));
+		if (ember) {
+			float heat = exp(-particle.Age * particle.Extra.y);
+			float3 blackbody = heat > 0.5 ? lerp(float3(1.0, 0.38, 0.07), float3(1.0, 0.7, 0.34), heat * 2.0 - 1.0) : lerp(float3(0.9, 0.1, 0.01), float3(1.0, 0.38, 0.07), heat * 2.0);
+			float burnOut = 1.0 - smoothstep(particle.Lifetime - 0.3, particle.Lifetime, particle.Age);
+			output.Color = float4(particle.Color.x * blackbody * heat * fireflyFlash, smoothstep(0.0, 0.1, particle.Age) * burnOut * footprint * (1.0 - smoothstep(2500.0, 4000.0, distance)));
+		}
 	}
 	output.WorldPosition = positionWS;
 	output.Type = particle.Type;
 	output.Seed = seed;
-	output.Softness = (firefly && !highlight) ? 2.0 : 0.4;
+	output.Softness = (firefly && !highlight) ? 2.0 : (bird ? 40.0 : 0.4);
 	output.Normal = normal;
 	output.FogParam = GetFogParam(positionWS);
 	return output;

@@ -86,6 +86,9 @@ public:
 	/** @brief 1 when this frame's sunlight was rebuilt from night colours, else 0, so light grading can follow it. */
 	float GetLightNightWeight() const { return lightNightWeight; }
 
+	/** @brief Scale OnSkyUpdateColors applies to the sunlight colour this frame; 1 while the feature leaves it alone. */
+	float GetSunlightFactor() const { return settings.Enabled && active ? GetLightFactor(settings.DimSunlightUnderHorizon) : 1.0f; }
+
 	/** @brief Installs rendering hooks and detects conflicting mods after plugin load. */
 	virtual void PostPostLoad() override;
 	/** @brief Checks for conflicting ESP files after game data is loaded. */
@@ -223,11 +226,11 @@ private:
 	RE::TESObjectCELL* currentCell = nullptr;
 	bool currentCellInterior = false;
 	RE::TESWorldSpace* currentCellWorldspace = nullptr;
-	bool worldspaceDisabled = false;                  // currentCellWorldspace is in DisabledWorldspaces
-	std::atomic<bool> interiorCelestialsRequested{ false };
-	mutable std::mutex worldspaceListMutex;           // settings.DisabledWorldspaces: edited on the render thread, read on the main thread
-	std::atomic<bool> worldspaceListChanged{ true };  // DisabledWorldspaces changed, so Update checks it again
-	bool active = false;                              // the last Update steered the light, so the colour hooks may apply its state
+	bool worldspaceDisabled = false;                         // currentCellWorldspace is in DisabledWorldspaces
+	mutable std::mutex worldspaceListMutex;                  // settings.DisabledWorldspaces: edited on the render thread, read on the main thread
+	std::atomic<bool> worldspaceListChanged{ true };         // DisabledWorldspaces changed, so Update checks it again
+	std::atomic<bool> interiorCelestialsRequested{ false };  // Physical Sky renders this interior, so Update prepares sun and moon directions without steering the light
+	bool active = false;                                     // the last Update steered the light, so the colour hooks may apply its state
 	float sunAngle = 90.0f;
 	float currentSkyRotation = D3D11_FLOAT32_MAX;
 	float cellNorthRotation = 0.0f;

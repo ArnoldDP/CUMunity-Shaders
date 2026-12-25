@@ -12,8 +12,10 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/ExtendedHorizon.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
+#include "Features/EyeShading.h"
 #include "Features/FurShells.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
@@ -23,7 +25,6 @@
 #include "Features/HairSpecular.h"
 #include "Features/HeatHaze.h"
 #include "Features/HiZOcclusion.h"
-#include "Features/HorizonFix.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
@@ -35,14 +36,16 @@
 #include "Features/ParticleSim.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
+#include "Features/PhysicalWater.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralLightning.h"
 #include "Features/ProceduralNightSky.h"
+#include "Features/ProceduralSun.h"
+#include "Features/RadianceCascades.h"
+#include "Features/RadianceReflections.h"
 #include "Features/RainRefraction.h"
 #include "Features/Rainbows.h"
 #include "Features/ReverseZ.h"
-#include "Features/RadianceCascades.h"
-#include "Features/RadianceReflections.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
@@ -50,10 +53,12 @@
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
 #include "Features/SnowDeformation.h"
+#include "Features/SoftBody.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
 #include "Features/TerrainShadows.h"
+#include "Features/TreeWind.h"
 #include "Features/TerrainVariation.h"
 #include "Features/TreeInstancing.h"
 #include "Features/UnifiedWater.h"
@@ -63,8 +68,6 @@
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterCustomization.h"
-#include "Features/PhysicalWater.h"
-#include "Features/EyeShading.h"
 #include "Features/WaterEffects.h"
 #include "Features/WetnessEffects.h"
 #include "Features/WindFeature.h"
@@ -266,8 +269,9 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::effects11,
 		&globals::features::rainRefraction,
 		&globals::features::unifiedWater,
-		&globals::features::horizonFix,
+		&globals::features::extendedHorizon,
 		&globals::features::lightBleedFix,
+		&globals::features::treeWind,
 		&globals::features::wind,
 		&globals::features::exponentialHeightFog,
 		&globals::features::hdrDisplay,
@@ -278,12 +282,14 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::particleSim,
 		&globals::features::proceduralLightning,
 		&globals::features::proceduralNightSky,
+		&globals::features::proceduralSun,
 		&globals::features::heatHaze,
 		&globals::features::rainbows,
 		&globals::features::cameraFX,
 		&globals::features::capsuleShadows,
 		&globals::features::hairBacklighting,
 		&globals::features::nightEye,
+		&globals::features::softBody,  // before Fur Shells, whose geometry hooks must wrap Soft Body's
 		&globals::features::furShells,
 		&globals::features::detailMaps,
 		&globals::features::landscapeSeams,
@@ -306,22 +312,6 @@ namespace
 				filtered.push_back(feature);
 		return filtered;
 	}
-}
-
-void Feature::ApplyPreShadowMapsHooks()
-{
-	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPreShadowMapsHook(); });
-	for (auto* feature : features)
-		if (feature->loaded)
-			feature->PreShadowMaps();
-}
-
-void Feature::ApplyPostShadowMapsHooks()
-{
-	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPostShadowMapsHook(); });
-	for (auto* feature : features)
-		if (feature->loaded)
-			feature->PostShadowMaps();
 }
 
 void Feature::ApplyDrawHooks()
@@ -353,6 +343,15 @@ Feature* Feature::FindFeatureByShortName(const std::string& shortName)
 
 	const auto it = featuresByShortName.find(shortName);
 	return it != featuresByShortName.end() && it->second->loaded ? it->second : nullptr;
+}
+
+Feature* Feature::FindAnyFeatureByShortName(const std::string& shortName)
+{
+	for (auto* feature : GetFeatureList()) {
+		if (feature && feature->GetShortName() == shortName)
+			return feature;
+	}
+	return nullptr;
 }
 
 std::vector<std::string> Feature::GetLoadedFeatureNames()

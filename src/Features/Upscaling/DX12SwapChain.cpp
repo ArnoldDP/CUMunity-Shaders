@@ -3,6 +3,7 @@
 #include <FidelityFX/api/include/dx12/ffx_api_dx12.hpp>
 #include <dxgi1_6.h>
 
+#include "../../State.h"
 #include "../HDRDisplay.h"
 #include "../ScreenshotFeature.h"
 #include "../Upscaling.h"
@@ -229,6 +230,8 @@ HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 	if (presenting && lastPresentWasLoadingScreen && worldRendered && ui) {
 		const auto fader = ui->GetMenu<RE::FaderMenu>();
 		if (fader && fader->GetRuntimeData().isActive) {
+			// The departing world can reach the proxy before the destination's black fade is drawn,
+			// so clear that frame and keep frame generation from interpolating towards it.
 			constexpr float black[4]{ 0.0f, 0.0f, 0.0f, 1.0f };
 			d3d11Context->ClearRenderTargetView(swapChainBufferWrapped->rtv, black);
 			upscaling.frameGenerationPrepared = false;

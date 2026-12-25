@@ -11,7 +11,6 @@
 #include "PostProcessing/Composite.h"
 #include "PostProcessing/DoF.h"
 #include "PostProcessing/HistogramAutoExposure.h"
-#include "PostProcessing/LUT.h"
 #include "PostProcessing/LensFlare.h"
 #include "PostProcessing/LocalExposure.h"
 #include "PostProcessing/MotionBlur.h"
@@ -117,7 +116,6 @@ struct PostProcessing : Feature
 		PhysicalLens,
 		Composite,
 		ColorGrading,
-		LUT,
 		SplitTone,
 		ArnoldSharpen,
 		OrtonGlow,

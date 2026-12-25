@@ -217,6 +217,12 @@ RainRefraction::PerFrame RainRefraction::GetCommonBufferData()
 	if (!perFrameCacheChecker.IsNewFrame())
 		return perFrameCache;
 
+	if (backgroundTexture && ++backgroundIdleFrames > kBackgroundIdleReleaseFrames) {
+		ID3D11ShaderResourceView* none = nullptr;
+		globals::d3d::context->PSSetShaderResources(kBackgroundSlot, 1, &none);
+		backgroundTexture.reset();
+	}
+
 	PerFrame data{
 		.Enable = settings.Enable,
 		.MotionStretch = settings.MotionStretch,
@@ -394,6 +400,7 @@ void RainRefraction::CaptureBackground()
 
 	D3D11_TEXTURE2D_DESC mainDesc{};
 	REX::W32::AsReal(main.texture)->GetDesc(&mainDesc);
+	backgroundIdleFrames = 0;
 	if (!EnsureBackgroundResources(std::max((mainDesc.Width + 1) / 2, 1u), std::max((mainDesc.Height + 1) / 2, 1u)))
 		return;
 

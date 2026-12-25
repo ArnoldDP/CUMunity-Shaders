@@ -1,6 +1,7 @@
 #include "SceneSettingsOverwrites.h"
 
 #include "Feature.h"
+#include "Presets/PostProcessingPresets.h"
 #include "Utils/FileSystem.h"
 
 #include <algorithm>
@@ -218,8 +219,17 @@ namespace SceneSettingsOverwrites
 			return false;
 		}
 
+		json migratedData;
+		const json* entrySource = &data;
+		if (featureShortName == PostProcessingPresets::kFeatureShortName && data.contains("LUT")) {
+			migratedData = data;
+			PostProcessingPresets::MigrateLegacyLut(migratedData);
+			entrySource = &migratedData;
+			logger::info("[SceneSettings] Overwrite '{}': removed LUT effect read as the Color Grading finishing LUT", Util::PathHelpers::ToUtf8(filePath));
+		}
+
 		bool foundAny = false;
-		CollectOverwriteEntries(data, {}, [&](const auto& settingPath, const auto& key, const auto& value) {
+		CollectOverwriteEntries(*entrySource, {}, [&](const auto& settingPath, const auto& key, const auto& value) {
 			json parsedValue = value;
 			WidenParsedIntegerToFloat(featureShortName, settingPath, key, parsedValue);
 			if (!ValidateSceneSettingEntry("Overwrite", allowedType, featureShortName, settingPath, key, parsedValue,

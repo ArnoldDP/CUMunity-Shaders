@@ -69,7 +69,7 @@ namespace IceCover
 
 	// break map packs the minute a spot broke in the high 24 bits and the hit strength in the low 8
 	Texture2D<uint> BreakMap : register(t75);
-	// baked at load: slice 0 shard centre offset, edge distance and random, slice 1 shore noise in y, slice 2 ice haze and normal xy, slice 3 distance to the crack centre lines, their strength and the way to them
+	// baked at load: slice 0 shard centre offset, edge distance and random, slice 1 ice normal in xz, shore noise in y and ao in w, slice 2 ice albedo and roughness, slice 3 distance to the crack centre lines, their strength and the way to them
 	Texture2DArray<float4> DetailMap : register(t48);
 
 	// fast reaches keep this much of the shelf, matches FastShelf in IceCover.cpp
@@ -97,10 +97,6 @@ namespace IceCover
 	static const float LevelFull = 1.0;
 	static const float LevelFade = 4.0;
 	static const float OpenFraction = 0.5;
-	// past the last mip, so a sample returns the texture average
-	static const float MeanLevel = 16.0;
-
-	static const float3 BodyColor = float3(0.02, 0.035, 0.045);
 	static const float3 SkinColor = float3(0.012, 0.02, 0.026);
 	static const float3 FractureColor = float3(0.88, 0.94, 0.98);
 	static const float3 WallColor = float3(0.10, 0.16, 0.18);
@@ -113,8 +109,6 @@ namespace IceCover
 	static const float2 WindDirection = float2(0.6, 0.8);
 
 	static const float IceF0 = 0.018;
-	static const float IceRoughness = 0.04;
-	static const float NormalStrength = 0.2;
 
 	static const float Thickness = 6.0;
 	static const float Freeboard = 0.6;
@@ -130,11 +124,6 @@ namespace IceCover
 	static const uint DeepBubbleSalt = 0x3C91;
 	static const float DeepBubbleChance = 0.05;
 	static const float DeepBubbleStrength = 0.3;
-	static const float StreakDepth = 4.0;
-	static const float2 StreakScale = float2(1.0 / 700.0, 1.0 / 220.0);
-	static const float StreakLimit = 0.08;
-	static const float StreakSoftness = 0.1;
-	static const float StreakStrength = 0.25;
 
 	static const float ShardTileSize = 256.0;
 	static const float ShardTexels = 1024.0;
@@ -466,14 +455,10 @@ namespace IceCover
 	// clear ice, old cracks, streaks and bubbles sit inside the sheet
 	void AddSheet(inout Surface surface, float2 position, float2 parallax, float footprint, float thin, SamplerState wrapSampler)
 	{
-		const float2 across = float2(-WindDirection.y, WindDirection.x);
 		const float oldCrack = GetOldCrack(position + parallax * OldCrackDepth, footprint, wrapSampler);
-		const float2 deep = position + parallax * StreakDepth;
-		const float haze = DetailMap.Sample(wrapSampler, float3(float2(dot(deep, WindDirection), dot(deep, across)) * StreakScale, 2.0)).x - DetailMap.SampleLevel(wrapSampler, float3(0.0, 0.0, 2.0), MeanLevel).x;
-		const float streak = smoothstep(StreakLimit, StreakLimit + StreakSoftness, haze);
 		const float bubbles = Speck((position + parallax * BubbleDepth) / BubbleCell, 0, BubbleChance, 0.06, 0.2, max(footprint / BubbleCell, 1e-4));
 		const float deepBubbles = Speck((position + parallax * DeepBubbleDepth) / DeepBubbleCell, DeepBubbleSalt, DeepBubbleChance, 0.05, 0.16, max(footprint / DeepBubbleCell, 1e-4));
-		surface.inner = saturate(oldCrack * OldCrackStrength + streak * StreakStrength + bubbles * BubbleStrength + deepBubbles * DeepBubbleStrength);
+		surface.inner = saturate(oldCrack * OldCrackStrength + bubbles * BubbleStrength + deepBubbles * DeepBubbleStrength);
 		surface.alpha = lerp(SharedData::iceCoverSettings.Opacity, 1.0, surface.inner) * lerp(1.0, ThinOpacity, thin);
 	}
 
@@ -491,7 +476,7 @@ namespace IceCover
 	static const float FreezeSnowAmount = 0.5;
 	static const float SeaHeightTolerance = 1.0;
 
-	// seasonal snow at a point, filtered as SnowCover::SeasonalSnowAt reads the map so the cpu and the shader freeze the same water
+	// ice snow line at a point, filtered as SnowCover::IceSnowAt reads the map so the cpu and the shader freeze the same water
 	float GetSeasonalSnow(float3 position)
 	{
 		uint width, height;
@@ -504,7 +489,7 @@ namespace IceCover
 		const float top = lerp(FarSnowMap.Load(int3(corner, 0)), FarSnowMap.Load(int3(next.x, corner.y, 0)), f.x);
 		const float bottom = lerp(FarSnowMap.Load(int3(corner.x, next.y, 0)), FarSnowMap.Load(int3(next, 0)), f.x);
 		const float map = lerp(top, bottom, f.y);
-		return (position.z - SharedData::snowCoverSettings.SnowHeightOffset + (map - 0.5) * SharedData::snowCoverSettings.mapZscale + SharedData::snowCoverSettings.SeasonalAltitude) / SharedData::snowCoverSettings.BlendSmoothness;
+		return (position.z - SharedData::snowCoverSettings.SnowHeightOffset + (map - 0.5) * SharedData::snowCoverSettings.mapZscale + SharedData::iceCoverSettings.IceAltitude) / SharedData::snowCoverSettings.BlendSmoothness;
 	}
 
 	// distant water frozen by the same seasonal snow line as the lakes, with the same sheet
@@ -627,11 +612,12 @@ namespace IceCover
 		[branch] if (alpha <= 0.0)
 			return;
 
-		const float4 iceDetail = DetailMap.Sample(wrapSampler, float3(surface.position / IceTileSize, 2.0));
-		const float haze = iceDetail.x;
+		const float3 iceUV = float3(surface.position / IceTileSize, 2.0);
+		const float4 iceSurface = DetailMap.Sample(wrapSampler, iceUV);
+		const float4 iceNormal = DetailMap.Sample(wrapSampler, iceUV - float3(0.0, 0.0, 1.0));
 		const float3 fracture = ColorManagement::SRGBToWorking(FractureColor);
 
-		float3 albedo = ColorManagement::SRGBToWorking(BodyColor) * lerp(0.9, 1.1, haze);
+		float3 albedo = ColorManagement::SRGBToWorking(iceSurface.rgb);
 		albedo = lerp(albedo, ColorManagement::SRGBToWorking(SkinColor), surface.skin);
 		albedo = lerp(albedo, fracture, surface.inner);
 		albedo = lerp(albedo, fracture * CrackBrightness, surface.crack);
@@ -640,13 +626,13 @@ namespace IceCover
 		const float3 wall = lerp(ColorManagement::SRGBToWorking(WallColor), ColorManagement::SRGBToWorking(SubmergedColor), saturate(surface.wallDepth * 4.0));
 		albedo = lerp(albedo, wall, saturate(surface.wall * 4.0));
 
-		const float roughness = lerp(IceRoughness, 0.2, haze * 0.3 + surface.crack * 0.5);
-		const float2 normalTS = iceDetail.zw * 2.0 - 1.0;
-		const float3 normal = normalize(float3(normalTS * NormalStrength * (1.0 - surface.skin) + surface.tilt, 1.0));
+		const float roughness = lerp(max(iceSurface.w, 0.02), 0.2, surface.crack * 0.5);
+		const float2 normalTS = iceNormal.xz * 2.0 - 1.0;
+		const float3 normal = normalize(float3(normalTS * (1.0 - surface.skin) + surface.tilt, 1.0));
 		const float3 lightDirection = SharedData::DirLightDirection.xyz;
 		const float3 halfVector = normalize(lightDirection - viewDirection);
 		const float3 sun = ShadowSampling::GetDirectionalLighting() * dirShadow;
-		const float3 ambient = ColorManagement::SceneColor::ScaleByLinear(ShadowSampling::GetAmbientLighting(positionMS), skyVisibility);
+		const float3 ambient = ColorManagement::SceneColor::ScaleByLinear(ShadowSampling::GetAmbientLighting(positionMS), skyVisibility * iceNormal.w);
 		const float NdotL = saturate(dot(normal, lightDirection));
 		const float NdotV = max(dot(normal, -viewDirection), 1e-2);
 		const float NdotH = saturate(dot(normal, halfVector));

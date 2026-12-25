@@ -20,6 +20,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 namespace
 {
 	constexpr float kScanInterval = 0.5f;
+	constexpr uint32_t kSceneCopyIdleFrames = 600;
 	constexpr uint32_t kMaxClassificationsPerScan = 64;
 	constexpr float kMinRadius = 8.0f;
 	constexpr float kMaxRadius = 64.0f;
@@ -404,6 +405,8 @@ float HeatHaze::GetNearestFireDistance() const
 
 void HeatHaze::Prepass()
 {
+	if (sceneCopy && globals::state->frameCount - lastRenderedFrame > kSceneCopyIdleFrames)
+		sceneCopy.reset();
 	plumeCount = 0;
 	if (!settings.Enabled || settings.Strength <= 0.0f || globals::state->isLoadingMenuOpen) {
 		fires.clear();

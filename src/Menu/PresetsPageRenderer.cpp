@@ -93,12 +93,13 @@ namespace
 
 	bool CanApplyPack(const UnifiedPresetCatalog::PackInfo& pack)
 	{
-		return pack.valid && (pack.hasEffects11 || pack.hasCSPresets || pack.hasBaseline || pack.hasFormEdits);
+		return pack.valid && (pack.hasEffects11 || pack.hasCSPresets || pack.hasBaseline || pack.hasFormEdits) &&
+		       !UnifiedPresetCatalog::GetSingleton().ConflictsWithActivePack(pack.id);
 	}
 
 	void ApplyPack(const UnifiedPresetCatalog::PackInfo& pack)
 	{
-		if (UnifiedPresetCatalog::GetSingleton().ApplyPack(pack.id, true))
+		if (UnifiedPresetCatalog::GetSingleton().ApplyPack(pack.id, true, true))
 			logger::info("[Presets] Applied pack '{}'", pack.id);
 	}
 
@@ -109,19 +110,22 @@ namespace
 	/** @brief Applies the pack, first asking for confirmation when its compatibility check found problems. */
 	void RequestApplyPack(const UnifiedPresetCatalog::PackInfo& pack)
 	{
-		if (!pack.compat.HasIssues()) {
+		const auto conflicts = UnifiedPresetCatalog::GetSingleton().GetConflictingPacks(pack.id);
+		if (!pack.compat.HasIssues() && conflicts.empty()) {
 			ApplyPack(pack);
 			return;
 		}
 		std::string message;
-		for (const auto* line : { &pack.compat.versionMessage, &pack.compat.featuresMessage }) {
+		for (const auto* line : { &pack.compat.versionMessage, &pack.compat.featuresMessage, &pack.compat.unavailableMessage }) {
 			if (!line->empty())
 				message += *line + "\n";
 		}
-		message += T("menu.presets.compat_apply_anyway", "Apply it anyway?");
+		if (!conflicts.empty())
+			message += UnifiedPresetCatalog::GetSingleton().DescribeConflicts(conflicts);
+		message += T("menu.presets.compat_apply_anyway", "Apply it now?");
 
 		pendingApplyPackId = pack.id;
-		applyConfirmation.title = T("menu.presets.compat_apply_title", "Compatibility warning");
+		applyConfirmation.title = T("menu.presets.compat_apply_title", "Before you apply");
 		applyConfirmation.message = std::move(message);
 		applyConfirmation.confirmLabel = T("menu.presets.apply", "Apply Preset");
 		applyConfirmation.cancelLabel = T("ui.cancel", "Cancel");
@@ -363,7 +367,7 @@ namespace
 	void DrawPackActions(UnifiedPresetCatalog& catalog, const UnifiedPresetCatalog::PackInfo& pack)
 	{
 		const auto& theme = globals::menu->GetTheme();
-		const bool packActive = catalog.GetActivePackId() == pack.id;
+		const bool packActive = catalog.IsScenePackEnabled(pack.id);
 		const bool baselineEnabled = catalog.IsBaselineEnabled(pack.id);
 
 		// Each button after the first wraps to a new row when the pane is too narrow to hold it.
@@ -390,9 +394,9 @@ namespace
 			const char* disableLabel = T("menu.presets.disable", "Disable Preset");
 			BrowserUI::SameLineIfFits(MeasureButtonWidth(disableLabel));
 			if (Util::Button(disableLabel))
-				catalog.DisableActivePack();
-			Util::AddTooltip(T("menu.presets.disable_tooltip",
-				"Turns this preset off. Scene settings and form edits fall back to your own, its Baseline settings are removed, and an Effects 11 preset switches to Vanilla."));
+				catalog.DisablePack(pack.id);
+			Util::AddTooltip(T("menu.presets.disable_stacked_tooltip",
+				"Turns this preset off. Its scene settings and form edits are removed, leaving your own and those of the other enabled presets, its Baseline settings are removed, and an Effects 11 preset switches to Vanilla."));
 		}
 
 		if (packActive || baselineEnabled) {
@@ -578,10 +582,12 @@ void PresetsPageRenderer::RenderList(float width)
 			continue;
 		auto& pack = *packPtr;
 		const bool selected = selectedPackId == pack.id;
-		const bool isActive = catalog.GetActivePackId() == pack.id || catalog.IsBaselineEnabled(pack.id);
+		const bool isActive = catalog.IsScenePackEnabled(pack.id) || catalog.IsBaselineEnabled(pack.id);
 		const auto& compat = pack.compat;
 		const int warnLines = (compat.versionGap != PresetCompatibility::VersionGap::None ? 1 : 0) +
+		                      (!compat.hostMessageCompact.empty() ? 1 : 0) +
 		                      (!compat.featuresMessage.empty() ? 1 : 0) +
+		                      (!compat.unavailableMessage.empty() ? 1 : 0) +
 		                      (!compat.pluginsMessage.empty() ? 1 : 0);
 		const float textLines = 2.0f + static_cast<float>(warnLines);
 		const float textBlockH = ImGui::GetTextLineHeightWithSpacing() * textLines;
@@ -777,6 +783,17 @@ void PresetsPageRenderer::RenderDetail()
 					Util::AddTooltip(T("menu.presets.nexus_link_tooltip", "Open this preset's Nexus Mods page."));
 				}
 				PresetCompatibility::DrawWarnings(pack->compat, false);
+				if (catalog.ConflictsWithActivePack(pack->id))
+					Util::Text::WrappedWarning("%s", T("menu.presets.conflict_active", "Cannot be applied: it sets values the active preset sets differently."));
+				else if (!catalog.IsScenePackEnabled(pack->id) && !catalog.IsBaselineEnabled(pack->id)) {
+					const auto conflicts = catalog.GetConflictingPacks(pack->id);
+					if (!conflicts.empty()) {
+						Util::Text::WrappedWarning("%s", T("menu.presets.conflict_disabled", "Enabling this preset will disable:"));
+						for (const auto& id : conflicts)
+							if (const auto* other = catalog.FindPack(id))
+								ImGui::BulletText("%s", other->name.c_str());
+					}
+				}
 			}
 
 			if (!badgesBesideTitle && badgesWidth > 0.0f) {
@@ -815,8 +832,11 @@ void PresetsPageRenderer::RenderDetail()
 
 	if (pack->hasCSPresets) {
 		ImGui::Spacing();
-		ImGui::TextDisabled("%s", T("menu.presets.cs_layer_note",
-									  "Applying makes this pack's CS Presets the active scene layer, replacing the previous pack's."));
+		ImGui::TextDisabled("%s", pack->IsPipelineNeutral() ?
+									  T("menu.presets.cs_stack_note",
+										  "Applying adds this pack's CS Presets to the scene layer alongside the active preset. Presets that set the same settings differently are disabled first.") :
+									  T("menu.presets.cs_layer_note",
+										  "Applying makes this pack's CS Presets the active scene layer, replacing the previous pack's."));
 	}
 
 	if (pack->hasBaseline)

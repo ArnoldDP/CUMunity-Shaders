@@ -105,7 +105,7 @@ namespace Util::Moon
 		if (!moon || !moon->root)
 			return { 0.0f, 0.0f, 1.0f };
 
-		auto dir = moon->root->world.rotate.GetVectorY();
+		auto dir = GetFacingAxis(moon->root->world.rotate);
 		dir.Unitize();
 		return dir;
 	}

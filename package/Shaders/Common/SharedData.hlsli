@@ -78,19 +78,14 @@ namespace SharedData
 		bool EnableHeightBlending;
 		bool EnableShadows;
 		bool EnableParallaxWarpingFix;
-		float ParallaxQuality;
-		bool EnableNormalMapShadows;
-
-		float NormalMapShadowHeightScale;
-		float NormalMapShadowLength;
-		float NormalMapShadowHardness;
-		uint HeightMapShadowMode;
+		uint2 pad0;
 	};
 
 	struct CubemapCreatorSettings
 	{
 		uint Enabled;
-		float3 pad0;
+		uint EnabledSSR;
+		uint2 pad0;
 
 		float4 CubemapColor;
 	};
@@ -122,7 +117,7 @@ namespace SharedData
 		float LocalShadowFilterRadius;
 		float LocalShadowTexelSize;
 		uint ContactShadowSubSamples;
-		float pad1;
+		uint pad1;
 	};
 
 	struct WetnessEffectsSettings
@@ -495,9 +490,9 @@ namespace SharedData
 		float volumetricLocalLightScatteringIntensity;
 		float volumetricFogNoiseScale;
 		float volumetricFogNoiseThreshold;
-		float pad3;
+		float valleyMistDensity;
 		float3 volumetricFogNoiseVelocity;
-		float pad0;
+		float valleyMistThickness;
 		uint useVanillaFogSettings;
 		float vanillaFogMaxOpacity;
 		float vanillaFogDensity;
@@ -505,7 +500,7 @@ namespace SharedData
 		float vanillaFogFar;
 		float vanillaFogPower;
 		float vanillaFogStrength;
-		float pad4;
+		float valleyMistDepth;
 		float4 vanillaFogNearColor;
 		float4 vanillaFogFarColor;
 		float fogLightingInfluence;
@@ -515,7 +510,7 @@ namespace SharedData
 		float4 originalFogColorOverride;
 		float interiorFogStrength;
 		float interiorFogBrightness;
-		float2 pad5;
+		float2 valleyMistHeightRange;
 		float4 interiorFogTint;
 	};
 
@@ -528,7 +523,6 @@ namespace SharedData
 		uint EnableHorizonOcclusion;
 		uint3 pad;
 	};
-
 
 	struct SkinData
 	{
@@ -622,7 +616,7 @@ namespace SharedData
 		float2 pad0;
 	};
 
-	struct HorizonFixSettings
+	struct ExtendedHorizonSettings
 	{
 		float farWaterDistance;
 		float3 pad;
@@ -820,7 +814,7 @@ namespace SharedData
 		uint LandSize;
 		uint FarIce;
 		float SeaHeight;
-		float pad;
+		float IceAltitude;
 
 		uint4 ValidBlocks[2];
 
@@ -862,6 +856,30 @@ namespace SharedData
 		float2 Pad0;
 	};
 
+	struct ProceduralSunSettings
+	{
+		uint enabled;
+		float sunDiskCos;
+		float diskIntensity;
+		float edgeSoftness;
+
+		uint haloEnabled;
+		float sunHaloCos;
+		float haloIntensity;
+		float haloFalloff;
+
+		float cloudOcclusionStrength;
+		float sunQuadModelRadius;
+		float2 pad0;
+	};
+
+	struct SoftBodySettings
+	{
+		float PressureBlanch;  // 0 .. 1: how pale fully pressed skin turns
+		uint DebugView;        // 0 off, 1 pressure, 2 stretch, 3 curve weight
+		float2 pad;
+	};
+
 	cbuffer FeatureData : register(b6)
 	{
 		GrassLightingSettings grassLightingSettings;
@@ -886,7 +904,7 @@ namespace SharedData
 		VanillaFresnelSettings vanillaFresnelSettings;
 		SnowCoverSettings snowCoverSettings;
 		VolumetricLightingSettings volumetricLightingSettings;
-		HorizonFixSettings horizonFixSettings;
+		ExtendedHorizonSettings extendedHorizonSettings;
 		HairBacklightingSettings hairBacklightingSettings;
 		RainRefractionSettings rainRefractionSettings;
 		NightEyeSettings nightEyeSettings;
@@ -900,6 +918,8 @@ namespace SharedData
 		WaterEffectsSettings waterEffectsSettings;
 		RadianceCascadesSettings radianceCascadesSettings;
 		PhysicalWaterSettings physicalWaterSettings;
+		SoftBodySettings softBodySettings;
+		ProceduralSunSettings proceduralSunSettings;
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);

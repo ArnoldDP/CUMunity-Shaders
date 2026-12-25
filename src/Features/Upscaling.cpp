@@ -2,6 +2,7 @@
 
 #include "../I18n/I18n.h"
 #include "Deferred.h"
+#include "Effects11.h"
 #include "HDRDisplay.h"
 #include "Hooks.h"
 #include "RenderDoc.h"
@@ -1865,6 +1866,9 @@ void Upscaling::Main_PostProcessing::thunk(RE::ImageSpaceManager* a_this, uint32
 
 	auto& upscaling = globals::features::upscaling;
 	auto upscaleMethod = upscaling.GetUpscaleMethod();
+
+	if (upscaleMethod != UpscaleMethod::kNONE && upscaleMethod != UpscaleMethod::kTAA)
+		globals::features::effects11.DrawBeforeUpscaling();
 
 	const bool prepareFrameGeneration = upscaling.ShouldPrepareFrameGeneration();
 	upscaling.frameGenerationPrepared = prepareFrameGeneration && upscaling.CopySharedD3D12Resources();

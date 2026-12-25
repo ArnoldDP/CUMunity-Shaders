@@ -29,6 +29,7 @@ Texture2D<float4> SrcMasks : register(t4);         // z: luminance of the ambien
 Texture2D<float4> PrevIrradiance : register(t5);   // last frame's resolved indirect light, work grid
 Texture2D<float2> MotionVectors : register(t6);    // full resolution, uv units
 Texture2D<float4> PrevDepthNormal : register(t8);  // last frame's work-grid view z and normal
+Texture2D<float2> SrcMasks2 : register(t9);        // x: 1 - the skin AO Lighting divided out of the albedo on SSS skin
 
 RWTexture2D<float4> OutDepthNormal : register(u0);  // x: view z, yzw: view normal
 RWTexture2D<float4> OutRadiance : register(u1);
@@ -72,7 +73,7 @@ float BounceMatch(int2 tap, float viewZ, float stillZ, float3 N, float tolerance
 float InverseViewZ(int2 workPixel)
 {
 	const float depth = SrcDepth[WorkToFullPixel((uint2)clamp(workPixel, 0, (int2)WorkSize - 1))];
-	return abs(depth - 1.0) > 1e-6 ? 1.0 / SharedData::GetScreenDepth(depth) : 0.0;
+	return abs(depth - FrameBuffer::FarPlaneDepth()) > 1e-6 ? 1.0 / SharedData::GetScreenDepth(depth) : 0.0;
 }
 
 float RelativeSlope(float centre, float before, float after)
@@ -96,7 +97,7 @@ float RelativeSlope(float centre, float before, float after)
 	float depth = SrcDepth[fullPixel];
 	float3 normal = normalize(GBuffer::DecodeNormal(SrcNormalRoughness[fullPixel].xy));
 
-	if (abs(depth - 1.0) <= 1e-6) {
+	if (abs(depth - FrameBuffer::FarPlaneDepth()) <= 1e-6) {
 		OutDepthNormal[dtid.xy] = float4(kSkyViewZ, normal);
 		OutRadiance[dtid.xy] = 0;
 		OutDepthSlope[dtid.xy] = 0;
@@ -119,7 +120,7 @@ float RelativeSlope(float centre, float before, float after)
 		return;
 	}
 
-	const float4 surface = abs(SrcDepth.GatherRed(samplerPointClamp, fullUV) - 1.0) > 1e-6;
+	const float4 surface = abs(SrcDepth.GatherRed(samplerPointClamp, fullUV) - FrameBuffer::FarPlaneDepth()) > 1e-6;
 	const float4 red = SrcRadiance.GatherRed(samplerPointClamp, fullUV);
 	const float4 green = SrcRadiance.GatherGreen(samplerPointClamp, fullUV);
 	const float4 blue = SrcRadiance.GatherBlue(samplerPointClamp, fullUV);
@@ -183,7 +184,9 @@ float RelativeSlope(float centre, float before, float after)
 					}
 				}
 			}
-			const float3 albedo = ColorManagement::SceneToLinear(SrcAlbedo[fullPixel].rgb / Color::PBRLightingScale);
+			const float2 skinMask = SrcMasks[fullPixel].xy;
+			const float skinAO = skinMask.x > 0.0 && skinMask.y < 1.5 ? 1.0 - SrcMasks2[fullPixel].x : 1.0;
+			const float3 albedo = saturate(ColorManagement::SceneToLinear(SrcAlbedo[fullPixel].rgb * skinAO / Color::PBRLightingScale));
 			if (weight > 1e-3)
 				radiance += max(bounce / weight, 0) * albedo * MultiBounce;
 		}

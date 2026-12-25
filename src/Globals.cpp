@@ -12,19 +12,19 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/ExtendedHorizon.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
+#include "Features/EyeShading.h"
 #include "Features/FurShells.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
-#include "Features/TreeInstancing.h"
 #include "Features/HDRDisplay.h"
 #include "Features/HairBacklighting.h"
 #include "Features/HairSpecular.h"
 #include "Features/HeatHaze.h"
 #include "Features/HiZOcclusion.h"
-#include "Features/HorizonFix.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
@@ -39,13 +39,14 @@
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralLightning.h"
 #include "Features/ProceduralNightSky.h"
+#include "Features/ProceduralSun.h"
+#include "Features/RadianceCascades.h"
+#include "Features/RadianceReflections.h"
 #include "Features/RainRefraction.h"
 #include "Features/Rainbows.h"
 #include "Features/RemoteControl.h"
 #include "Features/RenderDoc.h"
 #include "Features/ReverseZ.h"
-#include "Features/RadianceCascades.h"
-#include "Features/RadianceReflections.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
@@ -53,11 +54,14 @@
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
 #include "Features/SnowDeformation.h"
+#include "Features/SoftBody.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
 #include "Features/TerrainShadows.h"
+#include "Features/TreeWind.h"
 #include "Features/TerrainVariation.h"
+#include "Features/TreeInstancing.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
 #include "Features/VanillaFresnel.h"
@@ -92,6 +96,7 @@ namespace globals
 		CloudShadows cloudShadows{};
 		DynamicCubemaps dynamicCubemaps{};
 		VolumetricShadows volumetricShadows{};
+		ExtendedHorizon extendedHorizon{};
 		ExtendedMaterials extendedMaterials{};
 		GrassCollision grassCollision{};
 		GrassLighting grassLighting{};
@@ -103,7 +108,6 @@ namespace globals
 		LODBlending lodBlending{};
 		HairSpecular hairSpecular{};
 		HiZOcclusion hiZOcclusion{};
-		HorizonFix horizonFix{};
 		LightBleedFix lightBleedFix{};
 		InteriorSun interiorSun{};
 		PhysicalSky physicalSky{};
@@ -118,6 +122,7 @@ namespace globals
 		TerrainBlending terrainBlending{};
 		TerrainHelper terrainHelper{};
 		TerrainShadows terrainShadows{};
+		TreeWind treeWind{};
 		UnifiedWater unifiedWater{};
 		VanillaFresnel vanillaFresnel{};
 		VolumetricLighting volumetricLighting{};
@@ -144,9 +149,11 @@ namespace globals
 		PostProcessing postProcessing{};
 		Skin skin{};
 		SnowCover snowCover{};
+		SoftBody softBody{};
 		ParticleSim particleSim{};
 		ProceduralLightning proceduralLightning{};
 		ProceduralNightSky proceduralNightSky{};
+		ProceduralSun proceduralSun{};
 		HeatHaze heatHaze{};
 		Rainbows rainbows{};
 		CameraFX cameraFX{};
@@ -201,6 +208,13 @@ namespace globals
 
 		D3D11_MAPPED_SUBRESOURCE* mappedFrameBuffer = nullptr;
 		FrameBufferCache frameBufferCached{};
+		FrameBufferCache worldFrameBufferCached{};
+		uint32_t worldFrameBufferFrame = UINT32_MAX;
+
+		const FrameBufferCache& GetWorldFrameBuffer()
+		{
+			return worldFrameBufferFrame == globals::state->frameCount ? worldFrameBufferCached : frameBufferCached;
+		}
 	}
 
 	static void RefreshTES()

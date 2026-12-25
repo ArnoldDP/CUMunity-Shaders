@@ -47,6 +47,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	MultiBounce,
 	InteriorLayer,
 	InteriorStrength,
+	InteriorHalfRate,
 	InteriorScreenReach,
 	InteriorAmbientBounce,
 	E11AOScale,
@@ -353,6 +354,9 @@ void RadianceCascades::DrawSettings()
 	ImGui::Checkbox(T(TKEY("interior_enabled"), "Interior Layer"), &settings.InteriorLayer);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("interior_enabled_tooltip"), "Indoors, lights the scene from the cell's own geometry, so light from lamps, fires and windows reaches what is off screen."));
+	ImGui::Checkbox(T(TKEY("interior_half_rate"), "Half-Rate Interior Update"), &settings.InteriorHalfRate);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("interior_half_rate_tooltip"), "Relights the interior voxels on one frame and spreads the bounced light on the next, which about halves their cost. Flickering and moving lights bounce up to two frames later."));
 	ImGui::SliderFloat(T(TKEY("interior_strength"), "Interior Strength"), &settings.InteriorStrength, 0.0f, 10.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("interior_strength_tooltip"), "Brightness of light arriving from off screen indoors."));
@@ -455,6 +459,36 @@ void RadianceCascades::SetupResources()
 	auto device = globals::d3d::device;
 	passCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<PassCB>(), "RadianceCascades::PassCB");
 
+	D3D11_SAMPLER_DESC samplerDesc = {
+		.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT,
+		.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+		.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+		.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+		.MaxAnisotropy = 1,
+		.MinLOD = 0,
+		.MaxLOD = D3D11_FLOAT32_MAX
+	};
+	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, pointSampler.put()));
+	Util::SetResourceName(pointSampler.get(), "RadianceCascades::PointSampler");
+	samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, linearSampler.put()));
+	Util::SetResourceName(linearSampler.get(), "RadianceCascades::LinearSampler");
+
+	samplerDesc.AddressU = samplerDesc.AddressV = samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, wrapSampler.put()));
+	Util::SetResourceName(wrapSampler.get(), "RadianceCascades::LinearWrapSampler");
+
+	interiorVoxels.SetupResources();
+	interiorNeedsReset = true;
+	CompileShaders();
+}
+
+void RadianceCascades::SetupTextures()
+{
+	if (texPacked)
+		return;
+	auto device = globals::d3d::device;
+
 	D3D11_TEXTURE2D_DESC mainDesc{};
 	REX::W32::AsReal(globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].texture)->GetDesc(&mainDesc);
 	outputSize[0] = std::max(1u, mainDesc.Width / 2);
@@ -509,30 +543,39 @@ void RadianceCascades::SetupResources()
 	texCascadeMoment[1] = MakeTexture(cascadeTexSize[0], cascadeTexSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceCascades::CascadeMomentB");
 	texCascadeShare[0] = MakeTexture(cascadeTexSize[0], cascadeTexSize[1], DXGI_FORMAT_R16_FLOAT, 1, "RadianceCascades::CascadeShareA");
 	texCascadeShare[1] = MakeTexture(cascadeTexSize[0], cascadeTexSize[1], DXGI_FORMAT_R16_FLOAT, 1, "RadianceCascades::CascadeShareB");
+	hasHistory = false;
+}
 
-	D3D11_SAMPLER_DESC samplerDesc = {
-		.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT,
-		.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
-		.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
-		.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
-		.MaxAnisotropy = 1,
-		.MinLOD = 0,
-		.MaxLOD = D3D11_FLOAT32_MAX
-	};
-	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, pointSampler.put()));
-	Util::SetResourceName(pointSampler.get(), "RadianceCascades::PointSampler");
-	samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, linearSampler.put()));
-	Util::SetResourceName(linearSampler.get(), "RadianceCascades::LinearSampler");
-
-	samplerDesc.AddressU = samplerDesc.AddressV = samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
-	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, wrapSampler.put()));
-	Util::SetResourceName(wrapSampler.get(), "RadianceCascades::LinearWrapSampler");
-
-	SetupFarResources();
-	interiorVoxels.SetupResources();
-	interiorNeedsReset = true;
-	CompileShaders();
+void RadianceCascades::ReleaseTextures()
+{
+	interiorVoxels.Release();
+	if (!texPacked)
+		return;
+	for (auto* pair : { texDepthNormal, texIrradianceAO, texHistoryStats, texMoment, texCascade, texCascadeMoment, texCascadeShare, texCascadeEnv, texAmbient, texAO, texAlbedoMap }) {
+		pair[0] = nullptr;
+		pair[1] = nullptr;
+	}
+	texDepthSlope = nullptr;
+	texPacked = nullptr;
+	texPackedAmbient = nullptr;
+	texRadiance = nullptr;
+	texAlbedoSplat = nullptr;
+	texAOPacked = nullptr;
+	texAORaw = nullptr;
+	texAOFiltered = nullptr;
+	texFar = nullptr;
+	for (auto& view : uavRadianceMips)
+		view = nullptr;
+	for (auto& view : srvRadianceMips)
+		view = nullptr;
+	for (auto& view : uavAOPackedMips)
+		view = nullptr;
+	aoCB = nullptr;
+	aoOccluderTable = nullptr;
+	aoSetupDone = false;
+	albedoMapValid = false;
+	hasHistory = false;
+	ambientHasHistory = false;
 }
 
 void RadianceCascades::DataLoaded()
@@ -730,7 +773,7 @@ void RadianceCascades::DrawInterior(PassCB& cb)
 	cb.InteriorEnabled = interiorVoxels.Built() ? 1u : 0u;
 }
 
-// the voxel layer: lit, prefiltered and gathered every frame; the grid is built the frame the cell's references are all loaded
+// the voxel layer: lit, prefiltered and gathered every frame, or lit on even frames and the rest on odd ones at half rate; the grid is built the frame the cell's references are all loaded
 void RadianceCascades::DrawInteriorVoxels(bool a_reset)
 {
 	if (a_reset) {
@@ -739,12 +782,22 @@ void RadianceCascades::DrawInteriorVoxels(bool a_reset)
 	if (!interiorVoxels.Update(RE::TES::GetSingleton()->interiorCell)) {
 		return;
 	}
-	interiorVoxels.Relight(settings.MultiBounce, globals::features::interiorSun.IsActiveInteriorSun());
-	interiorVoxels.Gather();
+	const bool both = !settings.InteriorHalfRate || interiorVoxels.NeedsFullUpdate();
+	const bool evenFrame = (globals::state->frameCount & 1u) == 0;
+	if (both || evenFrame) {
+		interiorVoxels.Relight(settings.MultiBounce, globals::features::interiorSun.IsActiveInteriorSun());
+	}
+	if (both || !evenFrame) {
+		interiorVoxels.Gather();
+	}
 }
 
 void RadianceCascades::SetupFarResources()
 {
+	if (!settings.FarLayer || Util::IsInterior()) {
+		texFar = nullptr;
+		return;
+	}
 	const uint div = settings.ExteriorResolution == kExteriorQuarter ? 4u : 2u;
 	const uint dims[3] = { 256u / div, 256u / div, 128u / div };  // Skylighting's probe grid per axis, divided.
 	if (texFar && dims[0] == farDims[0])
@@ -906,6 +959,8 @@ void RadianceCascades::Draw()
 	if (!settings.Enabled || !ShadersReady() || globals::state->isMapMenuOpen) {
 		hasHistory = false;
 		ambientHasHistory = false;
+		if (!settings.Enabled)
+			ReleaseTextures();
 		for (const char* pass : kPasses)
 			globals::profiler->MarkPassSkipped(pass);
 		return;
@@ -913,6 +968,7 @@ void RadianceCascades::Draw()
 	if (globals::state->ShouldResetHistory())
 		hasHistory = false;
 
+	SetupTextures();
 	const bool ambientActive = settings.TracedAmbient > 0.0f && LightsScene();
 	if (ambientActive)
 		SetupAmbientResources();
@@ -1006,8 +1062,10 @@ void RadianceCascades::Draw()
 	else
 		cb.AmbientBounce = interiorActive ? settings.InteriorAmbientBounce : 1.0f;
 	cb.MultiBounce = hasHistory ? settings.MultiBounce / std::max(settings.Strength, 1.0f) : 0.0f;
-	if (!interiorActive)
+	if (!interiorActive) {
 		interiorNeedsReset = true;
+		interiorVoxels.Release();
+	}
 
 	// What other features (Radiance Reflections) may read of the world probes this frame.
 	if (farActive) {
@@ -1065,10 +1123,11 @@ void RadianceCascades::Draw()
 			REX::W32::AsReal(rts[RE::RENDER_TARGETS::kMOTION_VECTOR].SRV),
 			prepSkylighting ? skylighting.texProbeArray->srv.get() : nullptr,
 			prevDepthNormal->srv.get(),
+			REX::W32::AsReal(rts[MASKS2].SRV),
 		};
 		const bool measureAlbedo = cb.MeasureAlbedo != 0;
 		ID3D11UnorderedAccessView* uavs[] = { depthNormal->uav.get(), uavRadianceMips[0].get(), texDepthSlope->uav.get() };
-		context->CSSetShaderResources(0, 9, srvs);
+		context->CSSetShaderResources(0, 10, srvs);
 		context->CSSetShaderResources(76, 2, iblSRVs);
 		context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
 		// Under dynamic resolution only the top-left WorkSize region is written; clear the rest so

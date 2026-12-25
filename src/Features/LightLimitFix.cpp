@@ -14,6 +14,7 @@
 #include "State.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Logging.h"
+#include "Utils/VersionedRelocation.h"
 
 #include <bit>
 #include <numbers>
@@ -146,7 +147,7 @@ void LightLimitFix::DrawSettings()
 	if (settings.EnableContactShadows) {
 		ImGui::SliderInt(T(TKEY("contact_shadow_max_steps"), "Max Steps"), (int*)&settings.ContactShadowMaxSteps, 1, 32, "%d", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("contact_shadow_max_steps_tooltip"), "Samples per light for surfaces near the camera, packed toward the shaded point. Above four, rays that never approach an occluder are rejected early."));
+			ImGui::Text("%s", T(TKEY("contact_shadow_max_steps_tooltip"), "Samples per light for surfaces near the camera, packed toward the shaded point. Short rays use fewer, one per pixel they cross."));
 		}
 
 		ImGui::SliderFloat(T(TKEY("contact_shadow_max_distance"), "Max Distance"), &settings.ContactShadowMaxDistance, 64.0f, 8192.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
@@ -171,7 +172,7 @@ void LightLimitFix::DrawSettings()
 		if (ImGui::Combo(T(TKEY("contact_shadow_edge_quality"), "Edge Quality"), &edgeQualityIndex, edgeQualityOptions, 3))
 			settings.ContactShadowSubSamples = edgeQualityIndex == 0 ? 1u : (edgeQualityIndex == 1 ? 2u : 4u);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("contact_shadow_edge_quality_tooltip"), "Rays traced per pixel, each starting from a different sub-pixel position. Edge pixels get partial coverage instead of being fully lit or fully shadowed, which removes the stair-stepped edges on faces and other close-up surfaces. 4x costs four times the contact shadow march, which only runs where a ray can hit something."));
+			ImGui::Text("%s", T(TKEY("contact_shadow_edge_quality_tooltip"), "Rays traced per pixel, each starting from a different sub-pixel position. Edge pixels get partial coverage instead of being fully lit or fully shadowed, which removes the stair-stepped edges on faces and other close-up surfaces. 4x traces two rays per pixel and the other two only where those disagree, so it costs between two and four times the contact shadow march, which only runs where a ray can hit something."));
 		}
 	}
 
@@ -1019,27 +1020,6 @@ namespace
 		auto* alphaProperty = static_cast<RE::NiAlphaProperty*>(a_geometry->GetGeometryRuntimeData().alphaProperty.get());
 		return alphaProperty && alphaProperty->alphaFlags == 4109;
 	}
-
-	/** @brief Finds the one call to BSBatchRenderer::RenderPassImmediately in BSShaderAccumulator::RenderPersistentPassList; 0 if not exactly one. */
-	std::uintptr_t FindPersistentPassListDrawCall()
-	{
-		constexpr std::size_t scanBytes = 0x200;
-		constexpr std::size_t callSize = 5;
-		const auto function = REL::RelocationID(100840, 107630).address();
-		const auto target = REL::RelocationID(100854, 107644).address();
-
-		std::uintptr_t found = 0;
-		for (auto site = function; site + callSize <= function + scanBytes; ++site) {
-			if (*reinterpret_cast<const std::uint8_t*>(site) != 0xE8)
-				continue;
-			if (site + callSize + *reinterpret_cast<const std::int32_t*>(site + 1) != target)
-				continue;
-			if (found)
-				return 0;
-			found = site;
-		}
-		return found;
-	}
 }
 
 void LightLimitFix::ParticleLightConfigStore::Load()
@@ -1182,7 +1162,7 @@ LightLimitFix::VertexColorCacheEntry LightLimitFix::GetParticleLightConfig(RE::B
 	return entry;
 }
 
-bool LightLimitFix::QueueParticleLight(RE::BSRenderPass* a_pass, VertexColorCacheEntry& a_reference)
+bool LightLimitFix::QueueParticleLight(const RE::BSRenderPass* a_pass, VertexColorCacheEntry& a_reference)
 {
 	if (!a_pass || !a_pass->geometry || !a_pass->shaderProperty)
 		return false;
@@ -1221,28 +1201,27 @@ bool LightLimitFix::QueueParticleLight(RE::BSRenderPass* a_pass, VertexColorCach
 	return true;
 }
 
-bool LightLimitFix::CheckParticleLights(RE::BSRenderPass* a_pass, uint32_t)
+bool LightLimitFix::ShouldSkipRenderPass(const RE::BSRenderPass* a_pass)
 {
 	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-	if (!settings.EnableParticleLights || !a_pass || !a_pass->geometry || !a_pass->shaderProperty ||
-		!a_pass->shaderProperty->flags.all(Flag::kSoftEffect, Flag::kZBufferTest))
-		return true;
+	if (!a_pass || !a_pass->geometry || !a_pass->shaderProperty)
+		return false;
+	if (!settings.EnableParticleLights || !a_pass->shaderProperty->flags.all(Flag::kSoftEffect, Flag::kZBufferTest))
+		return false;
 
-	return CheckParticleLightPass(a_pass);
+	return ShouldCullParticleLight(a_pass);
 }
 
-bool LightLimitFix::CheckParticleLightPass(RE::BSRenderPass* a_pass)
+bool LightLimitFix::ShouldCullParticleLight(const RE::BSRenderPass* a_pass)
 {
 	auto* alphaProperty = static_cast<RE::NiAlphaProperty*>(a_pass->geometry->GetGeometryRuntimeData().alphaProperty.get());
 	if (!alphaProperty || alphaProperty->alphaFlags != 4109)
-		return true;
+		return false;
 
 	auto reference = GetParticleLightConfig(a_pass->geometry, a_pass->shaderProperty);
-	if (reference.valid) {
-		if (QueueParticleLight(a_pass, reference))
-			return !(settings.EnableParticleLightsCulling && reference.config.cull);
-	}
-	return true;
+	if (!reference.valid || !QueueParticleLight(a_pass, reference))
+		return false;
+	return settings.EnableParticleLightsCulling && reference.config.cull;
 }
 
 bool LightLimitFix::IsParticleLightEmitter(RE::BSGeometry* a_geometry)
@@ -1300,16 +1279,6 @@ void LightLimitFix::AddParticleLightsToBuffer(eastl::vector<LightData>& a_lights
 			particleLightCount++;
 		}
 	}
-}
-
-template <int N>
-void LightLimitFix::Hooks::BSBatchRenderer_RenderPassImmediately<N>::thunk(RE::BSRenderPass* a_pass, uint32_t a_technique, bool a_alphaTest, uint32_t a_renderFlags)
-{
-	// These hooks carry Feature::ShouldSkipRenderPass; on AE, alpha-group passes reach it only when RenderPass4 is installed
-	if (Feature::ShouldSkipRenderPassForFeatures(a_pass))
-		return;
-	if (globals::features::lightLimitFix.CheckParticleLights(a_pass, a_technique))
-		func(a_pass, a_technique, a_alphaTest, a_renderFlags);
 }
 
 void LightLimitFix::Hooks::BSGeometry_Destroy::thunk(RE::BSGeometry* This)
@@ -1474,10 +1443,14 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 		}
 
 		const bool newLight = caster->niLight != niLight;
-		const float flickerAmplitude = newLight ? GetFlickerAmplitude(niLight) : caster->flickerAmplitude;
+		// The light editor can swap an attached bulb's LIGH without replacing its NiLight, and a light seen before
+		// it is initialised has no LIGH yet, so the cached amplitude is keyed by the initialised LIGH form.
+		const auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
+		const RE::FormID flickerLighFormId = runtimeData->flags.any(LightFlags::Initialised) ? runtimeData->lighFormId : 0;
+		const float flickerAmplitude = newLight || flickerLighFormId != caster->flickerLighFormId ? GetFlickerAmplitude(niLight) : caster->flickerAmplitude;
 		RE::NiPoint3 origin = niLight->world.translate;
 		bool pinned = false;
-		if (flickerAmplitude > 0.0f && niLight->parent) {
+		if (localShadowPinInstalled && flickerAmplitude > 0.0f && niLight->parent) {
 			const auto& parentWorld = niLight->parent->world;
 			const float reach = flickerAmplitude * LOCAL_SHADOW_FLICKER_REACH * parentWorld.scale + 1.0f;
 			if (parentWorld.translate.GetSquaredDistance(origin) <= reach * reach) {
@@ -1497,6 +1470,7 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 		}
 		caster->niLight = niLight;
 		caster->flickerAmplitude = flickerAmplitude;
+		caster->flickerLighFormId = flickerLighFormId;
 		caster->pinned = pinned;
 
 		caster->lastSeenFrame = frame;
@@ -1710,10 +1684,11 @@ float LightLimitFix::GetFlickerAmplitude(RE::NiLight* a_niLight)
 	if (runtimeData->flags.none(LightFlags::Initialised) || !runtimeData->lighFormId)
 		return 0.0f;
 	const auto* ligh = RE::TESForm::LookupByID<RE::TESObjectLIGH>(runtimeData->lighFormId);
-	if (!ligh || !ligh->data.flags.any(RE::TES_LIGHT_FLAGS::kFlicker, RE::TES_LIGHT_FLAGS::kFlickerSlow, RE::TES_LIGHT_FLAGS::kPulse, RE::TES_LIGHT_FLAGS::kPulseSlow))
+	// The game never moves a kFlickerSlow light.
+	if (!ligh || !ligh->data.flags.any(RE::TES_LIGHT_FLAGS::kFlicker, RE::TES_LIGHT_FLAGS::kPulse, RE::TES_LIGHT_FLAGS::kPulseSlow))
 		return 0.0f;
-	const float amplitude = ligh->data.flickerMovementAmplitude;
-	return std::isfinite(amplitude) && amplitude > 0.0f ? amplitude : 0.0f;
+	const float amplitude = std::abs(ligh->data.flickerMovementAmplitude);
+	return std::isfinite(amplitude) ? amplitude : 0.0f;
 }
 
 void LightLimitFix::ReleaseLocalShadowResources()
@@ -1936,14 +1911,26 @@ void LightLimitFix::CopyLocalShadowMaps()
 	if (!depthStencil.texture || !depthStencil.depthSRV)
 		return;
 
+	auto& runtimeData = shadowSceneNode->GetRuntimeData();
+	auto* sunLight = static_cast<RE::BSShadowLight*>(runtimeData.sunShadowDirLight);
+
+	// With no shadow lights in the scene there is nothing to cache, so the slices are not held.
+	const bool anyCaster = std::ranges::any_of(runtimeData.activeShadowLights, [&](const auto& a_entry) { return a_entry.get() && a_entry.get() != sunLight; });
+	const uint32_t renderFrame = globals::state->frameCount;
+	if (anyCaster) {
+		localShadowLastCasterFrame = renderFrame;
+	} else if (!localShadowCache || renderFrame - localShadowLastCasterFrame > LOCAL_SHADOW_IDLE_RELEASE_FRAMES) {
+		if (localShadowCache)
+			ReleaseLocalShadowResources();
+		return;
+	}
+
 	EnsureLocalShadowResources(REX::W32::AsReal(depthStencil.texture));
 	if (!localShadowCache || !localShadowBuffer || (!localShadowDirectCopy && (!localShadowCopyCS || !localShadowCopyCB)))
 		return;
 
 	auto context = globals::d3d::context;
 	const uint32_t frame = localShadowFrame;
-	auto& runtimeData = shadowSceneNode->GetRuntimeData();
-	auto* sunLight = static_cast<RE::BSShadowLight*>(runtimeData.sunShadowDirLight);
 	const uint32_t scale = std::max(localShadowEngineResolution / localShadowCacheResolution, 1u);
 	assert(std::has_single_bit(scale));
 	const uint32_t threadsPerTexel = std::min(scale, LOCAL_SHADOW_COPY_GROUP_SIZE);
@@ -2184,6 +2171,15 @@ bool LightLimitFix::Hooks::BSShadowFrustumLight_UpdateCamera::thunk(RE::BSShadow
 	return lightLimitFix.FilterLocalShadowCaster(This, a_camera, result);
 }
 
+void LightLimitFix::Hooks::ShadowSceneNode_EnableLight::thunk(RE::ShadowSceneNode* This, RE::BSShadowLight* a_light)
+{
+	RE::NiPoint3 saved;
+	auto* pinned = globals::features::lightLimitFix.PinLocalShadowOrigin(a_light, saved);
+	func(This, a_light);
+	if (pinned)
+		pinned->world.translate = saved;
+}
+
 void LightLimitFix::Hooks::Install()
 {
 	stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
@@ -2194,16 +2190,6 @@ void LightLimitFix::Hooks::Install()
 	stl::write_thunk_call<ValidLight2>(REL::RelocationID(100997, 107784).address() + REL::Relocate(0x139, 0x12A));
 	stl::write_thunk_call<ValidLight3>(REL::RelocationID(101296, 108283).address() + REL::Relocate(0xB7, 0x7E));
 
-	stl::write_thunk_call<RenderPass1>(REL::RelocationID(100877, 107673).address() + REL::Relocate(0x1E5, 0x1EE));
-	stl::write_thunk_call<RenderPass2>(REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
-	stl::write_thunk_call<RenderPass3>(REL::RelocationID(100871, 107667).address() + REL::Relocate(0xEE, 0xED));
-	// SE's RenderPersistentPassList calls the RenderPass3 function; only AE inlines the draw loop.
-	if (REL::Module::IsAE()) {
-		if (const auto persistentPassCall = FindPersistentPassListDrawCall(); persistentPassCall && SKSE::GetTrampoline().free_size() >= 14)
-			stl::write_thunk_call<RenderPass4>(persistentPassCall);
-		else
-			logger::warn("[LLF] Persistent pass list hook not installed; particle lights inside alpha groups will not be detected, and features cannot skip those passes");
-	}
 	stl::detour_thunk<BSGeometry_Destroy>(REL::RelocationID(69535, 70936));
 
 	logger::info("[LLF] Installed hooks");
@@ -2215,6 +2201,14 @@ void LightLimitFix::Hooks::InstallLocalShadows()
 	stl::write_vfunc<0x10, BSShadowParabolicLight_UpdateCamera>(RE::VTABLE_BSShadowParabolicLight[0]);
 	stl::write_vfunc<0x10, BSShadowFrustumLight_UpdateCamera>(RE::VTABLE_BSShadowFrustumLight[0]);
 	stl::detour_thunk<Main_RenderFirstPersonView>(REL::RelocationID(100411, 107129));
+
+	const auto enableLightCall = REL::RelocationID(100419, 107137).address() + Util::VersionedRelocation::Select(0x259, 0x259, 0x239);
+	if (Util::VersionedRelocation::IsCallHookedByPlugin(enableLightCall) || Util::VersionedRelocation::IsCallTo(enableLightCall, REL::RelocationID(99708, 106342).address())) {
+		stl::write_thunk_call<ShadowSceneNode_EnableLight>(enableLightCall);
+		globals::features::lightLimitFix.localShadowPinInstalled = true;
+	} else {
+		logger::warn("[LLF] Unexpected code at the shadow light enable call, flickering shadows are not pinned");
+	}
 
 	logger::info("[LLF] Installed local shadow hooks");
 }

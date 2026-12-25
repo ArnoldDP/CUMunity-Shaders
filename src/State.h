@@ -66,7 +66,9 @@ public:
 	uint32_t currentVertexDescriptor = 0;
 	uint32_t currentPixelDescriptor = 0;
 	spdlog::level::level_enum logLevel = spdlog::level::info;
-	bool enableDeveloperMode = false;  ///< Explicit developer mode toggle; also enabled when log level is debug/trace.
+	bool enableDeveloperMode = false;       ///< Explicit developer mode toggle; also enabled when log level is debug/trace.
+	bool enableShaderDebugInfo = false;     ///< Saved preference; takes effect on restart.
+	bool shaderDebugInfoAtStartup = false;  ///< Latched at load so every compile in a session uses one mode.
 	// Guarded by shaderDefinesMutex; read it through GetDefinesString().
 	std::string shaderDefinesString = "";
 	std::shared_ptr<const std::vector<std::pair<std::string, std::string>>> shaderDefines = std::make_shared<const std::vector<std::pair<std::string, std::string>>>();  // data structure to parse string into; needed to avoid dangling pointers
@@ -91,8 +93,23 @@ public:
 	 * @param a_isCompute True when the engine is setting up a compute dispatch rather than a draw.
 	 */
 	void Draw(bool a_isCompute);
+
+	/**
+	 * @brief Sends the coming draw through a hull and domain shader. Call it while the draw is being set up
+	 * (a feature's PreDraw); every draw until EndTessellation goes through the stages.
+	 * @param a_constants Bound to b0 of both stages.
+	 * @return False, with nothing bound, unless the draw is a triangle list: only that becomes 3-point patches.
+	 */
+	bool BeginTessellation(ID3D11HullShader* a_hull, ID3D11DomainShader* a_domain, ID3D11Buffer* a_constants);
+	/** @brief Unbinds the stages BeginTessellation bound and gives the draws back their triangle list. */
+	void EndTessellation();
+	bool IsTessellating() const { return tessellating; }
 	/** @brief Accumulates per-shader-type draw call counts and frame timing for the performance overlay. */
 	void Debug();
+	/** @brief Queue loading menu edges without touching render resources. */
+	static void RegisterSceneTransitions();
+	/** @brief Drain transitions before the frame's first rendering pass. */
+	void DispatchSceneTransitions();
 	/** @brief Per-frame reset: advances timer, caches menu state, resets descriptors and frame counters. */
 	void Reset();
 
@@ -237,9 +254,10 @@ public:
 	/**
 	 * @brief Saves the named core settings that differ from the last save in one write, without a full Save.
 	 * @param paths JSON pointers into the user config naming core settings, e.g. "/Menu/RecentFeatures".
+	 * @param force Write every named setting, even one equal to the last save (it may be absent from disk).
 	 * @return True when nothing differed or the write succeeded.
 	 */
-	bool SaveCoreSettings(std::span<const std::string_view> paths);
+	bool SaveCoreSettings(std::span<const std::string_view> paths, bool force = false);
 
 	/**
 	 * @brief A feature's settings in the layers beneath the user's edits: defaults with the enabled Baseline packs applied.
@@ -439,6 +457,7 @@ public:
 		IsEye = 1 << 7,
 		NoSnow = 1 << 8,
 		NoFoliageTint = 1 << 9,
+		WaterFlowmapAtlas = 1 << 10,
 		IsMoon = 1 << 11,
 		NoSkyScattering = 1 << 12,
 		SnowRooftop = 1 << 13,
@@ -455,7 +474,6 @@ public:
 		IsStarField = 1 << 24,
 		IsGalaxyLayer = 1 << 25,
 		PlacedEffect = 1 << 26,
-		CharacterLightEquipment = 1 << 27,
 		ShallowWaterMesh = 1 << 28,
 		SnowInactive = 1 << 29,
 		Waterfall = 1 << 30,
@@ -476,14 +494,13 @@ public:
 	};
 
 	bool inWorld = false;
-	bool worldRenderedThisFrame = false;
+	bool worldRenderedThisFrame = false;  // Main_RenderWorld ran this frame; Reset() clears it after Present
 	bool activeReflections = false;
 
 	// Cached menu open states, updated once per frame in Reset().
 	// Avoids repeated IsMenuOpen calls (each constructs a BSFixedString).
 	bool isMainMenuOpen = false;
 	bool isLoadingMenuOpen = false;
-	bool wasLoadingMenuOpen = false;  // isLoadingMenuOpen as Reset last dispatched it, so a change marks a scene transition
 	bool isMapMenuOpen = false;
 	bool isStatsMenuOpen = false;
 	bool flatWorldMapLoaded = false;  ///< FlatMapMarkersSSE is loaded, which flat world map mods (e.g. FWMF) rely on
@@ -671,6 +688,8 @@ public:
 	}
 
 private:
+	Util::FrameChecker sceneTransitionFrame;
+
 	/// The code's defaults, captured on the first load; the bottom settings layer.
 	nlohmann::json defaultSettings;
 	/// Per feature (keyed by GetName()): defaults with the enabled Baseline packs applied. The user's
@@ -713,6 +732,8 @@ private:
 	bool postProcessingFallback = false;
 	inline static SharedDataCB sharedData{};
 	uint historyResetFrame = UINT_MAX;
+	/// Hull and domain stages are bound for the current draw (BeginTessellation).
+	bool tessellating = false;
 	winrt::com_ptr<ID3DUserDefinedAnnotation> pPerf;
 	std::mutex statsMutex;
 };

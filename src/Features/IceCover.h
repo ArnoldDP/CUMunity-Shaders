@@ -61,7 +61,7 @@ public:
 		// distant water freezes from the seasonal snow line, the sea never does
 		uint FarIce = 0;
 		float SeaHeight = 0.0f;
-		float pad = 0.0f;
+		float IceAltitude = 0.0f;
 
 		// one bit per land map block, set once the block holds the cell the grid has there
 		uint ValidBlocks[MAX_LAND_BLOCKS / 32]{};
@@ -92,7 +92,8 @@ public:
 	struct alignas(16) BakeParams
 	{
 		uint Step = 0;
-		uint pad[3]{};
+		uint Material = 0;
+		uint pad[2]{};
 	};
 	static_assert(sizeof(BakeParams) == 16);
 
@@ -300,6 +301,7 @@ private:
 	bool texturesFailed = false;
 	bool baked = false;
 	bool bakeFailed = false;
+	uint32_t materialSet = 0;
 	RE::TESWorldSpace* lastWorldSpace = nullptr;
 	int32_t previousOrigin[2]{};
 	std::vector<Lake> lakes;
@@ -344,7 +346,7 @@ private:
 	std::unique_ptr<ConstantBuffer> bakeParams;
 	std::array<ID3D11UnorderedAccessView*, BAKE_UAVS> bakeUavs{};
 	winrt::com_ptr<ID3D11ComputeShader> breakCS;
-	std::array<RE::NiPointer<RE::NiSourceTexture>, 3> textures;
+	std::array<RE::NiPointer<RE::NiSourceTexture>, 4> textures;
 	std::vector<Footing> footings;
 	std::vector<float4> probePoints;
 	std::unique_ptr<ConstantBuffer> probeParams;

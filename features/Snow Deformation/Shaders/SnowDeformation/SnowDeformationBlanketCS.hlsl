@@ -29,7 +29,7 @@ float NeighbourHeight(int2 world, float fallback)
 
 		const float2 windowPosition = float2(world * BLANKET_CELL) - float2(OriginCell.xy) * Control.z;
 		const float2 worldPosition = float2(world) * BLANKET_CELL;
-		const float snow = max(land.y, SnowCoverAt(worldPosition, windowPosition, land.x, normalZ));
+		const float snow = max(max(land.y - WaterFadeAt(worldPosition, windowPosition, land.x), 0.0), SnowCoverAt(worldPosition, windowPosition, land.x, normalZ));
 
 		// the player fade is applied where the blanket is read, so this stays fixed in the world
 		raise = min(BlanketShape.x * snow, BlanketShape.x * land.z) * (1.0 - saturate(land.w) * BlanketShape.y);

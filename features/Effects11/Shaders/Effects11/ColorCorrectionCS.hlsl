@@ -42,8 +42,12 @@ float3 TriDither(float2 screenPos, uint frameCount)
 #else
 	float4 color = OutputTexture[id.xy];
 #endif
+#if defined(INVERSE)
+	color.rgb = pow(abs(color.rgb / max(Brightness, 1e-6)), 1.0 / max(GammaCurve, 1e-6));
+#else
 	color.rgb = pow(abs(color.rgb), GammaCurve);
 	color.rgb *= Brightness;
 	color.rgb += TriDither(float2(id.xy), FrameCount) / 1023.0;
+#endif
 	OutputTexture[id.xy] = color;
 }

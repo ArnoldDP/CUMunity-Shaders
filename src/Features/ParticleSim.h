@@ -28,7 +28,9 @@ struct ParticleSim : Feature
 				T("feature.particle_sim.key_feature_9", "Fireflies blinking over grass and forest floors on calm, dry nights"),
 				T("feature.particle_sim.key_feature_12", "Wounds and bodies in water colour it with blood that spreads and drifts with the current"),
 				T("feature.particle_sim.key_feature_13", "Power attacks and shield bashes push the leaves and dust around them"),
-				T("feature.particle_sim.key_feature_14", "Pollen drifting in the sunlight over meadows and gnat swarms over water and marsh on warm, calm days") } };
+				T("feature.particle_sim.key_feature_14", "Pollen drifting in the sunlight over meadows and gnat swarms over water and marsh on warm, calm days"),
+				T("feature.particle_sim.key_feature_15", "Dust motes hanging in the shafts of sunlight that Interior Sun lets through windows"),
+				T("feature.particle_sim.key_feature_16", "Bats flitting at dusk around caves, ruins and towns, and embers rising from fires on the wind") } };
 	}
 
 	enum class LeafKind : uint32_t
@@ -40,6 +42,13 @@ struct ParticleSim : Feature
 		Firefly,
 		Pollen,
 		Gnat,
+		Butterfly,
+		Moth,
+		Dragonfly,
+		Bird,
+		Mote,
+		Bat,
+		Ember,
 		Count
 	};
 
@@ -74,26 +83,33 @@ struct ParticleSim : Feature
 		bool UseWetnessEffects = true;
 		bool UseSnowCover = true;
 		float MaxDistance = 3500.0f;
-		float DustIntensity = 1.0f;
-		float SnowIntensity = 1.0f;
-		float SplashIntensity = 1.0f;
-		float WadeIntensity = 1.0f;
-		float BreathIntensity = 1.0f;
-		float SnowDriftIntensity = 1.0f;
-		float LeafIntensity = 1.0f;
+		float DustIntensity = 0.6f;
+		float SnowIntensity = 0.6f;
+		float SplashIntensity = 0.6f;
+		float WadeIntensity = 0.8f;
+		float BreathIntensity = 0.6f;
+		float SnowDriftIntensity = 0.5f;
+		float LeafIntensity = 0.6f;
 		float LeafSize = 1.0f;
 		float LeafGroundTime = 10.0f;
 		bool LeavesReact = true;
 		bool LeavesInWind = true;
-		float FallingLeafIntensity = 1.0f;
-		float SeedPuffIntensity = 1.0f;
+		float FallingLeafIntensity = 0.5f;
+		float SeedPuffIntensity = 0.4f;
 		float AmbientDistance = 900.0f;
-		float FireflyIntensity = 1.0f;
+		float FireflyIntensity = 0.5f;
 		float FireflyBrightness = 1.0f;
 		bool FirefliesWarmMonthsOnly = false;
 		float ForceIntensity = 1.0f;
-		float PollenIntensity = 1.0f;
-		float InsectIntensity = 1.0f;
+		float PollenIntensity = 0.4f;
+		float DustMoteIntensity = 0.6f;
+		float InsectIntensity = 0.5f;
+		float ButterflyIntensity = 0.5f;
+		float MothIntensity = 0.5f;
+		float DragonflyIntensity = 0.5f;
+		float BirdIntensity = 0.5f;
+		float BatIntensity = 0.5f;
+		float EmberIntensity = 0.6f;
 		bool BloodInWater = true;
 		bool UndeadBleed = false;
 		float ParticleSize = 1.0f;
@@ -216,6 +232,10 @@ struct ParticleSim : Feature
 		lastLeafTime = -1000.0f;
 		nearbyActors.clear();
 		forces.clear();
+		batLocation = nullptr;
+		batLocationFactor = 0.5f;
+		wildlifeWorld = nullptr;
+		wildlifeAllowed = true;
 		{
 			std::scoped_lock lock(hitMutex);
 			pendingHits.clear();
@@ -325,6 +345,12 @@ private:
 		uint32_t pollenLastSecond = 0;
 		uint32_t gnatsThisSecond = 0;
 		uint32_t gnatsLastSecond = 0;
+		uint32_t wingedThisSecond = 0;
+		uint32_t wingedLastSecond = 0;
+		uint32_t mothLights = 0;
+		uint32_t birdFlocks = 0;
+		uint32_t batFlocks = 0;
+		uint32_t emberSources = 0;
 		uint32_t driftThisSecond = 0;
 		uint32_t driftLastSecond = 0;
 		float driftWind = 0.0f;
@@ -368,6 +394,8 @@ private:
 	void GatherNearbyActors(const RE::NiPoint3& a_cameraPosition);
 	void BuildHitEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
 	void BuildLifeEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
+	/** @brief Queues dust motes around the camera indoors while Interior Sun lets daylight in. */
+	void BuildMoteEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
 	void AddForce(const RE::NiPoint3& a_position, const RE::NiPoint3& a_direction, float a_radius, float a_strength, float a_lifetime, uint32_t a_key = 0);
 	void UpdateForces(float a_deltaTime);
 	LeafCover GetLeafCover(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_position, std::string* o_dominant);
@@ -417,8 +445,42 @@ private:
 	bool precisionFound = false;
 	std::vector<ForceField> forces;
 	float pollenBudget = 0.0f;
+	float moteBudget = 0.0f;
 	float driftBudget = 0.0f;
 	float gnatBudget = 0.0f;
+	float butterflyBudget = 0.0f;
+	float mothBudget = 0.0f;
+	float dragonflyBudget = 0.0f;
+	std::vector<RE::NiPoint3> mothLights;
+	struct MothLightTrack
+	{
+		RE::NiPoint3 anchor;
+		float since = 0.0f;
+		float seen = 0.0f;
+	};
+	std::unordered_map<const RE::NiLight*, MothLightTrack> mothLightTracks;
+	void BuildMothEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_windStrength);
+	float birdBudget = 0.0f;
+	void BuildBirdEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw);
+	float batBudget = 0.0f;
+	const RE::BGSLocation* batLocation = nullptr;
+	float batLocationFactor = 0.5f;
+	/** @brief Sends out a few bats looping erratically at dusk, most of all around dungeons, ruins and towns. */
+	void BuildBatEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw);
+	const RE::TESWorldSpace* wildlifeWorld = nullptr;
+	bool wildlifeAllowed = true;
+	/** @brief False in skyless and otherworldly worldspaces (Apocrypha, Soul Cairn, Oblivion realms, Sovngarde), where no birds, bats or insects belong. */
+	bool IsWildlifeWorld();
+	float emberBudget = 0.0f;
+	std::vector<RE::NiPoint4> emberSources;
+	float emberScanTimer = 0.5f;
+	bool emberFireModelsLoaded = false;
+	std::unordered_map<std::string, float> emberFireModels;
+	std::unordered_map<RE::FormID, bool> emberFireBases;
+	/** @brief Finds enabled placed refs near the player whose model is on the Snow Cover fire list; each source sits at the bottom of its additive flame shapes, not below the ref origin, w = flame spread. */
+	void ScanEmberFires(const RE::NiPoint3& a_cameraPosition);
+	/** @brief Sends embers up from the fires ScanEmberFires found. */
+	void BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
 	std::vector<SpawnEvent> frameEvents;
 	std::unordered_map<RE::FormID, WadeTravel> wadeTravel;
 	std::unordered_map<RE::FormID, ActorBreath> actorBreath;

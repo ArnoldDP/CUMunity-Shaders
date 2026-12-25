@@ -22,9 +22,14 @@ Texture2D<float> FarZenithDepth : register(FAR_ZENITH_REGISTER);
 
 int FarCoverage(float3 positionMS, out float positionDepth, out float occluderDepth)
 {
-	if (!Skylighting::SampleZenith(FarZenithDepth, positionMS, positionDepth, occluderDepth))
+	float gap;
+	uint2 dims;
+	const bool captured = Skylighting::SampleZenith(FarZenithDepth, positionMS, gap, dims);
+	positionDepth = Skylighting::ZenithProject(positionMS).z;
+	occluderDepth = captured ? positionDepth - gap : 0;
+	if (!captured)
 		return -1;
-	return positionDepth > occluderDepth ? 1 : 0;
+	return gap > 0 ? 1 : 0;
 }
 
 static const float kFarCoverFade = 16.0;    // game units under a roof over which a point counts as covered

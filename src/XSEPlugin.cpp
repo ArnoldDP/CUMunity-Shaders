@@ -9,6 +9,7 @@
 #include "Menu/AdvancedSettingsRenderer.h"
 #include "Menu/ThemeManager.h"
 #include "NativeMenu/NativeMenu.h"
+#include "Presets/UnifiedPresetCatalog.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/EditorIDCache.h"
@@ -103,7 +104,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 				globals::state->flatWorldMapLoaded = GetModuleHandleW(L"FlatMapMarkersSSE.dll") != nullptr;
 				if (globals::state->flatWorldMapLoaded)
-					logger::info("FlatMapMarkersSSE detected, Effects11, Post Processing and Linear Lighting are disabled on the world map");
+					logger::info("FlatMapMarkersSSE detected, world map effects are disabled while the paper map is open");
 
 				auto shaderCache = globals::shaderCache;
 
@@ -127,6 +128,8 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 			if (errors.empty()) {
 				globals::OnDataLoaded();
+				State::RegisterSceneTransitions();
+				UnifiedPresetCatalog::GetSingleton().ShowBaselineConflicts();
 				EngineFix::InstallOnDataLoadedFixes();
 				FrameAnnotations::OnDataLoaded();
 
@@ -187,6 +190,7 @@ bool Load()
 	I18n::GetSingleton()->Init();
 
 	state->Load();
+	state->shaderDebugInfoAtStartup = state->enableShaderDebugInfo;
 	state->LoadTheme();  // Load the active theme preset
 
 	// Initialize theme system - create default themes and discover existing ones
@@ -208,11 +212,13 @@ bool Load()
 		L"Data/SKSE/Plugins/NVIDIA_Reflex.dll",
 		L"Data/SKSE/Plugins/MARA.dll",
 		L"Data/SKSE/Plugins/NativeWaterLightStabilizer.dll",
+		L"Data/SKSE/Plugins/HorizonFix.dll",
 		L"Data/SKSE/Plugins/DynamicWetness.dll",
 		L"Data/SKSE/Plugins/skyrim-runtime-extender/reversed_z.dll",
 		L"Data/SKSE/Plugins/NativeMeshLightFlickerFix.dll",
 		L"Data/SKSE/Plugins/DripSim.dll",
-		L"Data/SKSE/Plugins/DripSimRain.dll"
+		L"Data/SKSE/Plugins/DripSimRain.dll",
+		L"Data/SKSE/Plugins/FasterLighting.dll"
 	};
 
 	for (const auto dll : incompatibleDLLs) {

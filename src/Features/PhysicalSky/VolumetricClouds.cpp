@@ -727,6 +727,17 @@ bool PhysicalSky::EnsureVolumetricScreenResources()
 	return true;
 }
 
+void PhysicalSky::ReleaseVolumetricScreenResources()
+{
+	ID3D11ShaderResourceView* nullViews[2] = {};
+	globals::d3d::context->PSSetShaderResources(100, 2, nullViews);
+	globals::d3d::context->PSSetShaderResources(54, 1, nullViews);
+	for (const auto& target : kScreenTargets)
+		(this->*target.texture).reset();
+	volMainHistoryValid = false;
+	volHistoryFrameDim = {};
+}
+
 bool PhysicalSky::EnsureCloudAmbientTransportResources()
 {
 	if (texCloudAmbientSweep)

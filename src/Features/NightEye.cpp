@@ -53,6 +53,7 @@ namespace
 		float minimum;
 		float maximum;
 	};
+	constexpr uint32_t kInputIdleFrames = 600;
 	constexpr Range kUnit{ 0.0f, 1.0f };
 	constexpr Range kExposure{ 0.0f, 4.0f };
 	constexpr Range kGamma{ 0.2f, 2.0f };
@@ -589,6 +590,13 @@ void NightEye::Reset()
 {
 	boundMaskValid = false;
 
+	if (inputTexture && globals::state->frameCount - lastPostProcessFrame > kInputIdleFrames) {
+		inputView = nullptr;
+		inputTexture = nullptr;
+		inputDescription = {};
+		inputFormat = DXGI_FORMAT_UNKNOWN;
+	}
+
 	const float frameDelta = RE::GetSecondsSinceLastFrame();
 	const float delta = std::isfinite(frameDelta) ? std::clamp(frameDelta, 0.0f, kMaximumFrameStep) : 0.0f;
 	auto* state = globals::state;
@@ -679,6 +687,7 @@ void NightEye::RenderPostProcess(ID3D11Texture2D* a_texture, ID3D11RenderTargetV
 	auto* view = a_view;
 	if (!texture || !view || !PrepareInput(texture, view))
 		return;
+	lastPostProcessFrame = globals::state->frameCount;
 
 	const float direction = settings.AnaglyphSwap ? -1.0f : 1.0f;
 	const bool floatInput = inputFormat == DXGI_FORMAT_R16G16B16A16_FLOAT || inputFormat == DXGI_FORMAT_R32G32B32A32_FLOAT;

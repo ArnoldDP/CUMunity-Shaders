@@ -129,6 +129,7 @@ struct RadianceCascades : public Feature
 		float FarBounce = 0.2f;              ///< Albedo assumed for the surfaces the far layer bounces sunlight from.
 		bool InteriorLayer = true;           ///< Interior layer: the cell's geometry voxelised and lit.
 		float InteriorStrength = 1.0f;       ///< Multiplier on interior-layer light.
+		bool InteriorHalfRate = true;        ///< Relights the interior voxels on even frames and gathers them on odd ones.
 		float InteriorScreenReach = 256.0f;  ///< Indoors, distance in game units past which screen rays leave light to the voxels; 0 = whole screen.
 		float InteriorAmbientBounce = 0.0f;  ///< Share of the game's ambient term that bounces indoors.
 		float FarSky = 0.01f;                ///< Sky light in the far layer; leave at 0 while the game's ambient is kept.
@@ -220,7 +221,11 @@ private:
 	bool AlbedoMapReady() const { return albedoSplatCS && albedoMapCS && texAlbedoSplat; }
 	/// Builds the radiance mip chain: tent-filtered when the downsample shader compiled, else GenerateMips.
 	void BuildRadianceMips();
-	/// (Re)creates the far-layer texture for the chosen resolution; no-op when it already matches.
+	/// Creates the near layer's textures on the first frame the feature runs.
+	void SetupTextures();
+	/// Frees every texture and the interior voxel buffers while the feature is switched off.
+	void ReleaseTextures();
+	/// (Re)creates the far-layer texture for the chosen resolution, and frees it indoors or with the far layer off.
 	void SetupFarResources();
 	/// Whether the far layer can be built this frame: enabled, outdoors, with Skylighting's probes.
 	bool FarLayerActive() const;

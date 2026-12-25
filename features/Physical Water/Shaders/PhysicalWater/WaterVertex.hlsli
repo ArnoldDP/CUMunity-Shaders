@@ -19,9 +19,7 @@ struct VS_OUTPUT
 	// How far the domain stage moved this point from the rest surface, game units; zero without tessellation
 	float3 SurfaceOffset : TEXCOORD6;
 #else
-#	if !defined(UNIFIED_WATER)
 	float4 FogParam : COLOR0;
-#	endif
 	float4 WPosition : TEXCOORD0;
 	float4 TexCoord1 : TEXCOORD1;
 	float4 TexCoord2 : TEXCOORD2;

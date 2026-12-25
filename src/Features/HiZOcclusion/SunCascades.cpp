@@ -2,8 +2,8 @@
 
 #include "CascadeCadence.h"
 #include "Features/HiZOcclusion.h"
+#include "Features/InteriorSun.h"
 #include "Globals.h"
-#include "LampShadows.h"
 #include "Utils/VersionedRelocation.h"
 
 namespace SunCascades
@@ -55,7 +55,7 @@ namespace SunCascades
 
 		bool Active()
 		{
-			return installed && globals::features::hiZOcclusion.loaded && globals::features::hiZOcclusion.settings.staggeredSunShadows;
+			return installed && globals::features::hiZOcclusion.loaded && globals::features::hiZOcclusion.settings.staggeredSunShadows && !globals::features::interiorSun.DrawsIntoSunCascades();
 		}
 
 		// every pass draw goes through the entry hook
@@ -353,18 +353,11 @@ namespace SunCascades
 						std::scoped_lock guard(lock);
 						cadence.Forget(~0u);
 					}
-					if (LampShadows::Render(a_light, a_descriptor, a_count, a_flags, reinterpret_cast<LampShadows::RenderFn>(func.address()))) {
-						return;
-					}
-					func(a_light, a_descriptor, a_count, a_flags);
-					LampShadows::Written(a_descriptor);
-					return;
+					return func(a_light, a_descriptor, a_count, a_flags);
 				}
 				const int i = CascadeOf(a_light, a_descriptor);
 				if (i < 0) {
-					func(a_light, a_descriptor, a_count, a_flags);
-					LampShadows::Written(a_descriptor);
-					return;
+					return func(a_light, a_descriptor, a_count, a_flags);
 				}
 
 				bool skip = false;
@@ -407,9 +400,7 @@ namespace SunCascades
 					return;
 				}
 
-				if (!LampShadows::RenderSun(a_light, a_descriptor, i, a_count, a_flags, reinterpret_cast<LampShadows::RenderFn>(func.address()))) {
-					func(a_light, a_descriptor, a_count, a_flags);
-				}
+				func(a_light, a_descriptor, a_count, a_flags);
 				// volumetric pass
 				if (a_flags & kVolumetricPass) {
 					return;
@@ -447,7 +438,7 @@ namespace SunCascades
 		{
 			static void thunk(RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags)
 			{
-				if (draining || LampShadows::SkipPass(a_pass)) {
+				if (draining) {
 					return;
 				}
 				func(a_pass, a_technique, a_alphaTest, a_renderFlags);
@@ -477,9 +468,6 @@ namespace SunCascades
 
 		stl::detour_thunk<BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100854, 107644));
 		passHooked = BSBatchRenderer_RenderPassImmediately::func.address() != 0;
-		if (passHooked) {
-			LampShadows::Install();
-		}
 
 		// first registration is hiz's hook
 		const auto secondRegistration = REL::RelocationID(74809, 76558).address() + REL::Relocate(0x159, 0x199);  // BSCullingProcess::sub

@@ -317,9 +317,9 @@ namespace
 		auto* property = moon && moon->moonMesh ? skyrim_cast<RE::BSSkyShaderProperty*>(moon->moonMesh->GetGeometryRuntimeData().shaderProperty.get()) : nullptr;
 		const auto* bound = property ? property->GetBaseTexture() : nullptr;
 		const std::string_view boundPath = bound ? bound->name.c_str() : "";
-		if (boundPath == photometry.texturePath && linearLighting == photometry.linearLighting)
+		if (boundPath == photometry.texturePath)
 			return;
-		photometry = { .texturePath = std::string(boundPath), .linearLighting = linearLighting };
+		photometry = { .texturePath = std::string(boundPath) };
 		const auto full = bound ? MoonTexture::GetMeanColor(moon->stateTextures[RE::Moon::Phases::Phase::kFull].c_str(), linearLighting) : std::nullopt;
 		const auto current = full ? MoonTexture::GetMeanColor(boundPath, linearLighting) : std::nullopt;
 		const float fullLuminance = full ? GetWorkingLuminance(*full) : 0.f;
@@ -609,6 +609,11 @@ void PhysicalSky::SaveSettings(json& o_json)
 	o_json = settings;
 }
 
+json PhysicalSky::GetSettingMapEntrySchemas() const
+{
+	return { { "worldspaceWhitelist", WorldspaceInfo{} } };
+}
+
 Aerosol::Optics PhysicalSky::Settings::GetAerosolOptics() const
 {
 	if (aerosolType > Aerosol::Type::Custom && aerosolType < Aerosol::Type::Count)
@@ -627,6 +632,7 @@ void PhysicalSky::Settings::ApplyAerosolOptics()
 
 bool PhysicalSky::IsActive() const
 {
+	// Needs Linear Lighting, which only Post Processing mode runs. Interiors run only when forced on.
 	return loaded && settings.enabled && PostProcessingMode::Get() == PostProcessingMode::Mode::PostProcessing &&
 	       (settings.forceEnableAllInteriorCells || !IsCurrentCellInterior());
 }
@@ -1935,6 +1941,8 @@ void PhysicalSky::UpdateShaders()
 		atmosphereLutCache.Invalidate();
 	}
 	shaders.Publish();
+	if (shaders.Pending())
+		atmosphereLutCache.Invalidate();
 	if (!baseShadersQueued) {
 		CompileShaders();
 		baseShadersQueued = true;
@@ -2021,7 +2029,12 @@ void PhysicalSky::Reset()
 	}
 	UpdateCloudWind();
 	UpdateCloudStorm(worldspaceID);
-	const bool volumetricCloudsActive = IsActive() && VolumetricCloudsEnabled() && EnsureVolumetricScreenResources();
+	const bool volumetricCloudsWanted = IsActive() && VolumetricCloudsEnabled();
+	if (volumetricCloudsWanted)
+		volumetricIdleFrames = 0;
+	else if (texVolTr && ++volumetricIdleFrames > kVolumetricIdleReleaseFrames)
+		ReleaseVolumetricScreenResources();
+	const bool volumetricCloudsActive = volumetricCloudsWanted && EnsureVolumetricScreenResources();
 	voxelCloudManager.Update(settings.voxelClouds, worldspaceID, volumetricCloudsActive);
 	if (volumetricCloudsActive)
 		localNdfManager.Update(settings.cloudMap, ndfTexManager, worldspaceID);
@@ -2233,7 +2246,7 @@ void PhysicalSky::Reset()
 	const auto discRadiance = [&](const float3& lightColor, float diskRadius, const MoonPhotometry& photometry, bool matchLight) {
 		if (GetWorkingLuminance(photometry.fullMean) <= 0.f)
 			return float4(0.f, 0.f, 0.f, kDiscModeVanilla);
-		const float3 phasedLight = lightColor * std::max(photometry.phase, newMoonFloor);
+		const float3 phasedLight = lightColor * photometry.phase;
 		const float currentLuminance = GetWorkingLuminance(photometry.currentMean);
 		const float lightLuminance = GetWorkingLuminance(phasedLight);
 		// A blank phase texture draws nothing to scale, and a dark light leaves nothing to draw

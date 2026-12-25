@@ -293,9 +293,7 @@ VS_OUTPUT main(PatchConstants constants, float3 bary : SV_DomainLocation, const 
 	INTERPOLATE(WorldPosition);
 	INTERPOLATE(PreviousWorldPosition);
 #	else
-#		if !defined(UNIFIED_WATER)
 	INTERPOLATE(FogParam);
-#		endif
 	INTERPOLATE(WPosition);
 	INTERPOLATE(TexCoord1);
 	INTERPOLATE(TexCoord2);

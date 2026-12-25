@@ -1,7 +1,37 @@
 #include "Features/Skin.h"
+#include "Features/WetnessEffects.h"
 #include "Globals.h"
+#include "RE/B/bhkPickData.h"
 #include "State.h"
+#include "Utils/Game.h"
 #include <cmath>
+
+namespace
+{
+	constexpr uint32_t kMaxSkyPicksPerFrame = 4;
+	constexpr float kSkyPickInterval = 0.75f;
+	constexpr float kSkyPickHeight = 3000.0f;
+	constexpr float kRainThreshold = 0.01f;
+
+	bool IsUnderOpenSky(RE::Actor* a_actor)
+	{
+		auto* tes = RE::TES::GetSingleton();
+		if (!tes)
+			return true;
+		const float scale = RE::bhkWorld::GetWorldScale();
+		RE::NiPoint3 from = a_actor->GetPosition();
+		from.z += a_actor->GetHeight() + 24.0f;
+		RE::bhkPickData pick{};
+		pick.rayInput.from = RE::hkVector4(from.x * scale, from.y * scale, from.z * scale, 0.0f);
+		pick.rayInput.to = RE::hkVector4(from.x * scale, from.y * scale, (from.z + kSkyPickHeight) * scale, 0.0f);
+		pick.rayInput.filterInfo.SetCollisionLayer(RE::COL_LAYER::kLOS);
+		tes->Pick(pick);
+		if (!pick.rayOutput.HasHit() || !pick.rayOutput.rootCollidable)
+			return !pick.rayOutput.HasHit();
+		const auto layer = pick.rayOutput.rootCollidable->GetCollisionLayer();
+		return layer == RE::COL_LAYER::kCharController || layer == RE::COL_LAYER::kBiped || layer == RE::COL_LAYER::kBipedNoCC || layer == RE::COL_LAYER::kDeadBip;
+	}
+}
 
 // By PO3
 // https://github.com/powerof3/Splashes-of-Skyrim/blob/master/src/Manager.cpp
@@ -43,7 +73,63 @@ float Skin::GetWaterHeight(const RE::TESObjectREFR* a_ref, const RE::NiPoint3& a
 	return waterHeight;
 }
 
-float4 Skin::GetWetness(RE::BSGeometry* a_geometry)
+void Skin::UpdateGearWetness(RE::Actor* a_actor, ActorWetnessCacheEntry& a_entry, bool a_inWater, float a_depth, float a_positionZ)
+{
+	const uint32_t frame = globals::state->frameCount;
+	if (gearWeather.frame != frame) {
+		gearWeather.frame = frame;
+		gearWeather.picks = 0;
+		gearWeather.clock += std::max(*globals::game::deltaTime, 0.0f);
+		gearWeather.rain = 0.0f;
+		gearWeather.wetness = 0.0f;
+		if (auto& wetnessEffects = globals::features::wetnessEffects; wetnessEffects.loaded && !Util::IsInterior()) {
+			const auto weather = wetnessEffects.GetCommonBufferData();
+			gearWeather.rain = std::clamp(weather.Raining, 0.0f, 1.0f);
+			gearWeather.wetness = std::clamp(weather.Wetness, 0.0f, 1.0f);
+		}
+	}
+
+	const bool fresh = a_entry.clock == 0.0;
+	const float elapsed = fresh ? 0.0f : static_cast<float>(std::clamp(gearWeather.clock - a_entry.clock, 0.0, 600.0));
+	a_entry.clock = gearWeather.clock;
+
+	const bool raining = gearWeather.rain > kRainThreshold;
+	if (!raining) {
+		a_entry.skyKnown = false;
+		a_entry.skyTimer = 0.0f;
+	} else {
+		a_entry.skyTimer -= elapsed;
+		if (a_entry.skyTimer <= 0.0f && gearWeather.picks < kMaxSkyPicksPerFrame) {
+			gearWeather.picks++;
+			const bool first = !a_entry.skyKnown;
+			a_entry.openSky = IsUnderOpenSky(a_actor);
+			a_entry.skyKnown = true;
+			a_entry.skyTimer = kSkyPickInterval;
+			if (first && a_entry.openSky)
+				a_entry.soak = std::max(a_entry.soak, gearWeather.wetness);
+		}
+	}
+
+	const float dry = elapsed / std::max(settings.GearDryTime, 1.0f);
+	if (raining && a_entry.skyKnown && a_entry.openSky)
+		a_entry.soak = std::min(1.0f, a_entry.soak + elapsed * std::lerp(0.4f, 1.0f, gearWeather.rain) / std::max(settings.GearSoakTime, 1.0f));
+	else
+		a_entry.soak = std::max(0.0f, a_entry.soak - dry);
+
+	if (a_inWater) {
+		a_entry.gearWater = 2.0f;
+		a_entry.gearDepth = std::max(a_entry.gearDepth, a_depth);
+	} else {
+		a_entry.gearWater = std::max(0.0f, a_entry.gearWater - 2.0f * dry);
+		if (a_entry.gearWater == 0.0f)
+			a_entry.gearDepth = 0.0f;
+	}
+
+	const float waterLine = a_entry.gearWater > 0.0f ? a_positionZ + a_entry.gearDepth : 0.0f;
+	a_entry.gearOutput = float4(a_entry.output.x, a_entry.gearWater, waterLine, std::max(a_entry.output.w, a_entry.soak));
+}
+
+float4 Skin::GetWetness(RE::BSGeometry* a_geometry, bool a_gear)
 {
 	float4 wetness = float4(0.0f, 0.0f, 0.0f, 0.0f);
 	auto userData = a_geometry->GetUserData();
@@ -62,7 +148,7 @@ float4 Skin::GetWetness(RE::BSGeometry* a_geometry)
 		auto [it, inserted] = actorWetnessMap.try_emplace(actorFormID);
 		auto& cached = it->second;
 		if (!inserted && cached.frameCount == currentFrame) {
-			return cached.output;
+			return a_gear ? cached.gearOutput : cached.output;
 		}
 		cached.frameCount = currentFrame;
 
@@ -89,6 +175,8 @@ float4 Skin::GetWetness(RE::BSGeometry* a_geometry)
 			wetness.y = 0.0f;
 			wetness.w = 0.0f;
 		}
+		const bool inWater = wetness.y > 0.0f;
+		const float waterDepth = wetness.w;
 
 		ExternalWetness external;
 		{
@@ -145,7 +233,11 @@ float4 Skin::GetWetness(RE::BSGeometry* a_geometry)
 
 		const float waterLine = wetness.y > 0.0f ? wetness.z + wetness.w : 0.0f;
 		cached.output = float4(std::max(wetness.x, cached.externalSweat), wetness.y, waterLine, cached.externalWet);
-		return cached.output;
+		if (settings.GearWetness)
+			UpdateGearWetness(actor, cached, inWater, waterDepth, positionZ);
+		else
+			cached.gearOutput = cached.output;
+		return a_gear ? cached.gearOutput : cached.output;
 	}
 	return wetness;
 }

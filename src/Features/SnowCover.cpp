@@ -177,7 +177,10 @@ void SnowCover::UpdateFrame()
 		const float hours = calendar->GetHoursPassed();
 		const float elapsed = lastGameHours >= 0.0f ? std::max(0.0f, hours - lastGameHours) : 0.0f;
 		lastGameHours = hours;
-		timeSnowing = SnowCoverMath::Accumulate(timeSnowing, elapsed, snowing, raining, snowingSpeed, meltingSpeed);
+		// indoors the snow outside holds until the player is back out, as the ice does
+		if (!Util::IsInterior()) {
+			timeSnowing = SnowCoverMath::Accumulate(timeSnowing, elapsed, snowing, raining, snowingSpeed, meltingSpeed, snowingDensity);
+		}
 		perFrame.Month = Util::GetFractionalGameMonth(*calendar);
 	}
 	perFrame.SeasonalAltitude = SnowCoverMath::SeasonalAltitude(perFrame.Month, MaxSummerMonth, MaxWinterMonth, SummerHeightOffset, WinterHeightOffset);
@@ -373,17 +376,24 @@ std::string SnowCover::GetFireModelKey(std::string_view a_model)
 
 void SnowCover::LoadFireModels()
 {
-	fireModels.clear();
-	userFireModels.clear();
 	fireBaseCache.clear();
 	fireSources.clear();
 	fireTracking.store(false, std::memory_order_relaxed);
+	ReadFireModels(fireModels, &userFireModels);
+}
+
+void SnowCover::ReadFireModels(std::unordered_map<std::string, float>& a_models, std::unordered_set<std::string>* a_userModels)
+{
+	a_models.clear();
+	if (a_userModels) {
+		a_userModels->clear();
+	}
 	const auto folder = GetFiresPath();
 	std::vector<std::filesystem::path> files;
 	std::error_code ec;
-	for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
-		if (entry.is_regular_file(ec) && Util::IEquals(entry.path().extension().string(), ".json") && entry.path().filename() != UserFiresFile) {
-			files.push_back(entry.path());
+	for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+		if (std::error_code fileEc; it->is_regular_file(fileEc) && Util::IEquals(Util::PathHelpers::ToUtf8(it->path().extension()), ".json") && it->path().filename() != UserFiresFile) {
+			files.push_back(it->path());
 		}
 	}
 	std::ranges::sort(files);
@@ -393,29 +403,29 @@ void SnowCover::LoadFireModels()
 		const auto document = Util::FileHelpers::ReadJsonFile<json>(file, "Snow Cover fires", 0, &error);
 		if (!document) {
 			if (!error.empty()) {
-				logger::warn("[Snow Cover] Skipping {}: {}", file.generic_string(), error);
+				logger::warn("[Snow Cover] Skipping {}: {}", Util::PathHelpers::ToUtf8(file), error);
 			}
 			continue;
 		}
 		if (!document->is_array()) {
-			logger::warn("[Snow Cover] Skipping {}: root is not an array", file.generic_string());
+			logger::warn("[Snow Cover] Skipping {}: root is not an array", Util::PathHelpers::ToUtf8(file));
 			continue;
 		}
 		const bool user = file.filename() == UserFiresFile;
 		for (const auto& item : *document) {
 			if (!item.is_object() || !item.contains("model") || !item["model"].is_string() || !item.contains("radius") || !item["radius"].is_number()) {
-				logger::warn("[Snow Cover] Skipping a malformed fire entry in {}", file.generic_string());
+				logger::warn("[Snow Cover] Skipping a malformed fire entry in {}", Util::PathHelpers::ToUtf8(file));
 				continue;
 			}
 			const auto key = GetFireModelKey(item["model"].get<std::string>());
 			const float radius = item["radius"].get<float>();
 			if (key.empty() || !std::isfinite(radius)) {
-				logger::warn("[Snow Cover] Skipping a malformed fire entry in {}", file.generic_string());
+				logger::warn("[Snow Cover] Skipping a malformed fire entry in {}", Util::PathHelpers::ToUtf8(file));
 				continue;
 			}
-			fireModels[key] = std::clamp(radius, FIRE_MELT_MIN_RADIUS, FIRE_MELT_MAX_RADIUS);
-			if (user) {
-				userFireModels.insert(key);
+			a_models[key] = std::clamp(radius, FIRE_MELT_MIN_RADIUS, FIRE_MELT_MAX_RADIUS);
+			if (user && a_userModels) {
+				a_userModels->insert(key);
 			}
 		}
 	}
@@ -1067,7 +1077,7 @@ bool SnowCover::IsSnowFree(const RE::BSRenderPass* pass, uint32_t flags) const
 		return true;
 	}
 	float displacement = 0.5f;
-	if (feature == Material::kDefault && property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kVertexLighting)) {
+	if (property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kVertexLighting) && IsMaterialOfType<BSLightingShaderMaterialPBR>(material)) {
 		displacement = 0.5f * std::max(0.0f, static_cast<const BSLightingShaderMaterialPBR*>(material)->GetDisplacementScale());
 	}
 	const auto& bound = pass->geometry->worldBound;
@@ -1162,7 +1172,7 @@ float SnowCover::SnowAmountAt(const RE::NiPoint3& a_position) const
 	}
 	const float map = snowMap.Sample(a_position.x * wsettings.mapScale.x + wsettings.mapOffset.x, a_position.y * wsettings.mapScale.y + wsettings.mapOffset.y);
 	const float environment = (a_position.z - settings.SnowHeightOffset + (map - 0.5f) * wsettings.mapZscale + perFrame.SeasonalAltitude) / wsettings.BlendSmoothness;
-	const float weather = timeSnowing * timeSnowing * timeSnowing * std::max(500.0f, snowingDensity) / 500.0f;
+	const float weather = timeSnowing;
 	return std::clamp(std::max(environment, weather), 0.0f, 1.0f);
 }
 
@@ -1197,6 +1207,30 @@ bool SnowCover::IsPeakWinter() const
 {
 	const auto month = static_cast<uint>(perFrame.Month) % 12u;
 	return month == MaxWinterMonth || month == (MaxWinterMonth + 11u) % 12u;
+}
+
+float SnowCover::IceAltitude() const
+{
+	const float winter = SnowCoverMath::IsIceSeason(perFrame.Month, MaxWinterMonth) ? 1.0f : 0.0f;
+	return -std::lerp(SummerHeightOffset, WinterHeightOffset, winter);
+}
+
+std::optional<float> SnowCover::IceSnowAt(const RE::NiPoint3& a_position) const
+{
+	if (!loaded || !active.load(std::memory_order_relaxed) || !perFrame.wsettings.EnableSnowCover) {
+		return std::nullopt;
+	}
+	const float map = snowMap.Sample(a_position.x * wsettings.mapScale.x + wsettings.mapOffset.x, a_position.y * wsettings.mapScale.y + wsettings.mapOffset.y);
+	return std::clamp((a_position.z - settings.SnowHeightOffset + (map - 0.5f) * wsettings.mapZscale + IceAltitude()) / wsettings.BlendSmoothness, 0.0f, 1.0f);
+}
+
+std::optional<float> SnowCover::IceSnowMaximum(float a_minX, float a_minY, float a_maxX, float a_maxY, float a_z) const
+{
+	const auto maximum = SeasonalSnowMaximum(a_minX, a_minY, a_maxX, a_maxY, a_z);
+	if (!maximum) {
+		return std::nullopt;
+	}
+	return *maximum + (IceAltitude() - perFrame.SeasonalAltitude) / wsettings.BlendSmoothness;
 }
 
 void SnowCover::UpdateSurvival()

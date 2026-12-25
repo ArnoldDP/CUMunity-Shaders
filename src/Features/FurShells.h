@@ -53,6 +53,8 @@ struct FurShells : Feature
 	virtual void RestoreDefaultSettings() override;
 	virtual void SetupResources() override;
 	virtual void PostPostLoad() override;
+	/** @brief Installs the geometry hooks, outside Soft Body's so that the shells use the shader variants it selects. */
+	virtual void DataLoaded() override;
 	virtual void Reset() override;
 	virtual void GenerateShaderPermutations(RE::BSShader* a_shader) override;
 
@@ -61,6 +63,8 @@ struct FurShells : Feature
 	bool DrawShells(UINT a_indexCount, UINT a_startIndexLocation, INT a_baseVertexLocation);
 	void RenderDeferredShells();
 	bool IsDrawing() const { return instanceCount != 0 || replaying; }
+	/** @brief Descriptor bits of the vertex shader bound for the coming draw that State's descriptor lacks. */
+	uint32_t GetBoundVertexFlags() const;
 
 private:
 	struct Hooks;
@@ -87,6 +91,7 @@ private:
 		uint32_t technique = 0;
 		bool alphaTest = false;
 		uint32_t renderFlags = 0;
+		uint32_t cullMode = 0;
 	};
 
 	struct ShellData
@@ -161,6 +166,7 @@ private:
 	winrt::com_ptr<ID3D11Texture2D> depthCopy;
 	winrt::com_ptr<ID3D11ShaderResourceView> depthCopyView;
 	bool depthCopyFailed = false;
+	uint32_t depthCopyIdleFrames = 0;
 	bool deferralClosed = false;
 	bool replaying = false;
 	bool rootTest = false;

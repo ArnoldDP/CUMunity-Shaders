@@ -1,6 +1,7 @@
 // interior voxels: every surface cell's faces lit by the lights that reach it, its own glow and last frame's gathered light, one group per brick, one thread per cell
 
 #include "Common/ColorManagement.hlsli"
+#include "Common/WindowShadow.hlsli"
 #include "LightLimitFix/Attenuation.hlsli"
 #include "RadianceCascades/Common.hlsli"
 #include "RadianceCascades/Interior.hlsli"
@@ -11,11 +12,11 @@ StructuredBuffer<uint> CellInfo : register(t1);
 StructuredBuffer<LightLimitFix::Light> Lights : register(t2);  // by slot
 StructuredBuffer<uint> SlotKeys : register(t3);
 StructuredBuffer<uint> BrickLights : register(t4);
-StructuredBuffer<uint> CellVisibility : register(t5);   // per cell, kVisibilityWords words: each brick light's arriving share, four bits
-StructuredBuffer<uint> CellAlbedo : register(t6);       // RGB9E5
-StructuredBuffer<LightCone> Cones : register(t7);       // by slot
-StructuredBuffer<uint> CellBounce : register(t8);       // last frame's gather, RGB9E5
-StructuredBuffer<uint> CellInstance : register(t9);     // instance + 1 of the mesh covering the cell
+StructuredBuffer<uint> CellVisibility : register(t5);  // per cell, kVisibilityWords words: each brick light's arriving share, four bits
+StructuredBuffer<uint> CellAlbedo : register(t6);  // RGB9E5
+StructuredBuffer<LightCone> Cones : register(t7);  // by slot
+StructuredBuffer<uint> CellBounce : register(t8);     // last frame's gather, RGB9E5
+StructuredBuffer<uint> CellInstance : register(t9);   // instance + 1 of the mesh covering the cell
 StructuredBuffer<float4> InstanceEmit : register(t10);  // rgb the material's emit colour, w its glow map's index into TextureAlbedo
 StructuredBuffer<float4> TextureAlbedo : register(t11);
 StructuredBuffer<uint> CellSun : register(t12);  // per cell, the sun's share reaching each side, a byte each
@@ -25,7 +26,24 @@ RWStructuredBuffer<uint> VoxelStats : register(u1);    // debug counters, bound 
 
 groupshared uint gSlot[kBrickLights];  // slot + 1, 0 for an entry whose light is gone
 
-[numthreads(kBrickCells, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+// Mirrors Lighting.hlsl's windowVisibility: outside every cascade, and in a distant cascade without a map, the sun is shut out
+float SunWindowVisibility(float3 positionWS)
+{
+	float visibility = 0.0;
+	bool found = false;
+	[unroll] for (uint i = 0; i < 3; ++i)
+	{
+		const float3 ls = positionWS.x * SunWindowRows[i * 4].xyz + positionWS.y * SunWindowRows[i * 4 + 1].xyz + positionWS.z * SunWindowRows[i * 4 + 2].xyz + SunWindowRows[i * 4 + 3].xyz;
+		if (!found && all(ls.xy >= 0.0) && all(ls.xy < 1.0)) {
+			found = true;
+			visibility = (i < 2 || (SunWindows & 4u)) ? WindowShadow::Visibility(i, ls, false) : 0.0;
+		}
+	}
+	return visibility;
+}
+
+[numthreads(kBrickCells, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
 	const uint brick = gid.x;
 	const float3 brickMin = GridOrigin + (float3)UnpackBrick(BrickCoords[brick]) * kBrickSize;
 	if (gi < kBrickLights) {
@@ -114,7 +132,8 @@ groupshared uint gSlot[kBrickLights];  // slot + 1, 0 for an entry whose light i
 	}
 	// Interior Sun: the sun's colour and direction as the lighting shaders take them, through the share the sun pass found
 	const uint sunShares = SunOn ? CellSun[cell] : 0u;
-	const float3 sunColor = Color::DirectionalLight(SharedData::DirLightColor.xyz);
+	const float sunWindow = (sunShares != 0 && (SunWindows & 1u)) ? SunWindowVisibility(p) : 1.0;
+	const float3 sunColor = Color::DirectionalLight(SharedData::DirLightColor.xyz) * sunWindow;
 	[unroll] for (uint f = 0; f < kCellFaces; ++f)
 	{
 		if (front & (1u << f)) {

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "Feature.h"
+#include "Presets/CommunityShadersCompat.h"
 
 /// Shared Community Shaders / feature compatibility checks for unified packs and Scene Manager exports.
 namespace PresetCompatibility
@@ -34,8 +35,12 @@ namespace PresetCompatibility
 	/** @return Gap when the running CS build is older than required; None when equal/newer or unparsable. */
 	VersionGap CompareRequiredCsVersion(std::string_view requiredCsVersion);
 
-	/// Feature short names from the pack that are not loaded in this session.
+	/// Feature short names from the pack that are part of this build but not loaded in this session; a Community
+	/// Shaders-only feature counts as its translation target.
 	std::vector<std::string> MissingRequiredFeatures(const std::vector<std::string>& requiredFeatures);
+
+	/// Feature short names from the pack that this build does not have and cannot translate.
+	std::vector<std::string> UnavailableRequiredFeatures(const std::vector<std::string>& requiredFeatures);
 
 	/// Plugin file names (.esp/.esm/.esl) from the pack that are not in the active load order.
 	std::vector<std::string> MissingRequiredPlugins(const std::vector<std::string>& requiredPlugins);
@@ -50,6 +55,12 @@ namespace PresetCompatibility
 		std::string versionMessageCompact;
 		std::vector<std::string> missingFeatures;
 		std::string featuresMessage;
+		/// Required features this build does not have: the preset applies without them.
+		std::vector<std::string> unavailableFeatures;
+		std::string unavailableMessage;
+		/// Set for a pack made for Community Shaders.
+		std::string hostMessage;
+		std::string hostMessageCompact;
 		std::vector<std::string> missingPlugins;
 		std::string pluginsMessage;
 
@@ -57,8 +68,9 @@ namespace PresetCompatibility
 		bool HasIssues() const { return versionGap != VersionGap::None || !missingFeatures.empty(); }
 	};
 
+	/** @brief Checks a pack against this session; requiredCsVersion is only compared for packs made with Bottled Shaders. */
 	Warning Evaluate(std::string_view requiredCsVersion, const std::vector<std::string>& requiredFeatures,
-		const std::vector<std::string>& requiredPlugins);
+		const std::vector<std::string>& requiredPlugins, CommunityShadersCompat::Host host = CommunityShadersCompat::Host::BottledShaders);
 
 	/** @brief Draws compact coloured warning lines; returns whether anything was drawn. */
 	bool DrawWarnings(const Warning& warning, bool compact);

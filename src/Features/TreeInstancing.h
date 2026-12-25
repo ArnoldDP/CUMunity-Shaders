@@ -3,6 +3,10 @@
 #include "Buffer.h"
 #include "State.h"
 
+// C4324: the 16-byte-aligned scratch arrays pad TreeInstancing.
+#pragma warning(push)
+#pragma warning(disable: 4324)
+
 /**
  * @brief Draws trees that share a mesh with one instanced draw per group: in the sun shadow cascades, the shadow maps
  * of local lights and the main depth prepass (Utility shader), and in the main deferred pass (Lighting shader).
@@ -71,7 +75,6 @@ public:
 		std::uint32_t skinnedPasses = 0;           // of those, skinned
 		std::uint32_t otherGeometryPasses = 0;     // of those, not a tri shape or mesh LOD tri shape
 		std::uint32_t blendedPasses = 0;           // of those, in an alpha-blended pass list
-		std::uint32_t shadowCachePasses = 0;       // of those, left to Hi-Z's shadow cache
 		std::uint32_t rejectedPasses = 0;          // of those, whose shader setup this feature does not cover
 		std::uint32_t rejectedNoCustomShader = 0;  // of the rejected, with no CS vertex shader bound
 		std::uint32_t rejectedForward = 0;         // of the rejected, drawn forward or into reflections
@@ -332,3 +335,5 @@ private:
 	/** @brief Grows the instance buffer to hold a_rows rows. Returns false if it could not. */
 	bool EnsureInstanceCapacity(std::uint32_t a_rows);
 };
+
+#pragma warning(pop)

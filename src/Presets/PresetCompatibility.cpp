@@ -105,10 +105,21 @@ namespace PresetCompatibility
 		for (const auto& shortName : requiredFeatures) {
 			if (shortName.empty())
 				continue;
-			if (!Feature::FindFeatureByShortName(shortName))
+			const auto resolved = CommunityShadersCompat::ResolveFeatureName(shortName);
+			if (Feature::IsFeatureKnown(resolved) && !Feature::FindFeatureByShortName(resolved))
 				missing.push_back(shortName);
 		}
 		return missing;
+	}
+
+	std::vector<std::string> UnavailableRequiredFeatures(const std::vector<std::string>& requiredFeatures)
+	{
+		std::vector<std::string> unavailable;
+		for (const auto& shortName : requiredFeatures) {
+			if (!shortName.empty() && !Feature::IsFeatureKnown(CommunityShadersCompat::ResolveFeatureName(shortName)))
+				unavailable.push_back(shortName);
+		}
+		return unavailable;
 	}
 
 	std::vector<std::string> MissingRequiredPlugins(const std::vector<std::string>& requiredPlugins)
@@ -130,40 +141,52 @@ namespace PresetCompatibility
 	}
 
 	Warning Evaluate(std::string_view requiredCsVersion, const std::vector<std::string>& requiredFeatures,
-		const std::vector<std::string>& requiredPlugins)
+		const std::vector<std::string>& requiredPlugins, CommunityShadersCompat::Host host)
 	{
+		const bool communityShaders = host == CommunityShadersCompat::Host::CommunityShaders;
 		Warning warning;
-		warning.versionGap = CompareRequiredCsVersion(requiredCsVersion);
+		warning.versionGap = communityShaders ? VersionGap::None : CompareRequiredCsVersion(requiredCsVersion);
 		warning.missingFeatures = MissingRequiredFeatures(requiredFeatures);
+		warning.unavailableFeatures = UnavailableRequiredFeatures(requiredFeatures);
 		warning.missingPlugins = MissingRequiredPlugins(requiredPlugins);
 
 		auto* i18n = I18n::GetSingleton();
 		const std::string required{ requiredCsVersion };
+		if (communityShaders) {
+			warning.hostMessage = T("menu.presets.compat_host_cs",
+				"Made for Community Shaders. It is set up to look the same here.");
+			warning.hostMessageCompact = T("menu.presets.compat_host_cs_short", "Community Shaders preset");
+		}
 		if (warning.versionGap == VersionGap::Major) {
 			warning.versionMessage = i18n->Format("menu.presets.compat_cs_major",
 				{ { "required", required }, { "current", CurrentCsVersionString() } },
-				"Made for Bottled Shaders {required}. This build ({current}) is a major version behind and may not work correctly.");
+				"Made for Bottled Shaders {required}; you have {current}. It may look different until you update.");
 			warning.versionMessageCompact = i18n->Format("menu.presets.compat_cs_major_short",
 				{ { "required", required } },
-				"Needs Bottled Shaders {required}+");
+				"Made for a newer version ({required})");
 		} else if (warning.versionGap == VersionGap::Minor) {
 			warning.versionMessage = i18n->Format("menu.presets.compat_cs_minor",
 				{ { "required", required }, { "current", CurrentCsVersionString() } },
-				"Made for Bottled Shaders {required}. This build ({current}) is slightly older.");
+				"Made for Bottled Shaders {required}; you have {current}. It should still work fine.");
 			warning.versionMessageCompact = i18n->Format("menu.presets.compat_cs_minor_short",
 				{ { "required", required } },
-				"Made for CS {required}");
+				"Made for version {required}");
 		}
 
 		if (!warning.missingFeatures.empty()) {
 			warning.featuresMessage = i18n->Format("menu.presets.compat_features_missing",
 				{ { "features", JoinNames(warning.missingFeatures) } },
-				"Missing required feature(s): {features}");
+				"Some parts need {features}, which is not enabled right now.");
+		}
+		if (!warning.unavailableFeatures.empty()) {
+			warning.unavailableMessage = i18n->Format("menu.presets.compat_features_unavailable",
+				{ { "features", JoinNames(warning.unavailableFeatures) } },
+				"{features} is not part of Bottled Shaders, so that part is skipped.");
 		}
 		if (!warning.missingPlugins.empty()) {
 			warning.pluginsMessage = i18n->Format("menu.presets.compat_plugins_missing",
 				{ { "plugins", JoinNames(warning.missingPlugins) } },
-				"Made with plugin(s) not in your load order: {plugins}");
+				"Made with {plugins}, which is not in your load order. Parts that use it will not apply.");
 		}
 		return warning;
 	}
@@ -189,13 +212,13 @@ namespace PresetCompatibility
 		                              warning.versionMessageCompact :
 		                              warning.versionMessage;
 
-		if (warning.versionGap == VersionGap::Major)
-			drawLine(theme.StatusPalette.Error, versionText);
-		else if (warning.versionGap == VersionGap::Minor)
-			drawLine(theme.StatusPalette.Warning, versionText);
-
+		drawLine(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), compact ? warning.hostMessageCompact : warning.hostMessage);
+		// Only a pack that may look different is orange; the rest is information, not a fault.
+		const ImVec4 info = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+		drawLine(warning.versionGap == VersionGap::Major ? theme.StatusPalette.Warning : info, versionText);
 		drawLine(theme.StatusPalette.Warning, warning.featuresMessage);
-		drawLine(theme.StatusPalette.Warning, warning.pluginsMessage);
+		drawLine(info, warning.unavailableMessage);
+		drawLine(info, warning.pluginsMessage);
 		return drew;
 	}
 }

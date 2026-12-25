@@ -1,5 +1,6 @@
 #include "SnowCover.h"
 
+#include "Utils/DebugSection.h"
 #include "Utils/UI.h"
 
 #define I18N_KEY_PREFIX "feature.snow_cover."
@@ -73,8 +74,6 @@ void SnowCover::DrawSettings()
 		if (Util::BeginPillTabItem(T(TKEY("tab_worldspace"), "Worldspace"))) {
 			ImGui::TextUnformatted(lastWorldspace.c_str());
 			ImGui::TextWrapped("%s", status.c_str());
-			ImGui::Text(T(TKEY("time_snowing"), "TimeSnowing: %.3f"), timeSnowing);
-			ImGui::Text(T(TKEY("snowing_density"), "SnowingDensity: %.3f"), snowingDensity);
 			if (Util::Button(T(TKEY("reload"), "Reload config"))) {
 				lastWorldspace.clear();
 				LoadGeometryLists();
@@ -97,6 +96,16 @@ void SnowCover::DrawSettings()
 		Util::EndPillTabBar();
 	}
 	ValidateSettings();
+}
+
+void SnowCover::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section) {
+		return;
+	}
+	ImGui::Text(T(TKEY("debug_snow_depth"), "Snowfall depth: %.3f"), timeSnowing);
+	ImGui::Text(T(TKEY("debug_snow_density"), "Snowfall density: %.3f"), snowingDensity);
 }
 
 void SnowCover::DrawFireModels()

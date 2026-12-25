@@ -345,4 +345,38 @@ namespace ExponentialHeightFog
 	}
 }
 
+#if defined(VALLEY_MIST)
+Texture2D<float> ValleyMistHeightMap : register(t74);
+
+namespace ExponentialHeightFog
+{
+	float ValleyMistTerrainHeight(float2 uv, SamplerState samp)
+	{
+		const float2 range = SharedData::exponentialHeightFogSettings.valleyMistHeightRange;
+		return lerp(range.x, range.y, ValleyMistHeightMap.SampleLevel(samp, uv, 0));
+	}
+
+	/** @brief Mist density at an absolute world position: thickest just above the ground, and in hollows lower than the land around them. */
+	float GetValleyMistDensity(float3 positionAbsWS, SamplerState samp)
+	{
+		const SharedData::ExponentialHeightFogSettings fog = SharedData::exponentialHeightFogSettings;
+		if (fog.valleyMistDensity <= 0.0f)
+			return 0.0f;
+		const float2 uv = positionAbsWS.xy * SharedData::terraOccSettings.Scale.xy + SharedData::terraOccSettings.Offset.xy;
+		if (any(uv <= 0.0f) || any(uv >= 1.0f))
+			return 0.0f;
+
+		const float ground = ValleyMistTerrainHeight(uv, samp);
+		const float above = positionAbsWS.z - ground;
+		if (above > fog.valleyMistThickness * 6.0f)
+			return 0.0f;
+		const float2 reach = 4000.0f * SharedData::terraOccSettings.Scale.xy;
+		const float surround = 0.25f * (ValleyMistTerrainHeight(uv + float2(reach.x, 0.0f), samp) + ValleyMistTerrainHeight(uv - float2(reach.x, 0.0f), samp) +
+										   ValleyMistTerrainHeight(uv + float2(0.0f, reach.y), samp) + ValleyMistTerrainHeight(uv - float2(0.0f, reach.y), samp));
+		const float hollow = saturate((surround - ground) / max(fog.valleyMistDepth, 1.0f));
+		return fog.valleyMistDensity * 0.001f * exp(-max(above, 0.0f) / max(fog.valleyMistThickness, 1.0f)) * (0.15f + 0.85f * hollow);
+	}
+}
+#endif
+
 #endif

@@ -6,6 +6,7 @@
 struct CloudShadows;
 struct DynamicCubemaps;
 struct VolumetricShadows;
+struct ExtendedHorizon;
 struct ExtendedMaterials;
 struct GrassCollision;
 struct GrassLighting;
@@ -13,7 +14,6 @@ struct GrassOptimizations;
 struct TreeInstancing;
 struct HairSpecular;
 struct HiZOcclusion;
-struct HorizonFix;
 struct IBL;
 struct LightBleedFix;
 struct LightLimitFix;
@@ -32,6 +32,7 @@ struct SubsurfaceScattering;
 struct TerrainBlending;
 struct TerrainHelper;
 struct TerrainShadows;
+struct TreeWind;
 struct UnifiedWater;
 struct VanillaFresnel;
 struct VolumetricLighting;
@@ -55,9 +56,11 @@ struct PostProcessing;
 struct ScreenshotFeature;
 struct Skin;
 struct SnowCover;
+struct SoftBody;
 struct ParticleSim;
 struct ProceduralLightning;
 struct ProceduralNightSky;
+struct ProceduralSun;
 struct HeatHaze;
 struct Rainbows;
 struct CameraFX;
@@ -126,6 +129,7 @@ namespace globals
 		extern CloudShadows cloudShadows;
 		extern DynamicCubemaps dynamicCubemaps;
 		extern VolumetricShadows volumetricShadows;
+		extern ExtendedHorizon extendedHorizon;
 		extern ExtendedMaterials extendedMaterials;
 		extern GrassCollision grassCollision;
 		extern GrassLighting grassLighting;
@@ -133,7 +137,6 @@ namespace globals
 		extern TreeInstancing treeInstancing;
 		extern HairSpecular hairSpecular;
 		extern HiZOcclusion hiZOcclusion;
-		extern HorizonFix horizonFix;
 		extern IBL ibl;
 		extern LightBleedFix lightBleedFix;
 		extern LightLimitFix lightLimitFix;
@@ -152,6 +155,7 @@ namespace globals
 		extern TerrainBlending terrainBlending;
 		extern TerrainHelper terrainHelper;
 		extern TerrainShadows terrainShadows;
+		extern TreeWind treeWind;
 		extern UnifiedWater unifiedWater;
 		extern VanillaFresnel vanillaFresnel;
 		extern VolumetricLighting volumetricLighting;
@@ -179,9 +183,11 @@ namespace globals
 		extern PostProcessing postProcessing;
 		extern Skin skin;
 		extern SnowCover snowCover;
+		extern SoftBody softBody;
 		extern ParticleSim particleSim;
 		extern ProceduralLightning proceduralLightning;
 		extern ProceduralNightSky proceduralNightSky;
+		extern ProceduralSun proceduralSun;
 		extern HeatHaze heatHaze;
 		extern Rainbows rainbows;
 		extern CameraFX cameraFX;
@@ -289,6 +295,13 @@ namespace globals
 
 		extern D3D11_MAPPED_SUBRESOURCE* mappedFrameBuffer;
 		extern FrameBufferCache frameBufferCached;
+		/** @brief PerFrame as the world batches left it; frameBufferCached also sees screen-space and menu cameras. */
+		extern FrameBufferCache worldFrameBufferCached;
+		/** @brief State::frameCount when worldFrameBufferCached was captured. */
+		extern uint32_t worldFrameBufferFrame;
+
+		/** @brief This frame's world PerFrame, or frameBufferCached when no world was rendered this frame. */
+		const FrameBufferCache& GetWorldFrameBuffer();
 	}
 
 	namespace rtti

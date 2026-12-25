@@ -1,14 +1,16 @@
-// baked once at load: slice 0 shards cut along the crack art, slice 1 shore noise in y, slice 2 ice haze and normal, slice 3 distance to the crack centre lines, their strength and the way to them
+// baked once at load: slice 0 shards cut along the crack art, slice 1 ice normal in xz, shore noise in y and ao in w, slice 2 ice albedo and roughness, slice 3 distance to the crack centre lines, their strength and the way to them
 #include "Common/Random.hlsli"
 
 cbuffer BakeParams : register(b0)
 {
 	uint Step;
+	uint Material;
 };
 
 Texture2D<float4> CrackTexture : register(t0);
 Texture2D<float4> IceTexture : register(t1);
 Texture2D<float4> IceNormalTexture : register(t2);
+Texture2D<float4> IceMaterialTexture : register(t3);
 
 RWTexture2D<uint> Label : register(u0);
 RWTexture2D<uint> Source : register(u1);
@@ -22,6 +24,9 @@ static const int ShardCells = 24;
 static const float CrackLimit = 0.12;
 static const uint None = 0xFFFFFFFF;
 static const int DriftCells = 32;
+static const uint MaterialPBR = 0;
+static const uint MaterialComplex = 1;
+static const float VanillaRoughness = 0.04;
 static const int2 Sides[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
 
 int2 Wrap(int2 texel)
@@ -235,17 +240,25 @@ float TileNoise(float2 p, int period)
 	Detail[uint3(id.xy, 0)] = float4(toCenter, edge, random);
 }
 
-// shore noise, the water shader reads it to fray the ice edge
+// shore noise, the water shader reads it to fray the ice edge, with the ice normal and ao
 [numthreads(8, 8, 1)] void Snow(uint3 id : SV_DispatchThreadID)
 {
 	const float2 p = (float2(id.xy) + 0.5) * (float(DriftCells) / Size);
-	Detail[uint3(id.xy, 1)] = float4(0.0, TileNoise(p * 3.0, DriftCells * 3), 0.0, 0.0);
+	const float2 normal = IceNormalTexture.Load(int3(Scaled(IceNormalTexture, id.xy), 0)).xy;
+	const float ao = Material == MaterialPBR ? IceMaterialTexture.Load(int3(Scaled(IceMaterialTexture, id.xy), 0)).z : 1.0;
+	Detail[uint3(id.xy, 1)] = float4(normal.x, TileNoise(p * 3.0, DriftCells * 3), normal.y, ao);
 }
 
-// ice haze and the normal xy, so the water shader needs no slot for the game textures
+// ice albedo and roughness, so the water shader needs no slot for the game textures
 [numthreads(8, 8, 1)] void Ice(uint3 id : SV_DispatchThreadID)
 {
-	const float haze = dot(IceTexture.Load(int3(Scaled(IceTexture, id.xy), 0)).rgb, float3(0.2126, 0.7152, 0.0722));
-	const float2 normal = IceNormalTexture.Load(int3(Scaled(IceNormalTexture, id.xy), 0)).xy;
-	Detail[uint3(id.xy, 2)] = float4(haze, 0.0, normal);
+	const float3 albedo = IceTexture.Load(int3(Scaled(IceTexture, id.xy), 0)).rgb;
+	const float4 material = IceMaterialTexture.Load(int3(Scaled(IceMaterialTexture, id.xy), 0));
+	float roughness = VanillaRoughness;
+	if (Material == MaterialPBR) {
+		roughness = material.x;
+	} else if (Material == MaterialComplex) {
+		roughness = 1.0 - material.y;
+	}
+	Detail[uint3(id.xy, 2)] = float4(albedo, roughness);
 }

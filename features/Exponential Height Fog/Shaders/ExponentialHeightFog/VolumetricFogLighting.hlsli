@@ -129,9 +129,12 @@ float3 ComputeDirectionalLightColor(float3 positionWS)
 	if (SharedData::physSkyData.enabled) {
 		if (SharedData::physSkyData.volCloudUseSun != 0u && !SharedData::InInterior && !SharedData::HideSky)
 			dirLightColor = Color::DirectionalLight(SharedData::physSkyData.sunlightColor);
-		const float3 planetPosition = PhysSky::GetMediumPlanetPosition(positionWS);
-		float3 physSkyTransmittance = lerp(1.0f, PhysSky::SampleAtmosphereLightTr(PhysSky::TexTrLut, LinearSampler, planetPosition, lightDirection), SharedData::physSkyData.trMix);
-		dirLightColor *= saturate(physSkyTransmittance);
+		// Only light Physical Sky owns crosses the atmosphere; surfaces receive a retained interior light unattenuated
+		if (SharedData::physSkyData.directionalLightEnabled) {
+			const float3 planetPosition = PhysSky::GetMediumPlanetPosition(positionWS);
+			float3 physSkyTransmittance = lerp(1.0f, PhysSky::SampleAtmosphereLightTr(PhysSky::TexTrLut, LinearSampler, planetPosition, lightDirection), SharedData::physSkyData.trMix);
+			dirLightColor *= saturate(physSkyTransmittance);
+		}
 	}
 #endif
 	return dirLightColor * ExponentialHeightFog::EvaluateHeightFogLightTransmittance(positionWS, FrameBuffer::CameraPosAdjust.xyz, lightDirection);
@@ -265,6 +268,9 @@ float4 ComputeLightScattering(uint3 coord, float3 cellOffset
 	{
 		fogExtinction = ExponentialHeightFog::EvaluateHeightFogExtinction(materialPosition, FrameBuffer::CameraPosAdjust.xyz);
 	}
+#	if defined(VALLEY_MIST)
+	fogExtinction += ExponentialHeightFog::GetValleyMistDensity(materialPosition + FrameBuffer::CameraPosAdjust.xyz, LinearSampler) * SharedData::exponentialHeightFogSettings.volumetricFogExtinctionScale * 0.5f;
+#	endif
 	const float3 fogAlbedo = saturate(SharedData::exponentialHeightFogSettings.volumetricFogAlbedo.rgb) * SharedData::exponentialHeightFogSettings.volumetricFogAlbedo.a;
 	float4 materialScatteringAndExtinction = float4(fogExtinction * fogAlbedo, fogExtinction);
 #else

@@ -160,6 +160,7 @@ private:
 	eastl::unique_ptr<ConstantBuffer> parameters;
 	D3D11_TEXTURE2D_DESC inputDescription{};
 	DXGI_FORMAT inputFormat = DXGI_FORMAT_UNKNOWN;
+	uint32_t lastPostProcessFrame = 0;
 	bool reloadShaders = true;
 	bool shaderCompileFailed = false;
 

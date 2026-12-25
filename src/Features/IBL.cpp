@@ -190,7 +190,7 @@ bool IBL::IsDisabledForCurrentScene() const
 		return false;
 
 	const bool inLoadingScreen = settings.DisableInLoadingScreen && state->IsMainOrLoadingMenuOpen();
-	const bool inWorldMap = settings.DisableInWorldMap && state->isMapMenuOpen;
+	const bool inWorldMap = (settings.DisableInWorldMap && state->isMapMenuOpen) || state->IsFlatWorldMapOpen();
 	return inLoadingScreen || inWorldMap;
 }
 

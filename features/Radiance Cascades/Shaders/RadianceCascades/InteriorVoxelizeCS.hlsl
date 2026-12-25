@@ -33,7 +33,7 @@ RWTexture3D<uint> BrickMap : register(u0);  // brick index + 1, 0 empty
 RWStructuredBuffer<uint> Occupancy : register(u1);
 RWStructuredBuffer<uint> CellInfo : register(u2);  // bits 0-7 solid voxels, 8-13 faces a surface looks out of
 RWStructuredBuffer<uint> BrickCoords : register(u3);
-RWByteAddressBuffer Args : register(u4);               // brick count, 1, 1
+RWByteAddressBuffer Args : register(u4);  // brick count, 1, 1
 RWStructuredBuffer<uint> TintSums : register(u5);      // per cell r, g, b, count in its first four radiance words, before the first relight
 RWStructuredBuffer<uint> CellInstance : register(u6);  // instance + 1 of a mesh covering the cell
 RWStructuredBuffer<uint> CellTint : register(u7);      // RGB9E5
@@ -234,7 +234,8 @@ uint3 RegionBrick(uint index)
 	return RegionMin + uint3(index % dims.x, (index / dims.x) % dims.y, index / (dims.x * dims.y));
 }
 
-[numthreads(64, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+[numthreads(64, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
 	const uint id = (gid.y * GroupsX + gid.x) * 64 + gi;
 	if (Stage == 0 || Stage == 3 || Stage == 4) {
 		if (id < TriangleCount) {

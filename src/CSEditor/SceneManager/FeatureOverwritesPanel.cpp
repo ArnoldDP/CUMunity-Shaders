@@ -58,7 +58,7 @@ namespace
 				feature->SaveSettings(shape);
 				json values = info.values;
 				feature->MigrateLegacySettings(values);
-				Util::Settings::CollectUnknownSettingKeys(values, shape, "", unknownKeys);
+				Util::Settings::CollectUnknownSettingKeys(values, shape, "", unknownKeys, feature->GetSettingMapEntrySchemas());
 			}
 			for (const auto& key : unknownKeys)
 				row.unknownKeys += (row.unknownKeys.empty() ? "" : "\n") + key;

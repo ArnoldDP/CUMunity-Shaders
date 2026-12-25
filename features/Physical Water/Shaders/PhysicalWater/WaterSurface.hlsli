@@ -173,7 +173,7 @@ namespace WaterSurface
 	float3 FlowmapNormal(PS_INPUT input, float normalsDepthFactor, out float blendFactor)
 	{
 #		if defined(UNIFIED_WATER)
-		const float2 flowmapDimensions = input.TexCoord4.xy;
+		const float2 flowmapDimensions = useFlowmapAtlas ? input.TexCoord4.xy : input.TexCoord4.xx;
 #		else
 		const float2 flowmapDimensions = input.TexCoord4.xx;
 #		endif
@@ -223,7 +223,7 @@ namespace WaterSurface
 	float2 FlowVelocity(PS_INPUT input)
 	{
 #		if defined(UNIFIED_WATER)
-		const float2 flowmapDimensions = input.TexCoord4.xy;
+		const float2 flowmapDimensions = useFlowmapAtlas ? input.TexCoord4.xy : input.TexCoord4.xx;
 #		else
 		const float2 flowmapDimensions = input.TexCoord4.xx;
 #		endif
@@ -1000,11 +1000,7 @@ PS_OUTPUT main(PS_INPUT input)
 	const bool inWorld = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld);
 
 	const float distanceFactor = saturate(lerp(FrameBuffer::FrameParams.w, 1, (length(positionWS) - 8192) / (WaterParams.x - 8192)));
-#	if defined(UNIFIED_WATER)
-	const float distanceBlendFactor = 1.0;
-#	else
-	const float distanceBlendFactor = distanceFactor;
-#	endif
+	const float distanceBlendFactor = useUnifiedSurface ? 1.0 : distanceFactor;
 
 	// Water under the pixel before refraction: measured from the scene depth, read from the vertex alpha where the mesh
 	// stores it, or else the water type's alpha

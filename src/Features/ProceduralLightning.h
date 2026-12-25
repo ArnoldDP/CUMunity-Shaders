@@ -16,7 +16,8 @@ struct ProceduralLightning : Feature
 			{ T("feature.procedural_lightning.key_feature_1", "A new bolt shape every strike, with forks that taper out"),
 				T("feature.procedural_lightning.key_feature_2", "Leader, return stroke and re-strike flicker like real lightning"),
 				T("feature.procedural_lightning.key_feature_3", "Hidden by mountains and buildings, softened by fog, lights up the clouds"),
-				T("feature.procedural_lightning.key_feature_4", "Uses each weather's lightning color, and costs nothing between strikes") } };
+				T("feature.procedural_lightning.key_feature_4", "Uses each weather's lightning color, and costs nothing between strikes"),
+				T("feature.procedural_lightning.key_feature_5", "Each flash lights the ground and buildings from the bolt's side, kept out from under roofs and overhangs") } };
 	}
 
 	static constexpr uint32_t kMaxStrikes = 4;
@@ -30,6 +31,7 @@ struct ProceduralLightning : Feature
 		float Intensity = 12.0f;
 		float Width = 1.0f;
 		float CloudGlow = 1.0f;
+		float GroundLight = 1.0f;
 		float FogAbsorption = 0.7f;
 		float Duration = 1.0f;
 		uint MaxBoltsPerFlash = 2;
@@ -83,12 +85,24 @@ struct ProceduralLightning : Feature
 	};
 	static_assert(sizeof(FrameData) == 240);
 
+	struct alignas(16) FlashData
+	{
+		float4 Source[kMaxStrikes];
+		float4 Color[kMaxStrikes];
+		float2 RenderSize;
+		uint32_t Count;
+		float Pad;
+	};
+	static_assert(sizeof(FlashData) == 144);
+
 	Settings settings;
 
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
 	virtual void PostPostLoad() override;
 	virtual void DrawSettings() override;
+	virtual bool HasDebugSection() const override { return true; }
+	virtual void DrawDebugSection() override;
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
@@ -128,6 +142,7 @@ private:
 	void ClearStrikes();
 	void ClearTemporalMask();
 	void Draw();
+	void DrawFlash(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_depth, const float2& a_resolution);
 
 	float4 GetBoltColor(const RE::Sky* a_sky) const;
 	float GetStrikeFloor(float a_cameraZ) const;
@@ -138,9 +153,12 @@ private:
 
 	ID3D11VertexShader* GetBoltVS();
 	ID3D11PixelShader* GetBoltPS();
+	ID3D11VertexShader* GetFlashVS();
+	ID3D11PixelShader* GetFlashPS();
 
 	std::array<Strike, kMaxStrikes> strikes{};
 	std::array<StrikeData, kMaxStrikes> frameStrikes{};
+	std::array<float, kMaxStrikes> flashAmount{};
 	std::vector<Segment> segments;
 	std::vector<Lightning::BoltSegment> generated;
 	std::mt19937 rng{ std::random_device{}() };
@@ -149,17 +167,21 @@ private:
 	bool temporalMaskDirty = false;
 	bool testStrikeQueued = false;
 	bool shaderCompileFailed = false;
+	bool flashCompileFailed = false;
 	uint32_t lastFlashStartTime = 0;
 	uint32_t lastRenderedFrame = UINT32_MAX;
 
 	eastl::unique_ptr<Buffer> segmentBuffer;
 	eastl::unique_ptr<ConstantBuffer> frameConstants;
+	eastl::unique_ptr<ConstantBuffer> flashConstants;
 
 	winrt::com_ptr<ID3D11BlendState> blendState;
 	winrt::com_ptr<ID3D11RasterizerState> rasterizerState;
 	winrt::com_ptr<ID3D11DepthStencilState> depthStencilState;
 	winrt::com_ptr<ID3D11VertexShader> boltVS;
 	winrt::com_ptr<ID3D11PixelShader> boltPS;
+	winrt::com_ptr<ID3D11VertexShader> flashVS;
+	winrt::com_ptr<ID3D11PixelShader> flashPS;
 
 	DebugInfo debug;
 };

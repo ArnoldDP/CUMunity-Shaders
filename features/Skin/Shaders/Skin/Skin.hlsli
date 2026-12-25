@@ -30,6 +30,7 @@ namespace Skin
 		float4 skinDebugParams;   // x: debug view (1 face weights, 2 wrinkle normal change, 3 crease amount, 4 mesh position, 5 shape correction); y: expression blood flow strength
 		float4 skinCondition;     // the actor's skin condition, set by other mods: x flush, y pallor, z frostbite, each 0-1; w how exposed the shape is to frostbite (hands and feet 1), standing in for a missing subsurface map
 		float4 skinWrinkleParams; // x: wrinkle strength, 0 when the head has no wrinkle map; y: crease strength; z: crease density; w: detail tiles per mesh unit and UV tile when the slot holds a body's mesh position map, else 0
+		float4 skinGearParams;
 	};
 
 	// Baked per head type from its expression morphs, R10G10B10A2 holding -1..1 around 512.
@@ -461,6 +462,12 @@ namespace Skin
 		lightingOutput.transmission = min(sssTransmittance * context.lightColor * context.softShadow * material.BaseColor, context.lightColor);
 	}
 
+	// Ambient diffuse occlusion from the skin AO map; direct light does not get it.
+	float3 DiffuseAO(MaterialProperties material)
+	{
+		return MultiBounceAO(material.BaseColor, material.AO);
+	}
+
 	void SkinIndirectLobeWeights(
 		out IndirectLobeWeights lobeWeights,
 		MaterialProperties material,
@@ -488,7 +495,7 @@ namespace Skin
 		horizon *= horizon;
 		lobeWeights.specular *= horizon;
 
-		float3 diffuseAO = MultiBounceAO(material.BaseColor, material.AO);
+		float3 diffuseAO = DiffuseAO(material);
 		float3 specularAO = MultiBounceAO(material.F0, SpecularAOLagarde(NdotV, material.AO, averageRoughness));
 
 		lobeWeights.diffuse *= diffuseAO;

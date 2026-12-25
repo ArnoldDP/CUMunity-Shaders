@@ -17,7 +17,7 @@
     },
     {
         "model": "clutter\\woodfires\\campfire01burning.nif",
-        "radius": 80.0
+        "radius": 72.0
     },
     {
         "model": "clutter\\woodfires\\campfire01landburning.nif",
@@ -97,7 +97,7 @@
     },
     {
         "model": "effects\\fxfirewithembers01.nif",
-        "radius": 116.0
+        "radius": 65.0
     },
     {
         "model": "effects\\fxfirewithembers01_cheap.nif",
@@ -133,7 +133,7 @@
     },
     {
         "model": "furniture\\blacksmithforgemarker.nif",
-        "radius": 48.0
+        "radius": 100.0
     },
     {
         "model": "furniture\\blacksmithforgemarkerwr.nif",

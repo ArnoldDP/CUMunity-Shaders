@@ -29,16 +29,17 @@ using namespace SceneSettingsLocationTargets;
 
 void SceneSettingsManager::DiscoverOverwrites(SceneType type)
 {
-	const auto packRoot = GetActiveScenePackRoot();
-	if (!IsEntryListSceneType(type) || packRoot.empty())
+	if (!IsEntryListSceneType(type))
 		return;
 	const auto previousEntryCount = GetEntries(type).size();
-	const auto basePath = GetOverwritesPath(type, packRoot);
-	if (type == SceneType::TimeOfDay) {
-		for (auto period : kPeriods)
-			DiscoverOverwritesInDir(type, GetOverwriteDir(basePath, period), period);
-	} else {
-		DiscoverOverwritesInDir(type, basePath);
+	for (const auto& packRoot : UnifiedPresetCatalog::GetSingleton().GetActivePackRoots()) {
+		const auto basePath = GetOverwritesPath(type, packRoot);
+		if (type == SceneType::TimeOfDay) {
+			for (auto period : kPeriods)
+				DiscoverOverwritesInDir(type, GetOverwriteDir(basePath, period), period);
+		} else {
+			DiscoverOverwritesInDir(type, basePath);
+		}
 	}
 
 	if (GetEntries(type).size() != previousEntryCount)
@@ -253,19 +254,30 @@ try {
 	};
 
 	if (exportScene) {
-		const auto resolveEntryFileSource = [](const SettingEntry* entry) -> std::optional<std::filesystem::path> {
-			if (entry->deleted || !entry->value.is_string() || entry->value.get_ref<const std::string&>().empty())
+		const auto resolveFileSource = [](const json& value) -> std::optional<std::filesystem::path> {
+			if (!value.is_string() || value.get_ref<const std::string&>().empty())
 				return std::nullopt;
-			auto source = UnifiedPresetCatalog::GetSingleton().ResolveActivePackPath(entry->value.get<std::string>());
+			auto source = UnifiedPresetCatalog::GetSingleton().ResolveActivePackPath(value.get<std::string>());
 			std::error_code ec;
 			if (!std::filesystem::is_regular_file(source, ec))
 				return std::nullopt;
 			return source;
 		};
-		const auto packFile = [&](const SettingEntry* entry) -> const SettingEntry* {
-			const auto source = resolveEntryFileSource(entry);
+		/// Calls back with each value of an entry that may name a file: the value itself, or the "Path" of each
+		/// blended state.
+		const auto forEachFileValue = [](auto& value, const auto& callback) {
+			if (!SceneBlend::IsValid(value)) {
+				callback(value);
+				return;
+			}
+			for (auto& state : value["states"])
+				if (state["value"].contains("Path"))
+					callback(state["value"]["Path"]);
+		};
+		const auto packValue = [&](json& value) {
+			const auto source = resolveFileSource(value);
 			if (!source)
-				return entry;
+				return;
 			auto [it, inserted] = packedFileBySource.try_emplace(*source);
 			if (inserted) {
 				auto dest = std::filesystem::path(kPackFileDir) / source->filename();
@@ -277,16 +289,24 @@ try {
 				it->second = copyPackFile(*source, dest);
 				fileCopyFailed |= !it->second;
 			}
-			if (!it->second)
+			if (it->second)
+				value = *it->second;
+		};
+		const auto packFile = [&](const SettingEntry* entry) -> const SettingEntry* {
+			if (entry->deleted)
+				return entry;
+			auto value = entry->value;
+			forEachFileValue(value, packValue);
+			if (value == entry->value)
 				return entry;
 			auto& packed = packedFileEntries.emplace_back(*entry);
-			packed.value = *it->second;
+			packed.value = std::move(value);
 			return &packed;
 		};
 
 		// A file the pack already ships keeps its path, so no other source may be copied over it.
-		const auto reserveInPackSource = [&](const SettingEntry* entry) {
-			const auto source = resolveEntryFileSource(entry);
+		const auto reserveInPackValue = [&](const json& value) {
+			const auto source = resolveFileSource(value);
 			if (!source)
 				return;
 			std::error_code sourceError, rootError;
@@ -296,6 +316,10 @@ try {
 				return;
 			usedFileDests.insert(Util::FileSystemPathKey(relative));
 			packedFileBySource.try_emplace(*source, relativeString);
+		};
+		const auto reserveInPackSource = [&](const SettingEntry* entry) {
+			if (!entry->deleted)
+				forEachFileValue(entry->value, reserveInPackValue);
 		};
 
 		/// One output file: the root it must stay inside, the type description its metadata carries, and the
@@ -479,6 +503,7 @@ try {
 		if (!BaselineManager::GetSingleton()->IsValidDocument(*document, path) ||
 			!Util::FileHelpers::WriteJsonAtomically(path, *document, kOverwriteJsonIndent, "preset baseline"))
 			return false;
+		BaselineManager::SyncCommunityShadersCounterpart(path);
 	}
 	for (const auto& [featureName, disabled] : info.disableAtBoot)
 		manifest[UnifiedPresetCatalog::kDisableAtBootKey][featureName] = disabled;
@@ -493,11 +518,15 @@ try {
 
 	// The files have landed, so a reload that throws past here must not report the export as failed.
 	try {
-		std::error_code activeEc;
-		const bool exportedIntoActivePack = std::filesystem::equivalent(targetRoot, GetActiveScenePackRoot(), activeEc);
-		if (exportScene && exportedIntoActivePack)
+		// Every enabled scene pack feeds the overwrite layer, not only the one that owns the pipeline.
+		const bool exportedIntoEnabledPack = std::ranges::any_of(UnifiedPresetCatalog::GetSingleton().GetActivePackRoots(),
+			[&](const std::filesystem::path& root) {
+				std::error_code enabledEc;
+				return std::filesystem::equivalent(targetRoot, root, enabledEc);
+			});
+		if (exportScene && exportedIntoEnabledPack)
 			ReloadOverwrites();
-		if (exportForms && exportedIntoActivePack) {
+		if (exportForms && exportedIntoEnabledPack) {
 			// The pack now supplies these values; loose copies would shadow it.
 			for (const auto& edit : formEdits) {
 				std::error_code removeEc;
@@ -546,12 +575,14 @@ void SceneSettingsManager::DiscoverPresetMetadata()
 
 void SceneSettingsManager::DiscoverLocationOverwrites()
 {
-	const auto root = GetLocationOverwritesDir();
-	std::error_code ec;
-	if (!std::filesystem::exists(root, ec))
-		return;
-	for (const auto& directory : GetSortedDirectoryPaths(root, true, "location overwrite directories"))
-		DiscoverLocationOverwritesForTarget(directory);
+	for (const auto& packRoot : UnifiedPresetCatalog::GetSingleton().GetActivePackRoots()) {
+		const auto root = GetLocationOverwritesDir(packRoot);
+		std::error_code ec;
+		if (!std::filesystem::exists(root, ec))
+			continue;
+		for (const auto& directory : GetSortedDirectoryPaths(root, true, "location overwrite directories"))
+			DiscoverLocationOverwritesForTarget(directory);
+	}
 }
 
 void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesystem::path& targetDir)
@@ -562,6 +593,7 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 
 	std::optional<LocationTargetType> resolvedType;
 	std::string resolvedName;
+	std::string resolvedEditorId;
 	std::string resolvedCocCode;
 	std::string canonicalFormKey = formKey;
 	if (const auto formId = Util::SpidToFormId(formKey); formId != 0) {
@@ -583,8 +615,9 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 				return;
 			}
 			resolvedName = Util::GetFormDisplayName(formId);
+			resolvedEditorId = Util::GetFormEditorID(form);
 			if (*resolvedType == LocationTargetType::Cell)
-				resolvedCocCode = Util::GetFormEditorID(form);
+				resolvedCocCode = resolvedEditorId;
 		}
 	}
 
@@ -645,6 +678,8 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 				// Created only once a file yields entries, so a rejected file leaves no empty target behind.
 				auto& config = GetLocationConfigMut(*targetType, canonicalFormKey,
 					!metadataName.empty() ? metadataName : resolvedName);
+				if (!resolvedEditorId.empty())
+					config.editorId = resolvedEditorId;
 				if (!metadataCocCode.empty())
 					config.cocCode = metadataCocCode;
 				else if (!resolvedCocCode.empty())
@@ -666,22 +701,21 @@ void SceneSettingsManager::DiscoverWeatherOverwrites()
 	};
 
 	const auto previousEntryCount = countWeatherEntries();
-	auto baseDir = GetWeatherOverwritesDir();
-	std::error_code ec;
-	if (!std::filesystem::exists(baseDir, ec))
-		return;
-
-	logger::info("[SceneSettings] Discovering weather overwrites in: {}", Util::PathHelpers::ToUtf8(baseDir));
-
-	for (const auto& weatherDirectory : GetSortedDirectoryPaths(baseDir, true, "weather overwrite directories")) {
-		auto folderName = Util::PathHelpers::ToUtf8(weatherDirectory.filename());
-		RE::FormID weatherId = Util::SpidToFormId(folderName);
-		if (weatherId == 0) {
-			logger::warn("[SceneSettings] Weather overwrite folder '{}' could not be resolved - skipping", folderName);
+	for (const auto& packRoot : UnifiedPresetCatalog::GetSingleton().GetActivePackRoots()) {
+		const auto baseDir = GetWeatherOverwritesDir(packRoot);
+		std::error_code ec;
+		if (!std::filesystem::exists(baseDir, ec))
 			continue;
+		logger::info("[SceneSettings] Discovering weather overwrites in: {}", Util::PathHelpers::ToUtf8(baseDir));
+		for (const auto& weatherDirectory : GetSortedDirectoryPaths(baseDir, true, "weather overwrite directories")) {
+			auto folderName = Util::PathHelpers::ToUtf8(weatherDirectory.filename());
+			RE::FormID weatherId = Util::SpidToFormId(folderName);
+			if (weatherId == 0) {
+				logger::warn("[SceneSettings] Weather overwrite folder '{}' could not be resolved - skipping", folderName);
+				continue;
+			}
+			DiscoverWeatherOverwritesForSpid(weatherId, weatherDirectory);
 		}
-
-		DiscoverWeatherOverwritesForSpid(weatherId, weatherDirectory);
 	}
 
 	if (countWeatherEntries() != previousEntryCount)

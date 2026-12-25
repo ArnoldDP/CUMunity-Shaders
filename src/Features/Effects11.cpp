@@ -13,6 +13,7 @@
 #include "Deferred.h"
 #include "Globals.h"
 #include "IBL.h"
+#include "InteriorSun.h"
 #include "LinearLighting.h"
 #include "PostProcessing.h"
 #include "PostProcessingMode.h"
@@ -34,6 +35,13 @@ bool Effects11::HasShaderDefine(RE::BSShader::Type)
 
 namespace
 {
+	/** @brief Reads the live cell, since sky updates can run before Interior Sun's prepass on a cell change. */
+	bool IsInteriorSunCell()
+	{
+		const auto* tes = globals::game::tes;
+		return globals::features::interiorSun.loaded && tes && InteriorSun::IsInteriorWithSun(tes->interiorCell);
+	}
+
 	/** @brief A screen-sized 2D texture with an SRV, plus an RTV and/or UAV on request. */
 	std::unique_ptr<Texture2D> CreateScreenTexture(uint32_t a_width, uint32_t a_height, DXGI_FORMAT a_format, bool a_renderTarget, bool a_unorderedAccess, const char* a_name)
 	{
@@ -116,14 +124,18 @@ namespace
 	};
 	static_assert(sizeof(SunRaysData) == 80);
 
+	/** @brief Picks the visible sun, else the Sky Sync moon when moon rays are on; false when neither qualifies. */
 	bool SelectSunRaysLight(RE::Sky* a_sky, const Effects11::PerFrame& a_perFrame, bool a_sunRays, bool a_moonRays, SunRaysLight& a_light)
 	{
+		// The sun disc's mask falls off much more sharply than the larger, softer moon discs
+		static constexpr float sunMaskExponent = 32.0f;
+		static constexpr float moonMaskExponent = 4.0f;
 		const auto& skySync = globals::features::skySync;
 
 		if (a_sunRays && Util::Sun::GetVisibility() > 0.0f && a_sky->sun && a_sky->sun->sunBase) {
 			if (const auto prop = skyrim_cast<RE::BSSkyShaderProperty*>(a_sky->sun->sunBase->GetGeometryRuntimeData().shaderProperty.get())) {
 				const auto& blend = prop->kBlendColor;
-				a_light = { float3(blend.red, blend.green, blend.blue) * blend.alpha, skySync.GetCelestialDirection(a_sky, SkySync::Caster::Sun), a_perFrame.SunBillboardTan, 32.0f, true };
+				a_light = { float3(blend.red, blend.green, blend.blue) * blend.alpha, skySync.GetCelestialDirection(a_sky, SkySync::Caster::Sun), a_perFrame.SunBillboardTan, sunMaskExponent, true };
 				return true;
 			}
 		}
@@ -139,7 +151,7 @@ namespace
 		const auto moonColor = Util::Moon::GetLightColor(masser ? a_sky->masser : a_sky->secunda, masser ? Util::Moon::MasserBaseColor : Util::Moon::SecundaBaseColor,
 			skySync.settings.NewMoonIntensity, skySync.settings.CrescentMoonIntensity, skySync.settings.FullMoonIntensity)
 		                           .GetColor();
-		a_light = { float3(moonColor.x, moonColor.y, moonColor.z), skySync.GetCelestialDirection(a_sky, caster), masser ? a_perFrame.MasserBillboardTan : a_perFrame.SecundaBillboardTan, 4.0f, false };
+		a_light = { float3(moonColor.x, moonColor.y, moonColor.z), skySync.GetCelestialDirection(a_sky, caster), masser ? a_perFrame.MasserBillboardTan : a_perFrame.SecundaBillboardTan, moonMaskExponent, false };
 		return true;
 	}
 
@@ -238,6 +250,7 @@ void Effects11::UpdateSkyScattering(PerFrame& a_data)
 	a_data.CloudsLightingForwardScattering = std::max(0.0f, timeOfDay("CloudsLightingForwardScattering"));
 	a_data.CloudsLightingDensity = std::max(0.0f, timeOfDay("CloudsLightingDensity"));
 
+	// Fallback sun size matches the vanilla sun billboard; moons without a bound get no rim or glow
 	a_data.SunBillboardTan = 425.0f / 400.0f;
 	a_data.MasserBillboardTan = 0.0f;
 	a_data.SecundaBillboardTan = 0.0f;
@@ -289,9 +302,16 @@ Effects11::PerFrame Effects11::GetCommonBufferData()
 	data.StarsAnimationIntensity = settingManager.GetValue<float>("StarsAnimationIntensity", "SKY");
 	data.FixBlackCrush = settingManager.GetValue<bool>("FixBlackCrush", "SKY");
 
-	data.VolumetricRaysDesaturation = settingManager.GetInterpolatedTimeOfDayValue("Desaturation", "GAMEVOLUMETRICRAYS");
-	auto colorFilter = settingManager.GetInterpolatedColorTimeOfDayValue("ColorFilter", "GAMEVOLUMETRICRAYS");
-	data.VolumetricRaysColorFilter = { colorFilter.x, colorFilter.y, colorFilter.z };
+	const bool interiorSunRays = globals::features::interiorSun.OverridesEffects11Volumetrics();
+	const auto& interiorSunSettings = globals::features::interiorSun.settings;
+	if (interiorSunRays) {
+		data.VolumetricRaysDesaturation = interiorSunSettings.Effects11VolumetricDesaturation;
+		data.VolumetricRaysColorFilter = interiorSunSettings.Effects11VolumetricColorFilter;
+	} else {
+		data.VolumetricRaysDesaturation = settingManager.GetInterpolatedTimeOfDayValue("Desaturation", "GAMEVOLUMETRICRAYS");
+		auto colorFilter = settingManager.GetInterpolatedColorTimeOfDayValue("ColorFilter", "GAMEVOLUMETRICRAYS");
+		data.VolumetricRaysColorFilter = { colorFilter.x, colorFilter.y, colorFilter.z };
+	}
 
 	data.UseProceduralGradientWeights = enableEffect && settingManager.GetValue<bool>("UseProceduralGradientWeights", "SKY");
 	data.ProceduralGradientWeightCurve = settingManager.GetInterpolatedTimeOfDayValue("ProceduralGradientWeightCurve", "SKY");
@@ -301,16 +321,15 @@ Effects11::PerFrame Effects11::GetCommonBufferData()
 
 	data.EnableParticle = enableEffect && !settings.IgnorePresetParticles;
 
-	data.GameVolumetricRaysDisableDithering = settingManager.GetValue<bool>("DisableGameDithering", "GAMEVOLUMETRICRAYS");
+	data.GameVolumetricRaysDisableDithering = interiorSunRays ? interiorSunSettings.Effects11VolumetricDisableDithering : settingManager.GetValue<bool>("DisableGameDithering", "GAMEVOLUMETRICRAYS");
 	const auto& gameVolumetricLighting = VolumetricLighting::GetRenderData();
-	const float gameVolumetricLightFade = globals::features::volumetricLighting.GetLightFade();
 	float3 gameVolumetricSunColor = volumetricSunColor;
 	float3 gameVolumetricCustomColor = { gameVolumetricLighting.color.red, gameVolumetricLighting.color.green, gameVolumetricLighting.color.blue };
 	linearLighting.SRGBToWorking(&gameVolumetricSunColor.x);
 	linearLighting.SRGBToWorking(&gameVolumetricCustomColor.x);
-	data.GameVolumetricRaysSunColor = gameVolumetricSunColor * gameVolumetricLightFade;
+	data.GameVolumetricRaysSunColor = gameVolumetricSunColor;
 	data.GameVolumetricRaysCustomContribution = gameVolumetricLighting.customColor.contribution;
-	data.GameVolumetricRaysCustomColor = gameVolumetricCustomColor * gameVolumetricLightFade;
+	data.GameVolumetricRaysCustomColor = gameVolumetricCustomColor;
 
 	data.ParticleIntensity = settingManager.GetInterpolatedTimeOfDayValue("Intensity", "PARTICLE");
 	data.ParticleLightingInfluence = settingManager.GetInterpolatedTimeOfDayValue("LightingInfluence", "PARTICLE");
@@ -560,7 +579,6 @@ namespace
 	constexpr float minEffectLightingScale = 0.25f;
 	constexpr float maxEffectLightingScale = 8.0f;
 	constexpr float maxTransitionCorrection = 8.0f;
-	constexpr float moonFadeGamma = 2.2f;
 
 	float ColorMean(float3 color)
 	{
@@ -634,7 +652,7 @@ float3 Effects11::GradeSkyColors(std::span<RE::NiColor, RE::TESWeather::ColorTyp
 
 	float rawSunMean = 0.0f;
 	float sunGradingRatio = 1.0f;
-	{
+	if (!IsInteriorSunCell()) {
 		auto& dirLightColor = a_colors[(uint)RE::TESWeather::ColorTypes::kSunlight];
 
 		auto dirLightColorF3 = NiToF3(dirLightColor);
@@ -802,7 +820,7 @@ float3 Effects11::GradeSkyColors(std::span<RE::NiColor, RE::TESWeather::ColorTyp
 	return sunTint;
 }
 
-void Effects11::BlendGradedWeathers(RE::Sky* a_sky, std::span<RE::NiColor, RE::TESWeather::ColorTypes::kTotal> a_graded)
+void Effects11::BlendGradedWeathers(RE::Sky* a_sky, std::span<RE::NiColor, RE::TESWeather::ColorTypes::kTotal> a_graded) const
 {
 	const auto transition = GetGradedTransition(a_sky);
 	if (!transition)
@@ -847,23 +865,8 @@ void Effects11::BlendGradedWeathers(RE::Sky* a_sky, std::span<RE::NiColor, RE::T
 		GradeSkyColors(currentColors);
 	}
 
-	const bool lastHidesMoons = lastColors[ColorTypes::kMoonGlare] == RE::NiColor{};
-	const bool currentHidesMoons = currentColors[ColorTypes::kMoonGlare] == RE::NiColor{};
-	if (nightSunlight) {
-		nightLightLast = lastHidesMoons ? 0.0f : 1.0f;
-		nightLightCurrent = currentHidesMoons ? 0.0f : 1.0f;
-		lastColors[ColorTypes::kSunlight] *= nightLightLast;
-		currentColors[ColorTypes::kSunlight] *= nightLightCurrent;
-	}
-
-	SkyColors targets;
 	for (uint32_t type = 0; type < ColorTypes::kTotal; ++type)
-		targets[type] = lastColors[type] * (1.0f - pct) + currentColors[type] * pct;
-	if (lastHidesMoons != currentHidesMoons)
-		targets[ColorTypes::kMoonGlare] = lastHidesMoons ? currentColors[ColorTypes::kMoonGlare] * std::pow(pct, moonFadeGamma) : lastColors[ColorTypes::kMoonGlare] * std::pow(1.0f - pct, moonFadeGamma);
-
-	for (uint32_t type = 0; type < ColorTypes::kTotal; ++type)
-		a_graded[type] = CorrectTransition(a_graded[type], targets[type], blendedColors[type]);
+		a_graded[type] = CorrectTransition(a_graded[type], lastColors[type] * (1.0f - pct) + currentColors[type] * pct, blendedColors[type]);
 }
 
 void Effects11::OverrideWeather(RE::Sky* a_sky)
@@ -918,13 +921,20 @@ void Effects11::OverrideWeather(RE::Sky* a_sky)
 		auto& volumetricLighting = VolumetricLighting::GetRenderData();
 		// Volumetric Lighting arbitrates the intensity when its own god ray strength slider is set
 		// to win; the sampling range is not contested and always follows the preset.
+		const auto& interiorSun = globals::features::interiorSun;
+		const bool interiorSunRays = interiorSun.settings.OverrideEffects11Volumetrics && IsInteriorSunCell();
 		if (globals::features::volumetricLighting.ClaimEffects11Intensity()) {
-			volumetricLighting.intensity *= settingManager.GetInterpolatedTimeOfDayValue("Intensity", "GAMEVOLUMETRICRAYS");
-			gameVolumetricRaysIntensityLast = settingManager.GetInterpolatedTimeOfDayValueAtWeatherBlend("Intensity", "GAMEVOLUMETRICRAYS", 0.0f);
-			gameVolumetricRaysIntensityCurrent = settingManager.GetInterpolatedTimeOfDayValueAtWeatherBlend("Intensity", "GAMEVOLUMETRICRAYS", 1.0f);
+			if (interiorSunRays) {
+				volumetricLighting.intensity *= interiorSun.settings.Effects11VolumetricIntensity;
+				gameVolumetricRaysIntensityLast = gameVolumetricRaysIntensityCurrent = interiorSun.settings.Effects11VolumetricIntensity;
+			} else {
+				volumetricLighting.intensity *= settingManager.GetInterpolatedTimeOfDayValue("Intensity", "GAMEVOLUMETRICRAYS");
+				gameVolumetricRaysIntensityLast = settingManager.GetInterpolatedTimeOfDayValueAtWeatherBlend("Intensity", "GAMEVOLUMETRICRAYS", 0.0f);
+				gameVolumetricRaysIntensityCurrent = settingManager.GetInterpolatedTimeOfDayValueAtWeatherBlend("Intensity", "GAMEVOLUMETRICRAYS", 1.0f);
+			}
 			gameVolumetricRaysIntensityApplied = true;
 		}
-		volumetricLighting.samplingRepartition.rangeFactor *= settingManager.GetInterpolatedTimeOfDayValue("RangeFactor", "GAMEVOLUMETRICRAYS");
+		volumetricLighting.samplingRepartition.rangeFactor *= interiorSunRays ? interiorSun.settings.Effects11VolumetricRangeFactor : settingManager.GetInterpolatedTimeOfDayValue("RangeFactor", "GAMEVOLUMETRICRAYS");
 	}
 }
 
@@ -1037,8 +1047,6 @@ void Effects11::OnSkyUpdateColors(RE::Sky* a_sky)
 {
 	sunlightGraded = false;
 	gameVolumetricRaysIntensityApplied = false;
-	nightLightLast = 1.0f;
-	nightLightCurrent = 1.0f;
 	CheckCommonData();
 	if (enableEffect)
 		OverrideWeather(a_sky);
@@ -1051,7 +1059,10 @@ void Effects11::FinishSkyUpdateColors(RE::Sky* a_sky)
 
 	const auto& sunlight = a_sky->skyColor[static_cast<uint>(RE::TESWeather::ColorTypes::kSunlight)];
 	volumetricSunColor = NiToF3(sunlight);
-	if (sunlightGraded && !Util::IsInterior()) {
+	if (sunlightGraded && globals::features::interiorSun.settings.OverrideEffects11Volumetrics && IsInteriorSunCell()) {
+		// Presets can grade interior sunlight to black, which no ratio can undo
+		volumetricSunColor = ungradedSunlight * globals::features::skySync.GetSunlightFactor();
+	} else if (sunlightGraded && !Util::IsInterior()) {
 		auto ungrade = [](float a_final, float a_ungraded, float a_graded) { return a_graded > 1e-6f ? a_final * a_ungraded / a_graded : a_final; };
 		volumetricSunColor = { ungrade(volumetricSunColor.x, ungradedSunlight.x, gradedSunlight.x),
 			ungrade(volumetricSunColor.y, ungradedSunlight.y, gradedSunlight.y),
@@ -1088,6 +1099,14 @@ bool Effects11::WantsTonemapOwnership()
 		return false;
 
 	return enableEffect && !SettingManager::GetSingleton().GetValue<bool>("UseOriginalPostProcessing", "EFFECT");
+}
+
+void Effects11::DrawBeforeUpscaling()
+{
+	if (!loaded || !enableEffect || globals::state->GetTonemapOwner() != State::TonemapOwner::kEffects11)
+		return;
+
+	EffectManager::GetSingleton().ExecutePrePassBeforeUpscaling();
 }
 
 bool Effects11::RenderTonemap(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output)
@@ -1405,6 +1424,7 @@ void Effects11::DrawSunRays()
 	if (!EnsureSunRaysResources(halfTexWidth, halfTexHeight))
 		return;
 
+	// Step counts are indexed by [RAYS] Quality + 2, blur factors by Type, or MoonType for moon rays
 	static constexpr uint32_t blurSteps[3][5] = { { 7, 6, 5, 4, 4 }, { 7, 6, 6, 5, 4 }, { 7, 7, 6, 5, 4 } };
 	static constexpr uint32_t compositeSteps[5] = { 8, 8, 7, 6, 4 };
 	static constexpr float shortBlur[5] = { 0.15f, 0.3f, 0.6f, 0.3f, 0.9f };

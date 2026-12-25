@@ -23,6 +23,8 @@
 #include "Features/RenderDoc.h"
 #include "Features/ReverseZ.h"
 #include "Features/SnowCover.h"
+#include "Features/SoftBody.h"
+#include "Features/TreeWind.h"
 #include "Features/WetnessEffects.h"
 
 #include "ShaderDDC.h"
@@ -189,9 +191,11 @@ namespace SIE
 		static void GetLightingShaderDefines(uint32_t descriptor, std::span<D3D_SHADER_MACRO> defines)
 		{
 			static REL::Relocation<void(uint32_t, D3D_SHADER_MACRO*)> VanillaGetLightingShaderDefines(RELOCATION_ID(101631, 108698));
+			constexpr uint32_t softBodyBits = static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Skinned) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::SoftBody);
+			const bool softBody = (descriptor & softBodyBits) == softBodyBits;
 			constexpr uint32_t treeInstancingBit = static_cast<uint32_t>(ShaderCache::LightingShaderFlags::TreeInstancing);
 			const bool treeInstancing = (descriptor & treeInstancingBit) != 0 && ShaderCache::GetLightingTechnique(descriptor) == ShaderCache::LightingShaderTechniques::TreeAnim;
-			VanillaGetLightingShaderDefines(descriptor & ~((treeInstancing ? treeInstancingBit : 0u) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Reflections) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoWetness) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps)), defines.data());
+			VanillaGetLightingShaderDefines(descriptor & ~((softBody ? static_cast<uint32_t>(ShaderCache::LightingShaderFlags::SoftBody) : 0u) | (treeInstancing ? treeInstancingBit : 0u) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Reflections) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoWetness) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps)), defines.data());
 
 			size_t lastIndex = std::ranges::find_if(defines, [](const D3D_SHADER_MACRO& macro) { return macro.Name == nullptr; }) - defines.begin();
 
@@ -206,8 +210,8 @@ namespace SIE
 			}
 			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::LandscapeSeams)) != 0) {
 				const auto technique = ShaderCache::GetLightingTechnique(descriptor);
-				const bool eye = technique == ShaderCache::LightingShaderTechniques::Envmap || technique == ShaderCache::LightingShaderTechniques::Eye;
-				defines[lastIndex++] = { eye ? "EYE_SHADING" : "LANDSCAPE_SEAMS", nullptr };
+				if (technique == ShaderCache::LightingShaderTechniques::Envmap || technique == ShaderCache::LightingShaderTechniques::Eye)
+					defines[lastIndex++] = { "EYE_SHADING", nullptr };
 			}
 			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Reflections)) != 0) {
 				defines[lastIndex++] = { "CUBEMAP_REFLECTIONS", nullptr };
@@ -220,6 +224,9 @@ namespace SIE
 			}
 			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::DetailMaps)) != 0) {
 				defines[lastIndex++] = { "DETAIL_MAPS", nullptr };
+			}
+			if (softBody) {
+				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
 			}
 			if (treeInstancing) {
 				defines[lastIndex++] = { "TREE_INSTANCING", nullptr };
@@ -555,6 +562,9 @@ namespace SIE
 			if (descriptor & static_cast<uint32_t>(ShaderCache::EffectShaderFlags::Deferred)) {
 				defines[lastIndex++] = { "DEFERRED", nullptr };
 			}
+			if (descriptor & static_cast<uint32_t>(ShaderCache::EffectShaderFlags::SoftBody)) {
+				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
+			}
 
 			for (auto* feature : Feature::GetFeatureList()) {
 				if (feature->loaded && feature->HasShaderDefine(RE::BSShader::Type::Effect)) {
@@ -764,6 +774,12 @@ namespace SIE
 			if (descriptor & static_cast<uint32_t>(TruePbr)) {
 				defines[lastIndex++] = { "TRUE_PBR", nullptr };
 			}
+			if (descriptor & static_cast<uint32_t>(SoftBody)) {
+				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
+				if (::SoftBody::CanCurveUtility(descriptor)) {
+					defines[lastIndex++] = { "SOFT_BODY_UTILITY_CURVE", nullptr };
+				}
+			}
 
 			if (hasShadowMask) {
 				auto shaderFilter = (descriptor >> 17) & 0xFu;
@@ -814,8 +830,12 @@ namespace SIE
 				defines[lastIndex++] = { "NO_PIXEL_SHADER", nullptr };
 			}
 
-			// Utility does not take the general feature defines: features that define for every shader type would
-			// change Utility permutations.
+			// Utility does not take the general feature defines (features that define for every shader type would
+			// change Utility permutations); Tree Wind needs its define here so depth and shadows sway with Lighting.
+			if (globals::features::treeWind.loaded && globals::features::treeWind.HasShaderDefine(RE::BSShader::Type::Utility)) {
+				defines[lastIndex++] = { globals::features::treeWind.GetShaderDefineName().data(), nullptr };
+			}
+
 			defines[lastIndex++] = { nullptr, nullptr };
 		}
 
@@ -1597,7 +1617,8 @@ namespace SIE
 			}
 			if (Util::ShaderCompileFlags::SkipsOptimization(
 					shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Lighting,
-					shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Effect, debugCompile,
+					shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Effect,
+					shaderClass == ShaderClass::Pixel && type == RE::BSShader::Type::Water, debugCompile,
 					(flags & D3DCOMPILE_PARTIAL_PRECISION) != 0, (flags & D3DCOMPILE_AVOID_FLOW_CONTROL) != 0)) {
 				flags = (flags & ~D3DCOMPILE_OPTIMIZATION_LEVEL3) | D3DCOMPILE_SKIP_OPTIMIZATION;
 			}
@@ -2650,6 +2671,16 @@ namespace SIE
 					profile = "ps_5_0";
 					cacheExt = L".pso";
 					break;
+				case StandaloneShaderClass::Hull:
+					stageName = "hull";
+					profile = "hs_5_0";
+					cacheExt = L".hso";
+					break;
+				case StandaloneShaderClass::Domain:
+					stageName = "domain";
+					profile = "ds_5_0";
+					cacheExt = L".dso";
+					break;
 				default:
 					stageName = "compute";
 					profile = "cs_5_0";
@@ -2687,6 +2718,10 @@ namespace SIE
 					macros.push_back({ "COMPUTESHADER", "" });
 				else if (shaderClass == StandaloneShaderClass::Pixel)
 					macros.push_back({ "PSHADER", "" });
+				else if (shaderClass == StandaloneShaderClass::Hull)
+					macros.push_back({ "HULLSHADER", "" });
+				else if (shaderClass == StandaloneShaderClass::Domain)
+					macros.push_back({ "DOMAINSHADER", "" });
 				else
 					macros.push_back({ "VSHADER", "" });
 				macros.push_back({ "WINPC", "" });
@@ -2716,6 +2751,20 @@ namespace SIE
 						{
 							ID3D11PixelShader* created = nullptr;
 							HRESULT hr = device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &created);
+							shader = created;
+							return hr;
+						}
+					case StandaloneShaderClass::Hull:
+						{
+							ID3D11HullShader* created = nullptr;
+							HRESULT hr = device->CreateHullShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &created);
+							shader = created;
+							return hr;
+						}
+					case StandaloneShaderClass::Domain:
+						{
+							ID3D11DomainShader* created = nullptr;
+							HRESULT hr = device->CreateDomainShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &created);
 							shader = created;
 							return hr;
 						}
@@ -2804,7 +2853,7 @@ namespace SIE
 
 	bool ShaderCache::IsDebugCompile()
 	{
-		return globals::state->IsDeveloperMode() || RenderDoc::IsLoaded();
+		return globals::state->shaderDebugInfoAtStartup || RenderDoc::IsLoaded();
 	}
 
 	void ShaderCache::SetBackgroundCompilation(bool value)
@@ -2950,10 +2999,6 @@ namespace SIE
 			std::ignore = GetPixelShader(shader, descriptor | static_cast<uint32_t>(Flags::DetailMaps), true);
 		if (IsReflectionsCandidate(descriptor))
 			std::ignore = GetPixelShader(shader, descriptor | static_cast<uint32_t>(Flags::Reflections), true);
-
-		if ((descriptor & seams) == 0 && (descriptor & static_cast<uint32_t>(Flags::Deferred)) != 0 && globals::features::landscapeSeams.IsRenderable() &&
-			(technique == Techniques::MTLand || technique == Techniques::MTLandLODBlend))
-			std::ignore = GetPixelShader(shader, descriptor | seams, true);
 	}
 
 	ShaderCache::ShaderCache()
@@ -3047,8 +3092,10 @@ namespace SIE
 
 		// Otherwise, update with the actual file time
 		std::filesystem::path filePath{ SIE::SShaderCache::GetShaderPath(a_type) };
-		if (std::filesystem::exists(filePath)) {
-			auto fileTime = std::chrono::clock_cast<std::chrono::system_clock>(std::filesystem::last_write_time(filePath));
+		std::error_code ec;
+		const auto writeTime = std::filesystem::last_write_time(filePath, ec);
+		if (!ec) {
+			auto fileTime = std::chrono::clock_cast<std::chrono::system_clock>(writeTime);
 
 			// Update only if timestamp has changed
 			if (!modifiedShaderMap.contains(a_type) || modifiedShaderMap.at(a_type) != fileTime) {
@@ -4121,7 +4168,8 @@ namespace SIE
 	{
 		fileDone = true;
 		// Skip directories
-		if (std::filesystem::is_directory(filePath)) {
+		std::error_code fsError;
+		if (std::filesystem::is_directory(filePath, fsError) || fsError) {
 			return;
 		}
 		// Extract file components
@@ -4130,11 +4178,10 @@ namespace SIE
 		std::chrono::time_point<std::chrono::system_clock> modifiedTime{};
 		auto shaderType = magic_enum::enum_cast<RE::BSShader::Type>(shaderTypeString, magic_enum::case_insensitive);
 		// Check if the file exists and get its modified time
-		if (std::filesystem::exists(filePath)) {
-			modifiedTime = std::chrono::clock_cast<std::chrono::system_clock>(std::filesystem::last_write_time(filePath));
-		} else {
+		const auto writeTime = std::filesystem::last_write_time(filePath, fsError);
+		if (fsError)
 			return;
-		}
+		modifiedTime = std::chrono::clock_cast<std::chrono::system_clock>(writeTime);
 
 		// Ensure the file is not a directory and is a valid shader file (.hlsl)
 		std::string lowerExtension = extension;
@@ -4145,7 +4192,7 @@ namespace SIE
 				if (feature->loaded)
 					feature->OnShaderSourceChanged(filePath);
 		}
-		if (!std::filesystem::is_directory(filePath) && lowerExtension == ".hlsl") {
+		if (lowerExtension == ".hlsl") {
 			ShaderDDC::InvalidateSources();
 			// Update cache with the modified shader
 			cache->InsertModifiedShaderMap(shaderTypeString, modifiedTime);
@@ -4169,7 +4216,7 @@ namespace SIE
 			}
 		}
 		// Handle include file changes (.hlsli) by invalidating dependents
-		else if (!std::filesystem::is_directory(filePath) && lowerExtension == ".hlsli") {
+		else if (lowerExtension == ".hlsli") {
 			// Normalize to absolute canonical path to match how dependencies are tracked
 			std::error_code ec;
 			auto canonicalPath = std::filesystem::weakly_canonical(filePath, ec);
@@ -4198,6 +4245,8 @@ namespace SIE
 		while (cache->UseFileWatcher()) {
 			lock.lock();
 			if (!queue.empty()) {
+				// A feature may retry on the render thread as soon as we notify it.
+				Util::ClearShaderCompileFailures();
 				bool clearCache = false;
 				for (fileAction fAction : queue) {
 					const std::filesystem::path filePath = std::filesystem::path(std::format("{}\\{}", fAction.dir, fAction.filename));
@@ -4225,8 +4274,6 @@ namespace SIE
 					if (fileDone)
 						continue;
 				}
-				// Feature shaders are not dependency-tracked, so any edit may fix a failed compile.
-				Util::ClearShaderCompileFailures();
 				if (clearCache) {
 					cache->Clear();
 				}

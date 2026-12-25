@@ -44,6 +44,7 @@ namespace
 		{ Ids::kDeveloper, "menu.advanced.dump_feature_defaults", "Dump All Feature Defaults to JSON" },
 		{ Ids::kDeveloper, "menu.advanced.statistics", "Statistics" },
 		{ Ids::kDeveloper, "menu.advanced.frame_annotations", "Frame Annotations" },
+		{ Ids::kDeveloper, "menu.advanced.shader_debug_info", "Shader Debug Info" },
 		{ Ids::kDeveloper, "menu.advanced.half_precision", "Half Precision (Partial Precision)" },
 		{ Ids::kDeveloper, "menu.advanced.throttle_water_cubemap", "Throttle Water Reflection Cubemap" },
 		{ Ids::kDeveloper, "menu.advanced.avoid_flow_control", "Avoid Flow Control" },
@@ -603,9 +604,14 @@ void AdvancedSettingsRenderer::RenderDeveloperSection()
 		ImGui::SeparatorText(T("menu.advanced.compiler_flags", "Shader Compiler Flags"));
 		Util::CheckboxTip(T("menu.advanced.frame_annotations", "Frame Annotations"), &globals::state->frameAnnotations, T("menu.advanced.frame_annotations_tooltip", "Enable detailed frame annotations for debugging render passes and draw calls."));
 
+		Util::CheckboxTip(T("menu.advanced.shader_debug_info", "Shader Debug Info"), &state->enableShaderDebugInfo,
+			T("menu.advanced.shader_debug_info_tooltip",
+				"Compile shaders unoptimized with debug symbols. Slower shaders, longer compiles and a separate shader cache. "
+				"Save and restart the game to apply. RenderDoc enables this automatically."));
+
 		Util::CheckboxTip(T("menu.advanced.throttle_water_cubemap", "Throttle Water Reflection Cubemap"), &globals::state->throttleWaterCubemap, T("menu.advanced.throttle_water_cubemap_tooltip",
-																																				  "Redraws one face of the water reflection cubemap per frame instead of two.\n"
-																																				  "Halves the cost of reflecting distant LOD; reflections refresh over six frames instead of three."));
+																																					 "Redraws one face of the water reflection cubemap per frame instead of two.\n"
+																																					 "Halves the cost of reflecting distant LOD; reflections refresh over six frames instead of three."));
 
 		// Half-precision (partial precision) shader compile flag
 		bool partialPrecision = globals::state->enablePartialPrecision.load(std::memory_order_relaxed);

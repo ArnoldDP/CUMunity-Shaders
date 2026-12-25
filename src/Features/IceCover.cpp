@@ -63,7 +63,13 @@ namespace
 	constexpr size_t BoxShapeSize = 0x28;            // bhkBoxShape
 	constexpr RE::FormID LakeCrackSound = 0x011B9A;  // AMBrIceLakeCrackingSD, Dawnguard.esm
 	constexpr RE::FormID CrumbleSound = 0x03DDBC;    // AMBrDungeonIceCrumbleSD
-	constexpr std::array TexturePaths{ "textures\\dlc01\\landscape\\icelakesnowcracks.dds", "textures\\dlc01\\landscape\\icelakesurface.dds", "textures\\dlc01\\landscape\\icelakesurface_n.dds" };
+	constexpr const char* CrackPath = "textures\\dlc01\\landscape\\icelakesnowcracks.dds";
+	constexpr std::array<std::array<const char*, 3>, 3> IceTextureSets{ {
+		{ "textures\\pbr\\dlc01\\landscape\\icelakesurface.dds", "textures\\pbr\\dlc01\\landscape\\icelakesurface_n.dds", "textures\\pbr\\dlc01\\landscape\\icelakesurface_rmaos.dds" },
+		{ "textures\\dlc01\\landscape\\icelakesurface.dds", "textures\\dlc01\\landscape\\icelakesurface_n.dds", "textures\\dlc01\\landscape\\icelakesurface_m.dds" },
+		{ "textures\\dlc01\\landscape\\icelakesurface.dds", "textures\\dlc01\\landscape\\icelakesurface_n.dds", nullptr },
+	} };
+	constexpr std::array IceTextureSetNames{ "PBR", "Complex Material", "vanilla" };
 
 	enum BakeKernel : size_t
 	{
@@ -473,21 +479,44 @@ ID3D11ComputeShader* IceCover::GetProbeCS()
 
 bool IceCover::LoadTextures()
 {
-	for (size_t i = 0; i < TexturePaths.size(); ++i) {
+	const auto load = [](const char* a_path) -> RE::NiPointer<RE::NiSourceTexture> {
 		RE::NiPointer<RE::NiTexture> texture;
-		RE::BSShaderManager::GetTexture(TexturePaths[i], true, texture, false);
+		RE::BSShaderManager::GetTexture(a_path, true, texture, false);
 		if (!texture || texture->GetRTTI() != globals::rtti::NiSourceTextureRTTI.get()) {
-			logger::error("[IceCover] Could not load {}", TexturePaths[i]);
-			return false;
+			logger::error("[IceCover] Could not load {}", a_path);
+			return nullptr;
 		}
 		const auto source = static_cast<RE::NiSourceTexture*>(texture.get());
 		if (!source->rendererTexture || !source->rendererTexture->resourceView) {
-			logger::error("[IceCover] {} has no shader view", TexturePaths[i]);
-			return false;
+			logger::error("[IceCover] {} has no shader view", a_path);
+			return nullptr;
 		}
-		textures[i] = RE::NiPointer(source);
+		return RE::NiPointer(source);
+	};
+
+	textures[0] = load(CrackPath);
+	if (!textures[0]) {
+		return false;
 	}
-	return true;
+	for (uint32_t set = 0; set < IceTextureSets.size(); ++set) {
+		const auto& paths = IceTextureSets[set];
+		if (!std::ranges::all_of(paths, [](const char* a_path) { return !a_path || RE::BSResourceNiBinaryStream(a_path).good(); })) {
+			continue;
+		}
+		auto albedo = load(paths[0]);
+		auto normal = load(paths[1]);
+		auto material = paths[2] ? load(paths[2]) : albedo;
+		if (!albedo || !normal || !material) {
+			continue;
+		}
+		textures[1] = albedo;
+		textures[2] = normal;
+		textures[3] = material;
+		materialSet = set;
+		logger::info("[IceCover] Using {} ice textures", IceTextureSetNames[set]);
+		return true;
+	}
+	return false;
 }
 
 void IceCover::StartBake()
@@ -552,10 +581,10 @@ void IceCover::Bake()
 	auto context = globals::d3d::context;
 	ID3D11ShaderResourceView* nullSrv = nullptr;
 	context->PSSetShaderResources(DETAIL_SLOT, 1, &nullSrv);
-	std::array<ID3D11ShaderResourceView*, 3> sources{ REX::W32::AsReal(textures[0]->rendererTexture->resourceView), REX::W32::AsReal(textures[1]->rendererTexture->resourceView), REX::W32::AsReal(textures[2]->rendererTexture->resourceView) };
+	std::array<ID3D11ShaderResourceView*, 4> sources{ REX::W32::AsReal(textures[0]->rendererTexture->resourceView), REX::W32::AsReal(textures[1]->rendererTexture->resourceView), REX::W32::AsReal(textures[2]->rendererTexture->resourceView), REX::W32::AsReal(textures[3]->rendererTexture->resourceView) };
 	context->CSSetShaderResources(0, static_cast<UINT>(sources.size()), sources.data());
-	if (pass.kernel == kFlood) {
-		bakeParams->Update(BakeParams{ pass.step });
+	if (pass.kernel == kFlood || pass.kernel == kSnow || pass.kernel == kIce) {
+		bakeParams->Update(BakeParams{ pass.step, materialSet });
 	}
 	ID3D11Buffer* buffer = bakeParams->CB();
 	context->CSSetConstantBuffers(0, 1, &buffer);
@@ -568,7 +597,7 @@ void IceCover::Bake()
 	context->CSSetShader(nullptr, nullptr, 0);
 	std::array<ID3D11UnorderedAccessView*, BakeUavs> nullUavs{};
 	context->CSSetUnorderedAccessViews(0, BakeUavs, nullUavs.data(), nullptr);
-	std::array<ID3D11ShaderResourceView*, 3> nullSources{};
+	std::array<ID3D11ShaderResourceView*, 4> nullSources{};
 	context->CSSetShaderResources(0, static_cast<UINT>(nullSources.size()), nullSources.data());
 	ID3D11Buffer* nullBuffer = nullptr;
 	context->CSSetConstantBuffers(0, 1, &nullBuffer);
@@ -773,8 +802,8 @@ void IceCover::UpdateFrame()
 	if (clearBreakMap) {
 		brokenCells.clear();
 	}
-	// no ice indoors, the land map is built again on the way back out
-	if (Util::IsInterior()) {
+	// no ice indoors or with Winter Cover off, the land map is built again on the way back
+	if (Util::IsInterior() || !globals::features::snowCover.IsActive()) {
 		perFrame.FarIce = false;
 		perFrame.SeaHeight = -RE::NI_INFINITY;
 		perFrame.LandSize = 0;
@@ -790,11 +819,12 @@ void IceCover::UpdateFrame()
 	auto* waterSystem = RE::TESWaterSystem::GetSingleton();
 	auto* player = globals::game::player;
 	const bool outside = calendar && waterSystem && player && !Util::IsInterior();
-	// the season comes from snow cover: a lake freezes once its seasonal snow line covers it
+	// the season comes from snow cover: a lake freezes once its ice snow line covers it
 	const bool active = (settings.Enabled || settings.Rivers) && outside;
 	peakWinter = globals::features::snowCover.IsPeakWinter();
 	// water past the loaded cells is not in the water system, the shader freezes it from the same snow line (IceCover.hlsli)
 	perFrame.FarIce = active && settings.Enabled && globals::features::snowCover.SeasonalSnowAt(player->GetPosition()).has_value();
+	perFrame.IceAltitude = globals::features::snowCover.IceAltitude();
 	perFrame.SeaHeight = active && waterSystem->worldSpace ? waterSystem->worldSpace->GetDefaultWaterHeight() : -RE::NI_INFINITY;
 	perFrame.Opacity = settings.Opacity;
 	if (active) {
@@ -1102,8 +1132,11 @@ void IceCover::UploadLand()
 		return;
 	}
 	std::vector<std::array<uint32_t, 4>> builds;
-	for (const auto& build : landBuilds) {
-		if (slotCells[build[0]] == std::array{ std::bit_cast<int32_t>(build[1]), std::bit_cast<int32_t>(build[2]) }) {
+	std::array<bool, MAX_LAND_BLOCKS> queued{};
+	for (auto it = landBuilds.rbegin(); it != landBuilds.rend(); ++it) {
+		const auto& build = *it;
+		if (build[0] < queued.size() && !queued[build[0]] && slotCells[build[0]] == std::array{ std::bit_cast<int32_t>(build[1]), std::bit_cast<int32_t>(build[2]) }) {
+			queued[build[0]] = true;
 			builds.push_back(build);
 		}
 	}
@@ -1339,13 +1372,13 @@ void IceCover::GatherLakes(RE::TESWaterSystem& a_waterSystem, const RE::NiPoint3
 				continue;
 			}
 			const RE::NiPoint3 center((box.bounds.x + box.bounds.z) * 0.5f, (box.bounds.y + box.bounds.w) * 0.5f, box.height);
-			const auto boxSnow = snowCover.SeasonalSnowAt(center);
+			const auto boxSnow = snowCover.IceSnowAt(center);
 			const auto boxSummer = snowCover.SummerSnowAt(center);
 			if (!boxSnow || !boxSummer) {
 				break;
 			}
 			// the shader freezes each pixel by its own snow line, a box the line reaches nowhere stays out
-			const auto boxMaximum = snowCover.SeasonalSnowMaximum(box.bounds.x, box.bounds.y, box.bounds.z, box.bounds.w, box.height);
+			const auto boxMaximum = snowCover.IceSnowMaximum(box.bounds.x, box.bounds.y, box.bounds.z, box.bounds.w, box.height);
 			if (boxMaximum && *boxMaximum < FreezeSnowAmount) {
 				continue;
 			}
@@ -1393,7 +1426,7 @@ const IceCover::Lake* IceCover::FindLake(float a_x, float a_y, float a_z) const
 	}
 	// open past its snow line, as IceCover.hlsli tests each pixel
 	if (found) {
-		const auto snow = globals::features::snowCover.SeasonalSnowAt(RE::NiPoint3(a_x, a_y, found->height));
+		const auto snow = globals::features::snowCover.IceSnowAt(RE::NiPoint3(a_x, a_y, found->height));
 		if (!snow || *snow < FreezeSnowAmount) {
 			return nullptr;
 		}
@@ -1528,7 +1561,7 @@ void IceCover::Crack(const RE::NiPoint3& a_position)
 
 void IceCover::Prepass()
 {
-	if (!globals::features::snowCover.loaded) {
+	if (!globals::features::snowCover.loaded || !globals::features::snowCover.IsActive()) {
 		return;
 	}
 	// lighting reads the placed water under its snow even when nothing is frozen
@@ -1719,11 +1752,16 @@ void IceCover::DrawSettings()
 		ImGui::Text("%s", T(TKEY("rivers_tooltip"), "Ice grows out from river banks over shallow water and widens as winter deepens. Fast water keeps only a thin rim."));
 	}
 
-	ImGui::SliderFloat(T(TKEY("shore_depth"), "Shore ice depth"), &settings.ShoreDepth, MinShoreDepth, MaxShoreDepth, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("shore_depth_tooltip"), "How deep the river bed can get before shore ice stops. Fast water freezes over a third of that depth."));
+	{
+		Util::DisableGuard disable(!settings.Rivers);
+		ImGui::SliderFloat(T(TKEY("shore_depth"), "Shore ice depth"), &settings.ShoreDepth, MinShoreDepth, MaxShoreDepth, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("shore_depth_tooltip"), "How deep the river bed can get before shore ice stops. Fast water freezes over a third of that depth."));
+		}
 	}
 
+	// holes and the sheet are the same on lakes and river banks
+	Util::DisableGuard disable(!settings.Enabled && !settings.Rivers);
 	ImGui::SliderFloat(T(TKEY("refreeze"), "Refreeze time"), &settings.RefreezeHours, MinRefreezeHours, MaxRefreezeHours, "%.1f h", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("refreeze_tooltip"), "Game hours a hole needs to freeze over again."));

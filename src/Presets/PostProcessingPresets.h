@@ -26,4 +26,14 @@ namespace PostProcessingPresets
 	 * @return Whether the file was written and passes the override validator.
 	 */
 	bool WriteBaseline(const std::filesystem::path& packRoot);
+
+	/**
+	 * @brief Moves a removed standalone "LUT" effect block into the Color Grading finishing LUT.
+	 *
+	 * The finishing LUT samples the same display-linear 0..1 signal the old effect did. A finishingLut
+	 * that already holds states wins and the old block is only dropped.
+	 * @param document Post Processing settings, a Baseline file or a scene-layer file.
+	 * @return Whether the document held an old "LUT" block.
+	 */
+	bool MigrateLegacyLut(nlohmann::json& document);
 }

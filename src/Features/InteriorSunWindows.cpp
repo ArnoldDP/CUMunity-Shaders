@@ -119,11 +119,25 @@ namespace
 		bool failed{}, shadowPhase{}, receiverBound{}, casterBound{};
 		UINT target{}, slice{};
 		Cascade* current{};
+		uint32_t idleFrames{};
 		winrt::com_ptr<ID3D11PixelShader> savedPS;
 		ID3D11PixelShader* overridePS{};
 	};
 	WindowState windows;
 	thread_local bool renderThread = false;
+
+	struct Shaft
+	{
+		float3 center;
+		float radius{};
+	};
+
+	struct ShaftSet
+	{
+		const RE::TESObjectCELL* cell{};
+		std::vector<Shaft> shafts;
+	};
+	std::atomic<std::shared_ptr<const ShaftSet>> shaftSet;
 
 	bool ReadMeshList(const json& list, std::vector<std::string>& meshes)
 	{
@@ -228,8 +242,10 @@ namespace
 		std::vector<InteriorSunOpenings::ShellShape> shell;
 		float3 shellMin{ FLT_MAX }, shellMax{ -FLT_MAX };
 		std::unordered_set<const RE::BSGeometry*> geometries;
-		if (windows.cell != cell)
+		if (windows.cell != cell) {
 			windows.references.clear();
+			windows.detectionFailed = false;
+		}
 		cell->ForEachReference([&](RE::TESObjectREFR* ref) {
 			auto root = ref->Get3D();
 			if (!root || ref->IsDisabled())
@@ -282,6 +298,13 @@ namespace
 			reference.seen = false;
 		if (windows.cell != cell || geometries != windows.geometries)
 			logger::info("[Interior Sun] Cell {:08X}: {} mapped window shapes", cell->GetFormID(), panes.size());
+		auto shafts = std::make_shared<ShaftSet>();
+		shafts->cell = cell;
+		for (const auto& pane : panes) {
+			const auto& bound = pane.geometry->worldBound;
+			shafts->shafts.push_back({ float3{ bound.center.x, bound.center.y, bound.center.z }, bound.radius });
+		}
+		shaftSet.store(std::move(shafts), std::memory_order_release);
 		windows.shellMin = shellMin;
 		windows.shellMax = shellMax;
 		windows.detector.SetShell(std::move(shell));
@@ -373,6 +396,26 @@ namespace
 			it->second.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kUtilityShader, defines, "ps_5_0", opaque ? "ClipWindowCaster" : "main")));
 		}
 		return it->second.get();
+	}
+
+	// Frees the window entry maps once interior sun shadows have stopped drawing; SizeCascade recreates them.
+	void ReleaseCascades()
+	{
+		if (std::exchange(windows.receiverBound, false)) {
+			ID3D11ShaderResourceView* entries[kCascadeCount]{};
+			BindReceivers(entries);
+		}
+		auto release = [](Cascade& cascade) {
+			cascade.rtv = nullptr;
+			cascade.srv = nullptr;
+			cascade.width = cascade.height = 0;
+			cascade.written = false;
+		};
+		for (auto& cascade : windows.cascades)
+			release(cascade);
+		release(windows.volumetricCasterEntry);
+		release(windows.mergedEntry);
+		windows.current = nullptr;
 	}
 
 	void SizeCascade(Cascade& cascade, UINT width, UINT height)
@@ -537,8 +580,15 @@ namespace
 			cascade.openings.slice = slice;
 		}
 		const bool written = windows.panes.empty() ? cascade.detectOpenings : Rasterize(cascade, eye, adjust, auxiliary ? nullptr : dsv.get());
-		if (!written)
+		if (!written) {
+			// The shaft cull dropped this cascade's walls, so with no pane in view it must read as closed, not open
+			if (!auxiliary && !cascade.detectOpenings && globals::features::interiorSun.CullsToWindowShafts()) {
+				const float closed[4]{};
+				globals::d3d::context->ClearRenderTargetView(cascade.rtv.get(), closed);
+				cascade.written = true;
+			}
 			return false;
+		}
 		windows.current = &cascade;
 		windows.target = target;
 		windows.slice = slice;
@@ -676,6 +726,8 @@ void InteriorSun::PreShadowMaps()
 	if (windowShadersChanged.load(std::memory_order_relaxed) && windowShadersChanged.exchange(false, std::memory_order_acquire))
 		ClearShaderCache();
 	renderThread = true;
+	drawsIntoSunCascades.store(false, std::memory_order_relaxed);
+	cullsToWindowShafts.store(false, std::memory_order_relaxed);
 	if (windows.receiverBound) {
 		ID3D11ShaderResourceView* none[kCascadeCount]{};
 		BindReceivers(none);
@@ -699,6 +751,8 @@ void InteriorSun::PreShadowMaps()
 			return;
 		}
 		windows.shadowPhase = true;
+		drawsIntoSunCascades.store(true, std::memory_order_relaxed);
+		cullsToWindowShafts.store(!windows.panes.empty() && !settings.DetectOpenings, std::memory_order_relaxed);
 		for (auto& cascade : windows.cascades)
 			cascade.written = false;
 	} catch (const std::exception& e) {
@@ -754,6 +808,40 @@ void InteriorSun::OnDraw()
 	windows.overridePS = replacement;
 }
 
+bool InteriorSun::IsOutsideWindowShafts(const RE::NiCamera* camera, RE::NiAVObject* object) const
+{
+	if (!camera || !object || !(object->worldBound.radius > 0.0f))
+		return false;
+	const auto set = shaftSet.load(std::memory_order_acquire);
+	if (!set || set->shafts.empty() || set->cell != globals::game::tes->interiorCell)
+		return false;
+	const auto* refr = object->GetUserData();
+	if (!refr || refr->Is(RE::FormType::ActorCharacter))
+		return false;
+	const auto& depth = camera->GetRuntimeData().worldToCam[2];
+	float3 axis{ depth[0], depth[1], depth[2] };
+	if (!(axis.LengthSquared() > 0.0f))
+		return false;
+	axis.Normalize();
+	const auto& bound = object->worldBound;
+	const float3 center{ bound.center.x, bound.center.y, bound.center.z };
+	for (const auto& shaft : set->shafts) {
+		const float3 offset = center - shaft.center;
+		const float along = offset.Dot(axis);
+		const float reach = shaft.radius + bound.radius;
+		if (offset.LengthSquared() - along * along <= reach * reach)
+			return false;
+	}
+	return true;
+}
+
+void InteriorSun::GetWindowEntries(ID3D11ShaderResourceView* (&entries)[3]) const
+{
+	static_assert(kCascadeCount == 3);
+	for (size_t i = 0; i < kCascadeCount; ++i)
+		entries[i] = windows.receiverBound && windows.cascades[i].written ? windows.cascades[i].srv.get() : nullptr;
+}
+
 bool InteriorSun::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 {
 	return renderThread && windows.shadowPhase && !windows.geometries.empty() && IsCurrentTarget() && windows.geometries.contains(pass->geometry);
@@ -765,8 +853,13 @@ void InteriorSun::PostShadowMaps()
 	if (preview)
 		for (auto& cascade : preview->cascades)
 			cascade.drawn = false;
-	if (!windows.shadowPhase)
+	if (!windows.shadowPhase) {
+		constexpr uint32_t kIdleReleaseFrames = 600;
+		if (++windows.idleFrames == kIdleReleaseFrames)
+			ReleaseCascades();
 		return;
+	}
+	windows.idleFrames = 0;
 	UnbindCaster();
 	windows.current = nullptr;
 	windows.shadowPhase = false;
@@ -808,6 +901,7 @@ void InteriorSun::OnSceneTransitionReset(bool)
 {
 	windows.preview.reset();
 	windows.cell = nullptr;
+	shaftSet.store(nullptr, std::memory_order_release);
 	windows.references.clear();
 	windows.detector.SetShell({});
 	windows.panes.clear();

@@ -243,6 +243,12 @@ namespace
 		{ "SV_POSITION", 0, 0, 0xF },
 	};
 
+	// interior sun's window clip, the hull shader only takes the position
+	constexpr ExpectedElement kShadowLayout[] = {
+		{ "SV_POSITION", 0, 0, 0xF },
+		{ "TEXCOORD", 7, 1, 0x3 },
+	};
+
 	template <class T>
 	bool ReadValue(const uint8_t* a_data, size_t a_size, size_t a_offset, T& a_value)
 	{
@@ -773,10 +779,6 @@ void SnowDeformation::SetupResources()
 		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 		srvDesc.Texture2D.MipLevels = 1;
 
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-		uavDesc.Format = desc.Format;
-		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-
 		D3D11_TEXTURE2D_DESC activityDesc = desc;
 		activityDesc.Width = kSlots;
 		activityDesc.Height = kSlots;
@@ -788,16 +790,9 @@ void SnowDeformation::SetupResources()
 			level.tileSize = level.cellSize * static_cast<float>(kTileTexels);
 			level.fadeStart = kFadeStartTiles * level.tileSize;
 			level.fadeEnd = kFadeEndTiles * level.tileSize;
-			level.texture = new Texture2D(desc, i == 0 ? "SnowDeformation::Field" : "SnowDeformation::FieldCoarse");
-			level.texture->CreateSRV(srvDesc);
-			level.texture->CreateUAV(uavDesc);
 			level.activityTexture = new Texture2D(activityDesc, i == 0 ? "SnowDeformation::Activity" : "SnowDeformation::ActivityCoarse");
 			level.activityTexture->CreateSRV(srvDesc);
 		}
-
-		beforeTexture = new Texture2D(desc, "SnowDeformation::FieldBefore");
-		beforeTexture->CreateSRV(srvDesc);
-		beforeTexture->CreateUAV(uavDesc);
 	}
 
 	tileList = eastl::make_unique<StructuredBuffer>(StructuredBufferDesc<TileEntry>(kMaxTileEntries), kMaxTileEntries, "SnowDeformation::TileList");
@@ -939,6 +934,53 @@ bool SnowDeformation::EnsureShaders()
 	if (shaderCompileFailed)
 		logger::error("[SnowDeformation] Shader compilation failed, prints are disabled until the shader cache is cleared");
 	return !shaderCompileFailed;
+}
+
+void SnowDeformation::EnsureFieldTextures()
+{
+	if (beforeTexture)
+		return;
+
+	D3D11_TEXTURE2D_DESC desc{};
+	desc.Width = kTexels;
+	desc.Height = kTexels;
+	desc.MipLevels = 1;
+	desc.ArraySize = 1;
+	desc.Format = DXGI_FORMAT_R32_FLOAT;
+	desc.SampleDesc.Count = 1;
+	desc.Usage = D3D11_USAGE_DEFAULT;
+	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+	srvDesc.Format = desc.Format;
+	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+	srvDesc.Texture2D.MipLevels = 1;
+
+	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+	uavDesc.Format = desc.Format;
+	uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+
+	const float zeros[4] = {};
+	auto create = [&](const char* a_name) {
+		auto* texture = new Texture2D(desc, a_name);
+		texture->CreateSRV(srvDesc);
+		texture->CreateUAV(uavDesc);
+		globals::d3d::context->ClearUnorderedAccessViewFloat(texture->uav.get(), zeros);
+		return texture;
+	};
+	levels[0].texture = create("SnowDeformation::Field");
+	levels[1].texture = create("SnowDeformation::FieldCoarse");
+	beforeTexture = create("SnowDeformation::FieldBefore");
+}
+
+void SnowDeformation::ReleaseFieldTextures()
+{
+	for (auto& level : levels) {
+		delete level.texture;
+		level.texture = nullptr;
+	}
+	delete beforeTexture;
+	beforeTexture = nullptr;
 }
 
 bool SnowDeformation::IsActiveContext() const
@@ -2116,11 +2158,14 @@ void SnowDeformation::UpdateField()
 	if (!active) {
 		if (windowValid)
 			ClearField();
+		if (beforeTexture && ++inactiveFrames > kReleaseInactiveFrames)
+			ReleaseFieldTextures();
 		std::scoped_lock lock(stampLock);
 		pendingStamps.clear();
 		return;
 	}
-	if (globals::state->isMapMenuOpen || !EnsureShaders() || !beforeTexture || !globals::state->sharedDataCB || !globals::state->featureDataCB)
+	inactiveFrames = 0;
+	if (globals::state->isMapMenuOpen || !EnsureShaders() || !globals::state->sharedDataCB || !globals::state->featureDataCB)
 		return;
 
 	auto player = globals::game::player;
@@ -2129,6 +2174,7 @@ void SnowDeformation::UpdateField()
 		return;
 	const RE::NiPoint3 position = player->GetPosition();
 	const RE::FormID worldspace = worldspaceForm->GetFormID();
+	EnsureFieldTextures();
 	if (!windowValid || worldspace != windowWorldspace)
 		ClearField();
 	windowValid = true;
@@ -2474,7 +2520,7 @@ float SnowDeformation::SnowCoverUpperBound(const Stamp& a_stamp, float a_reach) 
 
 	const float environment = (a_stamp.landZ - snowCover.settings.SnowHeightOffset + (map - 0.5f) * world.mapZscale + snowCover.perFrame.SeasonalAltitude) / std::max(world.BlendSmoothness, 1.0f);
 	const float timeSnowing = snowCover.perFrame.TimeSnowing;
-	const float weather = std::clamp(timeSnowing * timeSnowing * timeSnowing * std::max(500.0f, snowCover.perFrame.SnowingDensity) / 500.0f * std::max(world.MinAngle, a_stamp.normalZ), -1.0f, 1.0f);
+	const float weather = std::clamp(timeSnowing * std::max(world.MinAngle, a_stamp.normalZ), -1.0f, 1.0f);
 	const float slope = std::clamp((a_stamp.normalZ - world.MinAngle) / std::max(world.MaxAngle - world.MinAngle, 1e-4f), 0.0f, 1.0f);
 	return std::clamp(std::max(environment, weather), 0.0f, 1.0f) * slope * slope * (3.0f - 2.0f * slope);
 }
@@ -2530,7 +2576,8 @@ SnowDeformation::Layout SnowDeformation::ValidateBoundVertexShader(DrawKind a_ki
 		if (auto found = cache.find(key); found != cache.end())
 			return found->second;
 
-		const Layout result = MatchesLayout(source->rawBytecode, source->byteCodeSize, layout) ? Layout::Valid : Layout::Invalid;
+		const bool matches = MatchesLayout(source->rawBytecode, source->byteCodeSize, layout) || (a_kind == DrawKind::Shadow && MatchesLayout(source->rawBytecode, source->byteCodeSize, kShadowLayout));
+		const Layout result = matches ? Layout::Valid : Layout::Invalid;
 		cache.emplace(key, result);
 		if (result == Layout::Invalid)
 			logger::info("[SnowDeformation] {} vertex shader {:X} does not have the landscape output layout; its draws are not displaced", lighting ? "Lighting" : "Depth", source->id);
@@ -2906,7 +2953,9 @@ void SnowDeformation::ApplyDrawState()
 	ID3D11Buffer* constants = drawConstants->CB();
 	ID3D11ShaderResourceView* blanket = blanketTexture ? blanketTexture->srv.get() : nullptr;
 	ID3D11ShaderResourceView* hullResources[5] = { nullptr, levels[0].activityTexture->srv.get(), blanket, nullptr, levels[1].activityTexture->srv.get() };
-	ID3D11ShaderResourceView* domainResources[5] = { levels[0].texture->srv.get(), levels[0].activityTexture->srv.get(), blanket, levels[1].texture->srv.get(), levels[1].activityTexture->srv.get() };
+	ID3D11ShaderResourceView* fine = levels[0].texture ? levels[0].texture->srv.get() : nullptr;
+	ID3D11ShaderResourceView* coarse = levels[1].texture ? levels[1].texture->srv.get() : nullptr;
+	ID3D11ShaderResourceView* domainResources[5] = { fine, levels[0].activityTexture->srv.get(), blanket, coarse, levels[1].activityTexture->srv.get() };
 	ID3D11SamplerState* sampler = fieldSampler.get();
 
 	context->HSSetConstantBuffers(0, 1, &constants);

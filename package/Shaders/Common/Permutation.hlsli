@@ -28,7 +28,8 @@ namespace Permutation
 		static const uint VertexColor = (1 << 0);
 		static const uint Skinned = (1 << 1);
 		static const uint ModelSpaceNormals = (1 << 2);
-		// Flags 3 to 8 are unused
+		// Flags 3 to 8 are unused by vanilla
+		static const uint LandscapeSeams = (1 << 5);
 		static const uint Specular = (1 << 9);
 		static const uint SoftLighting = (1 << 10);
 		static const uint RimLighting = (1 << 11);
@@ -82,6 +83,7 @@ namespace Permutation
 		static const uint IsEye = (1 << 7);
 		static const uint NoSnow = (1 << 8);
 		static const uint NoFoliageTint = (1 << 9);
+		static const uint WaterFlowmapAtlas = (1 << 10);
 		static const uint IsMoon = (1 << 11);
 		static const uint NoSkyScattering = (1 << 12);
 		static const uint SnowRooftop = (1 << 13);
@@ -98,7 +100,6 @@ namespace Permutation
 		static const uint IsStarField = (1 << 24);
 		static const uint IsGalaxyLayer = (1 << 25);
 		static const uint PlacedEffect = (1 << 26);
-		static const uint CharacterLightEquipment = (1 << 27);
 		static const uint ShallowWaterMesh = (1 << 28);  // a rapids foam or water shape Physical Water's flow simulation takes over
 		static const uint SnowInactive = (1u << 29);
 		static const uint Waterfall = (1u << 30);  // a waterfall shape whose water Physical Water draws (PhysicalWater/Waterfall.hlsli)
