@@ -43,7 +43,7 @@ cbuffer ShallowWaterCB : register(b0)
 	int2 Shift;         // the window's move since the last frame: a cell now at c was at c + Shift
 	float DeltaTime;    // substep, seconds
 	float FrameTime;    // time this frame advances, seconds
-	float BedBlend;     // share of a new riverbed reading taken each frame
+	float BedBlend;     // share of a new riverbed reading taken this frame
 	uint Reset;         // 1 to start every cell afresh
 	float2 FlowOffset;  // Unified Water's flowmap: its corner, cells
 	float2 FlowSize;    // ... and its size, cells; zero without a flowmap
@@ -291,9 +291,14 @@ float2 Eddies(float2 position)
 {
 	const float3 p = float3(position / (kEddyMetres * kUnitsPerMetre), Clock / kEddySeconds);
 	const float step = 0.1;
-	const float dx = Random::perlinNoise(p + float3(step, 0.0, 0.0)) - Random::perlinNoise(p - float3(step, 0.0, 0.0));
-	const float dy = Random::perlinNoise(p + float3(0.0, step, 0.0)) - Random::perlinNoise(p - float3(0.0, step, 0.0));
-	return float2(dy, -dx) / (2.0 * step);
+	// Differences along x, then y; a loop, so the noise compiles once
+	float2 change = 0.0;
+	[loop] for (uint i = 0; i < 4; i++)
+	{
+		const float2 side = float2(i < 2, i >= 2) * (i & 1 ? -1.0 : 1.0);
+		change += side * Random::perlinNoise(p + float3(side * step, 0.0));
+	}
+	return float2(change.y, -change.x) / (2.0 * step);
 }
 
 /** Patchiness of rapids' whitewater at a point, 0.35 to 1. */

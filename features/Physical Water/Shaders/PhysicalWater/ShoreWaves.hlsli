@@ -210,9 +210,12 @@ namespace ShoreWaves
 					const float index = floor(wave.phase + 0.5);
 					const float alongWave = frac(wave.phase + 0.5);
 					const float own = SetHeight(positionMetres, index);
-					const float behind = SetHeight(positionMetres, index + 1.0);
-					const float ahead = SetHeight(positionMetres, max(index - 1.0, 0.0));
-					const float set = own + 0.5 * (ahead - own) * (1.0 - smoothstep(0.0, kSetBlend, alongWave)) + 0.5 * (behind - own) * smoothstep(1.0 - kSetBlend, 1.0, alongWave);
+					// Only the wave past the nearer trough shows, and only near that trough
+					const bool nearAhead = alongWave < 0.5;
+					const float neighbourShare = 0.5 * (1.0 - smoothstep(0.0, kSetBlend, min(alongWave, 1.0 - alongWave)));
+					float set = own;
+					[branch] if (neighbourShare > 0.0)
+						set += neighbourShare * (SetHeight(positionMetres, max(nearAhead ? index - 1.0 : index + 1.0, 0.0)) - own);
 
 					const float unbroken = body.breakingHeight * set * Shoaling(wave.depth, body.period);
 					const float height = min(unbroken, kBreakingRatio * max(wave.depth, 0.0));

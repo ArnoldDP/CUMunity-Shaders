@@ -777,8 +777,8 @@ void PhysicalWater::SetupResources()
 	texSpectrum = createArray(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, kCascades, false, "PhysicalWater::Spectrum");
 	texRowsAB = createArray(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, kCascades, false, "PhysicalWater::RowsAB");
 	texRowsCD = createArray(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, kCascades, false, "PhysicalWater::RowsCD");
-	texDisplacement = createArray(DXGI_FORMAT_R16G16B16A16_FLOAT, kMipLevels, kCascades, true, "PhysicalWater::Displacement");
-	texDisplacementPrevious = createArray(DXGI_FORMAT_R16G16B16A16_FLOAT, kMipLevels, kCascades, true, "PhysicalWater::DisplacementPrevious");
+	texDisplacement = createArray(DXGI_FORMAT_R16G16B16A16_FLOAT, kMipLevels, kCascades, true, "PhysicalWater::Displacement0");
+	texDisplacementPrevious = createArray(DXGI_FORMAT_R16G16B16A16_FLOAT, kMipLevels, kCascades, true, "PhysicalWater::Displacement1");
 	texSlope = createArray(DXGI_FORMAT_R16G16B16A16_FLOAT, kMipLevels, kCascades, true, "PhysicalWater::Slope");
 	texFoam = createArray(DXGI_FORMAT_R32_FLOAT, 1, kCascades, false, "PhysicalWater::Foam");
 	texDebug = createArray(DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, false, "PhysicalWater::Debug");
@@ -979,9 +979,10 @@ void PhysicalWater::Prepass()
 	else
 		shoreWaves.Deactivate();
 	displacementActive = settings.Displacement && !showVanillaNormals && !REL::Module::IsVR() && texDisplacementPrevious && tessellationCB && drawCB;
-	// The stencil pass's motion vectors read where last frame's waves put the surface
+	// The stencil pass's motion vectors read where last frame's waves put the surface, so the two textures trade places
+	// and this frame's waves overwrite the older one
 	if (displacementActive && simulated)
-		globals::d3d::context->CopyResource(texDisplacementPrevious->resource.get(), texDisplacement->resource.get());
+		std::swap(texDisplacementPrevious, texDisplacement);
 	RunSimulation();
 	if (displacementActive)
 		UpdateTessellationData(previousValid);

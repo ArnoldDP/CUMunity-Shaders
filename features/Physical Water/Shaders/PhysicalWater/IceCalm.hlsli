@@ -128,10 +128,14 @@ namespace PhysicalWater
 			const float2 lattice = position.xy / kIceLatticeUnits;
 			const float2 corner = floor(lattice);
 			const float2 blend = lattice - corner;
-			float4 ice;
-			[unroll] for (uint i = 0; i < 4; i++)
-				ice[i] = StillIce((corner + float2(i & 1, i >> 1)) * kIceLatticeUnits, position.z);
-			calm = 1.0 - lerp(lerp(ice.x, ice.y, blend.x), lerp(ice.z, ice.w, blend.x), blend.y);
+			// Sums the open water, so water frozen all round has exactly no waves
+			calm = 0.0;
+			[loop] for (uint i = 0; i < 4; i++)
+			{
+				const float2 side = float2(i & 1, i >> 1);
+				const float2 share = lerp(1.0 - blend, blend, side);
+				calm += share.x * share.y * (1.0 - StillIce((corner + side) * kIceLatticeUnits, position.z));
+			}
 		}
 		return calm;
 	}

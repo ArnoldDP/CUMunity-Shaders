@@ -104,6 +104,7 @@ private:
 	{
 		Off,
 		Interior,
+		NoWater,
 		ShadersFailed,
 		Running
 	};
@@ -155,6 +156,8 @@ private:
 	const RE::TESWorldSpace* worldSpace = nullptr;
 	/** @brief The window and its state carry over from the last frame. */
 	bool windowValid = false;
+	/** @brief The passes rested while the window moved, so the state no longer matches it and starts afresh. */
+	bool stateStale = false;
 	bool active = false;
 	Status status = Status::Off;
 	/** @brief Row of level samples sampled again next frame, so changes to the game's water show within a second. */

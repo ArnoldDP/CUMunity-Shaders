@@ -16,8 +16,9 @@ namespace PhysicalWater
 	static const float kUnitsPerMetre = 70.0;        // Mirrors PhysicalWater::kUnitsPerMetre
 	static const float kFoamVariationPerTile = 0.6;  // noise lattice cells per cascade tile for the strength of its foam
 	static const uint kFoamVariationSeed = 0x2C1B3C6Du;
-	static const float kFlowCycle = 2.0;      // seconds a river's waves drift before they start over
-	static const float kRapidsSpeed = 210.0;  // current, game units per second, at which the finest waves are twice as steep
+	static const float kMinVariedFoam = 1.0 / 1024.0;  // foam, as a share of the water, too thin for its variation to show
+	static const float kFlowCycle = 2.0;               // seconds a river's waves drift before they start over
+	static const float kRapidsSpeed = 210.0;           // current, game units per second, at which the finest waves are twice as steep
 	// How far, game units, the two drifting copies of the waves must lie apart before they are unrelated: well past
 	// the shortest waves, which carry most of the slope. Closer copies are the same waves and are not rescaled.
 	static const float kFlowDecorrelation = 10.0;
@@ -213,7 +214,10 @@ namespace PhysicalWater
 			const float height = WaveDisplacement.SampleBias(samplerState, uv, mipBias).z;
 			surface.slope += texel.xy * slopeWeight;
 			surface.variance += max(texel.z - dot(texel.xy, texel.xy), 0.0) * slopeWeight * slopeWeight;
-			surface.foam += texel.w * heightWeight * FoamVariation(uv.xy, cascade);
+			float foam = texel.w * heightWeight;
+			[branch] if (foam > kMinVariedFoam)
+				foam *= FoamVariation(uv.xy, cascade);
+			surface.foam += foam;
 			surface.height += height * heightWeight;
 			waveVariance += scale.y * scale.y * WaveHeight[cascade] * WaveHeight[cascade];
 		}
