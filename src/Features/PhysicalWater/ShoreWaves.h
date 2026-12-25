@@ -121,6 +121,8 @@ private:
 	const RE::TESWorldSpace* worldSpace = nullptr;
 	bool windowValid = false;
 	bool fieldValid = false;
+	/** @brief Passes run since anything the travel times depend on last changed. */
+	uint32_t settledPasses = 0;
 	bool active = false;
 	/** @brief Which of texField holds the latest times. */
 	uint32_t fieldIndex = 0;

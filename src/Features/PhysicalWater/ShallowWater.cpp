@@ -18,8 +18,8 @@ namespace
 	constexpr uint32_t kMaxSubsteps = 12;
 	/** @brief Level samples the camera may stray from the window's centre before the window follows it. */
 	constexpr int32_t kRecentreSamples = 4;
-	/** @brief Share of a new riverbed reading taken each frame. */
-	constexpr float kBedBlend = 0.25f;
+	/** @brief Rate a new riverbed reading is taken at, 1/s: a quarter of it each frame at 60 frames a second. */
+	constexpr float kBedBlendRate = 17.26f;
 	/** @brief Seconds over which whitewater fades to a third as its bubbles rise and burst. */
 	constexpr float kWhitewaterLifetime = 4.0f;
 	/** @brief Whitewater coverage a second per unit of turbulence: 1/s of convergence or strain past its onset. */
@@ -332,6 +332,17 @@ void ShallowWater::Update(float a_deltaTime, float a_whitewater, float a_riverSp
 	const RE::NiPoint3 camera = Util::GetEyePosition();
 	SimulationCB data{};
 	PlaceWindow(tes, camera, data);
+	// Without water in the window every pass would write none, so they rest until some comes into it
+	if (std::ranges::none_of(levels, [](const LevelSample& a_sample) { return a_sample.level > kNoLevel * 0.5f; })) {
+		rapids.Clear();
+		windowValid = true;
+		active = false;
+		stateStale = true;
+		status = Status::NoWater;
+		return;
+	}
+	if (std::exchange(stateStale, false))
+		data.Reset = 1u;
 	GatherActors(data);
 
 	if (a_rapids) {
@@ -355,7 +366,7 @@ void ShallowWater::Update(float a_deltaTime, float a_whitewater, float a_riverSp
 
 	data.DeltaTime = kSubstep;
 	data.FrameTime = static_cast<float>(substeps) * kSubstep;
-	data.BedBlend = kBedBlend;
+	data.BedBlend = 1.0f - std::exp(-kBedBlendRate * std::max(a_deltaTime, 0.0f));
 	ID3D11ShaderResourceView* flowmap = nullptr;
 	if (auto& unifiedWater = globals::features::unifiedWater; unifiedWater.loaded) {
 		float offsetX = 0.0f, offsetY = 0.0f, width = 0.0f, height = 0.0f;
@@ -455,6 +466,9 @@ void ShallowWater::DrawDebug()
 	switch (status) {
 	case Status::Interior:
 		statusText = T(TKEY("debug_shallow_interior"), "paused, interiors keep the plain surface");
+		break;
+	case Status::NoWater:
+		statusText = T(TKEY("debug_shallow_no_water"), "resting, no water near the camera");
 		break;
 	case Status::ShadersFailed:
 		statusText = T(TKEY("debug_status_failed"), "shaders failed to compile");

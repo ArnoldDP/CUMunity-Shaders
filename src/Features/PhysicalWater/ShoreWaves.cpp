@@ -12,6 +12,13 @@ namespace
 	constexpr float kUnitsPerMetre = 70.0f;
 	/** @brief Relaxation passes a frame: the travel times reach this many texels further from the shore each frame. */
 	constexpr uint32_t kIterations = 8;
+	/**
+	 * @brief Passes after the last change of the ground, the window or the period until the times have settled: a change
+	 * reaches a texel further each pass, so this is eight times the window's side, for shores that wind.
+	 */
+	constexpr uint32_t kSettlePasses = 8 * ShoreWaves::kSize;
+	/** @brief Change of the wave period, as a share of it, that the travel times are solved again for. */
+	constexpr float kPeriodTolerance = 0.0025f;
 	/** @brief Ground samples a frame: the whole window in about half a second at 60 frames a second. */
 	constexpr uint32_t kSamplesPerFrame = 2048;
 	/** @brief Texels the camera may stray from the window's centre before the window follows it. */
@@ -77,6 +84,7 @@ void ShoreWaves::SetupResources()
 void ShoreWaves::ClearShaderCache()
 {
 	relaxCS = nullptr;
+	settledPasses = 0;
 	debugCS = nullptr;
 	CompileShaders();
 }
@@ -196,10 +204,13 @@ void ShoreWaves::SampleTexels(RE::TES* a_tes, float a_cameraZ)
 	auto sampleAt = [&](uint32_t a_index) {
 		const auto x = static_cast<int32_t>(a_index % kSize);
 		const auto y = static_cast<int32_t>(a_index / kSize);
-		samples[a_index] = SampleGround(a_tes, cornerX + PositiveModulo(x - cornerX, size), cornerY + PositiveModulo(y - cornerY, size), a_cameraZ);
+		++lastSampled;
+		const Sample sample = SampleGround(a_tes, cornerX + PositiveModulo(x - cornerX, size), cornerY + PositiveModulo(y - cornerY, size), a_cameraZ);
+		if (sample.land == samples[a_index].land && sample.level == samples[a_index].level)
+			return;
+		samples[a_index] = sample;
 		dirtyFirst = std::min(dirtyFirst, static_cast<uint32_t>(y));
 		dirtyLast = std::max(dirtyLast, static_cast<uint32_t>(y));
-		++lastSampled;
 	};
 
 	lastSampled = 0;
@@ -247,14 +258,25 @@ void ShoreWaves::Update(float a_period)
 	const RE::NiPoint3 camera = Util::GetEyePosition();
 	PlaceWindow(camera);
 	SampleTexels(tes, camera.z);
+
+	// Once the times have settled another pass would change nothing, so none runs until something they depend on changes
+	const float period = std::max(a_period, 0.5f);
+	const bool periodChanged = std::abs(period - lastData.Period) > kPeriodTolerance * lastData.Period;
+	if (!fieldValid || periodChanged || dirtyFirst <= dirtyLast || cornerX != relaxedCornerX || cornerY != relaxedCornerY)
+		settledPasses = 0;
 	UploadSamples();
+	if (settledPasses >= kSettlePasses) {
+		lastData.Camera = { camera.x, camera.y };
+		return;
+	}
+	settledPasses += kIterations;
 
 	FieldCB data{};
 	data.Corner[0] = cornerX;
 	data.Corner[1] = cornerY;
 	data.PreviousCorner[0] = relaxedCornerX;
 	data.PreviousCorner[1] = relaxedCornerY;
-	data.Period = std::max(a_period, 0.5f);
+	data.Period = fieldValid && !periodChanged ? lastData.Period : period;
 	data.Reset = fieldValid ? 0u : 1u;
 	data.Camera = { camera.x, camera.y };
 
@@ -344,6 +366,7 @@ void ShoreWaves::DrawDebug()
 		return;
 
 	ImGui::Text(T(TKEY("debug_shore_samples"), "Ground samples taken last frame: %u; still to sample: %u"), lastSampled, unsampledCount);
+	ImGui::TextUnformatted(settledPasses >= kSettlePasses ? T(TKEY("debug_shore_settled"), "Travel times: settled, not solved again until the ground, the window or the wind changes") : T(TKEY("debug_shore_solving"), "Travel times: being solved"));
 	ImGui::Text(T(TKEY("debug_shore_period"), "Wave period the travel times are measured with: %.1f s"), lastData.Period);
 
 	RenderDebugView();
