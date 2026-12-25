@@ -1,6 +1,5 @@
 #include "Common/DummyVSTexCoord.hlsl"
 #include "Common/FrameBuffer.hlsli"
-#include "Common/InteriorVolumetricSlices.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 
@@ -39,26 +38,13 @@ PS_OUTPUT main(PS_INPUT input)
 	static const float kVLThresholdBias = 1.0 / 128.0;
 
 	float2 screenPosition = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(input.TexCoord);
-	float nativeDepth = DepthTex.Sample(DepthSampler, screenPosition).x;
-	float depth = FrameBuffer::ToStandardDepth(nativeDepth);
+	float depth = FrameBuffer::ToStandardDepth(DepthTex.Sample(DepthSampler, screenPosition).x);
 
-	float repartition;
-	[branch] if (SharedData::InInterior)
-	{
-		float3 dimensions;
-		VLTex.GetDimensions(dimensions.x, dimensions.y, dimensions.z);
-		repartition = InteriorVolumetricSlices::Coordinate(SharedData::GetScreenDepth(nativeDepth), dimensions.z);
-	}
-	else
-	{
-		repartition = clamp(RepartitionTex.SampleLevel(RepartitionSampler, depth, 0).x, 0, 0.9999);
-	}
+	float repartition = clamp(RepartitionTex.SampleLevel(RepartitionSampler, depth, 0).x, 0, 0.9999);
 	float vl = g_IntensityX_TemporalY.x * VLTex.SampleLevel(VLSampler, float3(input.TexCoord, repartition), 0).x;
 
 	const bool dither = !SharedData::enbSettings.Enable || !SharedData::enbSettings.GameVolumetricRaysDisableDithering;
-	float noiseGrad = 0.0;
-	[branch] if (dither)
-		noiseGrad = 0.03125 * NoiseGradSamplerTex.Sample(NoiseGradSamplerSampler, 0.125 * (input.Position.xy + Random::TemporalTileOffset(SharedData::FrameCount, 8.0))).x;
+	float noiseGrad = dither ? 0.03125 * NoiseGradSamplerTex.Sample(NoiseGradSamplerSampler, 0.125 * (input.Position.xy + Random::TemporalTileOffset(SharedData::FrameCount, 8.0))).x : 0.0;
 
 	float adjustedVl = max(0.0, noiseGrad + vl - kVLThresholdBias);
 

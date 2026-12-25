@@ -138,7 +138,7 @@ void ABTestingManager::DrawSettingsUI()
 {
 	auto& menuSettings = globals::menu->GetSettings();
 
-	if (ImGui::SliderInt(::T("feature.perf_overlay.ab_test_interval", "A/B Test Interval"), reinterpret_cast<int*>(&testInterval), 0, 10, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+	if (ImGui::SliderInt(::T("feature.perf_overlay.ab_test_interval", "A/B Test Interval"), reinterpret_cast<int*>(&testInterval), 0, 10)) {
 		bool overlayWasEnabled = menuSettings.ShowPerformanceOverlay;
 		if (testInterval == 0) {
 			Disable();
@@ -211,8 +211,6 @@ std::vector<SettingsDiffEntry> ABTestingManager::GetConfigDiffEntries(float epsi
 
 void ABTestingManager::ClearCachedSnapshots()
 {
-	if (abTestingEnabled)
-		return;
 	try {
 		testConfigSnapshot.clear();
 		userConfigSnapshot.clear();

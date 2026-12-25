@@ -58,8 +58,10 @@ bool Flowmap::RegenerateAndLoadFlowmap(bool useMips)
 		return false;
 	}
 
-	if (!PersistSelection(generatedPath))
-		logger::warn("[Unified Water] [Flowmap] Replacement loaded but selection could not be saved; it may regenerate next launch");
+	if (!PersistSelection(generatedPath)) {
+		logger::warn("[Unified Water] [Flowmap] Replacement loaded but selection could not be saved; retaining old caches");
+		return true;
+	}
 
 	LoadWatchdog::SetStep("clearing old flowmaps", "file access to Data\\textures\\water\\flowmaps is blocked (mod manager virtual file system or antivirus)");
 	std::vector<std::filesystem::path> cachedPaths;

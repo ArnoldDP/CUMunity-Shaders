@@ -130,7 +130,7 @@ std::string BaselineManager::ParseBaselineFeatureName(const std::filesystem::pat
 	if (const auto underscore = name.find_last_of('_'); underscore != std::string::npos) {
 		name.erase(0, underscore + 1);
 	}
-	return name;
+	return Feature::CurrentShortName(name);
 }
 
 size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory, const std::string& packId)
@@ -238,7 +238,7 @@ size_t BaselineManager::ApplyBaselines(const std::string& featureName, json& fea
 	const json canonicalShape = featureJson;
 	auto it = featureFileMap.find(featureName);
 	if (it != featureFileMap.end()) {
-		auto* feature = Feature::FindFeatureByShortName(featureName);
+		auto* feature = Feature::FindAnyFeatureByShortName(featureName);  // layers are built at boot, before any feature loads
 		auto order = it->second;
 		if (!packIds.empty()) {
 			order.clear();

@@ -935,7 +935,8 @@ void UnifiedWater::BSWaterShader_SetupGeometry::thunk(RE::BSShader* waterShader,
 {
 	auto& singleton = globals::features::unifiedWater;
 
-	// Only draws whose ObjectUV and CellTexCoordOffset are rewritten below get WaterFlowmapAtlas; the VS also reads Extended Horizon from b6.
+	// Both water stages read WaterFlowmapAtlas to choose atlas or vanilla UVs and fog. Only draws whose ObjectUV and
+	// CellTexCoordOffset are rewritten below set it, so interior water keeps vanilla UVs while the atlas is loaded.
 	auto* state = globals::state;
 	constexpr auto atlas = static_cast<uint32_t>(State::ExtraShaderDescriptors::WaterFlowmapAtlas);
 	auto& descriptor = state->permutationData.ExtraShaderDescriptor;

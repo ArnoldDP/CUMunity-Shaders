@@ -45,7 +45,8 @@ namespace FeatureListSections
 /**
  * @brief Filters of the main menu's feature list, stored as a bitmask in Menu::Settings::FeatureListFilter.
  *
- * Filters combine with AND. Without kUnloaded only loaded features are listed; with it, only the ones that are not.
+ * Filters combine with AND. With kUnloaded only the features that are not loaded are listed; with any other filter alone,
+ * only loaded ones.
  */
 namespace FeatureListFilter
 {
@@ -259,6 +260,9 @@ private:
 		const Hooks& hooks;
 		bool featureChanged = false;
 
+		/** @brief The "..." button and its menu: export overwrite, use Baseline values, restore defaults. */
+		void RenderActionsMenu(Feature* feat, bool canExport, bool canRestore, bool canUseBaselines);
+
 		// Helper methods for Feature rendering
 		void RenderFeatureHeader(Feature* feat, bool isDisabled, bool isLoaded);
 		void RenderFeatureSettings(Feature* feat, bool isDisabled, bool isLoaded, bool hasFailedMessage);
@@ -271,6 +275,7 @@ private:
 	static std::vector<MenuFuncInfo> BuildMenuList(
 		const std::string& featureSearch,
 		std::map<std::string, bool>& categoryExpansionStates,
+		const std::string& pendingFeatureSelection,
 		const std::function<void()>& drawGeneralSettings,
 		const std::function<void()>& drawAdvancedSettings);
 

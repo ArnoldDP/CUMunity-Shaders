@@ -169,6 +169,4 @@ private:
 	std::unordered_map<RE::BSFixedString, std::size_t, RE::BSCRC32<RE::BSFixedString>> eyeshineMaskCache;
 	std::unordered_map<RE::BSFixedString, bool, RE::BSCRC32<RE::BSFixedString>> eyeNames;
 	bool eyeshineMasksLoaded = false;
-	ID3D11ShaderResourceView* boundMask = nullptr;
-	bool boundMaskValid = false;
 };

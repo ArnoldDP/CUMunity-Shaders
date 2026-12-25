@@ -45,7 +45,7 @@ struct SnowDeformation : Feature
 		bool UseSnowCover = true;
 		bool DisplaceShadows = true;
 		bool SinkActors = true;
-		bool FirmRoads = false;
+		bool FirmRoads = true;
 		bool SoftGround = true;
 		bool SnowHeightVariable = true;
 		float BlanketHeight = 20.0f;
@@ -111,6 +111,13 @@ struct SnowDeformation : Feature
 		RE::FormID owner = 0;
 		bool trail = false;
 	};
+
+	struct alignas(16) CommonBufferData
+	{
+		float4 BlanketFade;  // Mirrors SnowBlanketSettings in SharedData.hlsli
+	};
+	STATIC_ASSERT_ALIGNAS_16(CommonBufferData);
+	CommonBufferData GetCommonBufferData() const;
 
 	struct SurfaceView
 	{

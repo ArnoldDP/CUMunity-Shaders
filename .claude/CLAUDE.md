@@ -57,7 +57,7 @@ harness instead: capture one frame, swap just that shader, diff against the ship
 - A feature is a `Feature` subclass (`src/Feature.h`) in `src/Features/<Name>.cpp/h`, with shaders in `features/<Name>/Shaders/` and a versioned `features/<Name>/Shaders/Features/<Name>.ini`. A `CORE` marker file in `features/<Name>/` bundles it with the main mod.
 - Features reach each other through `globals::features` (`src/Globals.h`).
 - New features: start from `docs/new-feature-template/`; `NewFeatureReadme.md` there lists the required registration edits. GPU-heavy features need a user toggle.
-- `packs/<Name>/` is a standalone data mod laid out like `Data/`, with its own Nexus page. It is listed in `PACK_PATHS` in `CMakeLists.txt`, zips to `dist/` (`ZIP_TO_DIST` or `Package-<Name>`) and never goes in the AIO. `packs/Detail Maps Pack` holds the sets and rules that the Detail Maps feature loads.
+- `packs/<Name>/` is a standalone data mod laid out like `Data/`, with its own Nexus page. It is listed in `PACK_PATHS` in `CMakeLists.txt`, zips to `dist/` (`ZIP_TO_DIST` or `Package-<Name>`) and never goes in the AIO.
 - Changing a feature's settings structure requires a version bump in its `.ini`.
 
 ## SE/AE runtime targeting (CommonLibSSE-NG)
@@ -92,6 +92,7 @@ Versioning (enforced by `tools/feature_version_audit.py`):
 - Pre-release features use `0.x`. Entering pre-release: Beta starts at `0-2-0`, Alpha at `0-1-0`.
 - `alpha -> beta` bumps the minor and resets the patch. Within a stage, normal semver inside `0.x`.
 - A breaking change (`feat!:` / `BREAKING CHANGE:`) on a pre-release feature promotes it to `1-0-0` and strips the Alpha/Beta flag (`--apply-bumps` does both). `Unreleased` is left alone; clear it by hand when the feature ships.
+- An auto-uploaded feature never reuses a version that any stable release, hotfix lines included, shipped with different files: Nexus skips versions it already has. The audit moves on to the next free patch, also from the fixed baselines above.
 - Stage transitions are exact-match enforced and may lower the version (e.g. release `1.x` -> beta `0-2-0`).
 
 ## Project conventions

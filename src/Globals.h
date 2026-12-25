@@ -21,7 +21,7 @@ struct LinearLighting;
 struct LODBlending;
 struct InteriorSun;
 struct PhysicalSky;
-struct RainRefraction;
+struct RealRain;
 struct RadianceCascades;
 struct RadianceReflections;
 struct ScreenSpaceShadows;
@@ -65,13 +65,13 @@ struct HeatHaze;
 struct Rainbows;
 struct CameraFX;
 struct CapsuleShadows;
+struct NeuralRendering;
 struct HairBacklighting;
 struct NightEye;
 struct FurShells;
-struct DetailMaps;
-struct LandscapeSeams;
 struct SnowDeformation;
 struct SceneManager;
+struct AtmosphericOptics;
 
 class State;
 class Deferred;
@@ -144,7 +144,7 @@ namespace globals
 		extern LODBlending lodBlending;
 		extern InteriorSun interiorSun;
 		extern PhysicalSky physicalSky;
-		extern RainRefraction rainRefraction;
+		extern RealRain realRain;
 		extern RadianceCascades radianceCascades;
 		extern RadianceReflections radianceReflections;
 		extern ScreenSpaceShadows screenSpaceShadows;
@@ -192,13 +192,13 @@ namespace globals
 		extern Rainbows rainbows;
 		extern CameraFX cameraFX;
 		extern CapsuleShadows capsuleShadows;
+		extern NeuralRendering neuralRendering;
 		extern HairBacklighting hairBacklighting;
 		extern NightEye nightEye;
 		extern FurShells furShells;
-		extern DetailMaps detailMaps;
-		extern LandscapeSeams landscapeSeams;
 		extern SnowDeformation snowDeformation;
 		extern SceneManager sceneManager;
+		extern AtmosphericOptics atmosphericOptics;
 
 	}
 

@@ -32,18 +32,23 @@ public:
 	/** @brief Updates the interior sun state based on the current cell during the early prepass. */
 	virtual void EarlyPrepass() override;
 	bool WantsPreShadowMapsHook() const override { return true; }
+	/** @brief Collects the cell's mapped window panes and prepares their pipeline before the sun cascades render. */
 	void PreShadowMaps() override;
 	bool WantsPostShadowMapsHook() const override { return true; }
+	/** @brief Binds the window entry maps written during the cascades for lighting and compute passes. */
 	void PostShadowMaps() override;
 	bool WantsDrawHook() const override { return true; }
+	/** @brief Swaps in the window caster pixel shader for draws into the cascade that has window entries. */
 	void OnDraw() override;
 	bool WantsRenderPassSkipHook() const override { return true; }
+	/** @brief Skips mapped window panes in the cascade they were rasterized into, so the panes never block the sun. */
 	bool ShouldSkipRenderPass(const RE::BSRenderPass* pass) override;
 	void ClearShaderCache() override;
+	/** @brief Flags the window pipeline for a rebuild on the next shadow pass after a watched shader edit. */
 	void OnShaderSourceChanged(const std::filesystem::path& path) override;
 	void OnSceneTransitionReset(bool opening) override;
 
-	/** @brief Registers the menu open/close event handler for tracking main menu state. */
+	/** @brief Registers the menu open/close event handler and loads the window texture mappings. */
 	virtual void DataLoaded() override
 	{
 		MenuOpenCloseEventHandler::Register();
@@ -146,23 +151,29 @@ public:
 	 * @param entries Receives the near, far and distant entry maps, null where a cascade has none.
 	 */
 	void GetWindowEntries(ID3D11ShaderResourceView* (&entries)[3]) const;
-	/** @brief Surface directional-light multiplier for the current cell. */
-	float GetDirectionalIntensity() const { return settings.GetDirectionalIntensity(IsActiveInteriorSun()); }
-	/** @brief Directional scattering multiplier for the current cell. */
-	float GetVolumetricIntensity() const { return settings.GetVolumetricIntensity(IsActiveInteriorSun()); }
 	/** @brief Whether this feature's values replace the Effects 11 preset's GAMEVOLUMETRICRAYS settings in the current cell. */
 	bool OverridesEffects11Volumetrics() const { return settings.OverrideEffects11Volumetrics && IsActiveInteriorSun(); }
+	/** @brief Directional-light multiplier for the current cell, folded into Linear Lighting's directional multiplier. */
+	float GetDirectionalIntensity() const { return settings.GetDirectionalIntensity(IsActiveInteriorSun()); }
+	/** @brief Volumetric multiplier for the current cell, applied to vanilla volumetric lighting and height-fog scattering. */
+	float GetVolumetricIntensity() const { return settings.GetVolumetricIntensity(IsActiveInteriorSun()); }
+	/** @brief Scales the game's volumetric lighting intensity after Sky::UpdateColors blends it for the frame. */
+	void OnSkyUpdateColors();
 	virtual bool IsCore() const override { return true; };
 
 private:
 	std::atomic<bool> windowShadersChanged{ false };
+	/** @brief Rasterizes the mapped window panes into the cascade the shadow camera is about to render. */
 	struct StartShadowCamera
 	{
 		static void thunk(RE::BSShaderAccumulator* accumulator, RE::NiCamera* camera);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
+	/** @brief Reads Data/SKSE/Plugins/CommunityShaders/InteriorSun/InteriorSunWindows.json. */
 	void LoadWindowTextures();
+	/** @brief Deepens the sun cascades so physical openings behind the player stay inside the shadow depth range. */
 	void ExtendOpeningDepth(RE::TESObjectCELL* cell, RE::BSShadowDirectionalLight& light);
+	/** @brief Refits each ortho sun cascade to a sun-fixed basis and a held, texel-snapped extent, so its texels stay put in the world while the camera moves. */
 	void StabilizeCascades(RE::BSShadowDirectionalLight& light);
 	void InstallWindowGlowHooks();
 
@@ -178,6 +189,7 @@ private:
 	RE::TESObjectCELL* currentCell = nullptr;
 	RE::NiPointer<RE::BSPortalGraph> currentPortalGraph = nullptr;
 
+	/// Basis angle and half extents held per cascade between frames; StabilizeCascades re-picks them only on large changes.
 	struct StableCascade
 	{
 		float angle = 0.0f;
@@ -203,6 +215,6 @@ private:
 
 	void PopulateReplacementJobArrays(RE::TESObjectCELL* cell, const RE::NiPointer<RE::BSPortalGraph>& portalGraph, const RE::BSShadowDirectionalLight* dirLight, RE::BSTArray<RE::BSTArray<RE::NiPointer<RE::NiAVObject>>>& jobArrays);
 
+	/** @brief Writes the interior shadow distance and refreshes the engine's current distance when it changed. */
 	void ApplyInteriorShadowDistance();
-	static void SetShadowDistance(bool inInterior);
 };

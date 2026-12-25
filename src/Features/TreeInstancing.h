@@ -326,6 +326,8 @@ private:
 
 	/** @brief Draws everything captured in this render scope: instanced groups first, then the rest as normal passes. */
 	void Flush();
+	/** @brief Draws a pass through the engine with the descriptor bits it was captured with. */
+	static void DrawPass(RE::BSRenderPass* a_pass, const BatchKey& a_key);
 	/** @brief Replays one captured pass through the engine as a normal draw. */
 	void ReplayNative(const CapturedPass& a_pass);
 	/** @brief Reads the group render state as it is now. */

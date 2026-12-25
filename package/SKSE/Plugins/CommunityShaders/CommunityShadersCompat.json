@@ -3,14 +3,13 @@
     "bottledShadersOnlyFeatures": [
         "CameraFX",
         "CapsuleShadows",
-        "DetailMaps",
         "Effects11",
         "EyeShading",
         "FurShells",
         "HairBacklighting",
         "HeatHaze",
         "HiZOcclusion",
-        "LandscapeSeams",
+        "NeuralRendering",
         "NightEye",
         "ParticleSim",
         "ProceduralLightning",
@@ -43,13 +42,6 @@
                 0.0
             ]
         },
-        "InteriorSun": {
-            "GlobalDirectionalIntensity": 1.0,
-            "InteriorDirectionalIntensity": 1.0,
-            "GlobalVolumetricIntensity": 1.0,
-            "InteriorVolumetricIntensity": 1.0,
-            "WindowGlowMultiplier": 1.0
-        },
         "SubsurfaceScattering": {
             "EnableFoliageProfile": 0,
             "EnableTranslucentProfile": 0
@@ -66,9 +58,6 @@
         },
         "WetnessEffects": {
             "TopDownVisibility": 0.0
-        },
-        "Wind": {
-            "Enabled": true
         }
     },
     "csDefaults": {
@@ -95,19 +84,12 @@
             "WorldMap"
         ],
         "InteriorSun": [
-            "DetectOpenings",
             "Effects11VolumetricColorFilter",
             "Effects11VolumetricDesaturation",
             "Effects11VolumetricDisableDithering",
             "Effects11VolumetricIntensity",
             "Effects11VolumetricRangeFactor",
-            "MaximumOpeningWidth",
-            "MinimumDepthDrop",
-            "MinimumOpeningWidth",
-            "MinimumRimCoverage",
-            "OverrideEffects11Volumetrics",
-            "StabilizeShadows",
-            "TraceOpeningRims"
+            "OverrideEffects11Volumetrics"
         ],
         "LightLimitFix": [
             "ContactShadowDepthThickness",
@@ -123,12 +105,6 @@
         "LinearLighting": [
             "useWithEffects11",
             "waterGamma"
-        ],
-        "RainRefraction": [
-            "RefractionBlur",
-            "RefractionFactor",
-            "ScreenRefraction",
-            "Visibility"
         ],
         "ScreenSpaceShadows": [
             "Denoise",

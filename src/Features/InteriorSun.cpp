@@ -1,7 +1,9 @@
 ﻿#include "InteriorSun.h"
 #include "I18n/I18n.h"
 #include "InteriorSunOpenings.h"
+#include "RE/B/BSVolumetricLightingRenderData.h"
 #include "State.h"
+#include "Utils/MathUtils.h"
 #include "Utils/Serialize.h"
 #include "Utils/VersionedRelocation.h"
 
@@ -62,19 +64,20 @@ void InteriorSun::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("window_glow_tooltip"), "Scales Emissive Multiple on interior shapes with External Emittance, Own Emit, and a matching window texture. A value of 1 preserves the mesh's glow."));
 	ImGui::Checkbox(T(TKEY("detect_openings"), "Detect Physical Openings"), &settings.DetectOpenings);
-	ImGui::BeginDisabled(!settings.DetectOpenings);
-	ImGui::Checkbox(T(TKEY("trace_opening_rims"), "Trace Opening Rims"), &settings.TraceOpeningRims);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::TextWrapped("%s", T(TKEY("trace_opening_rims_tooltip"), "Follow irregular rock edges in the shadow map. Min Depth Drop sets the clearance required behind the rim."));
-	ImGui::SliderFloat(T(TKEY("minimum_opening_width"), "Min Opening Width"), &settings.MinimumOpeningWidth, InteriorSunOpenings::kSmallestOpeningWidth, InteriorSunOpenings::kLargestOpeningWidth, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-	ImGui::SliderFloat(T(TKEY("maximum_opening_width"), "Max Opening Width"), &settings.MaximumOpeningWidth, 0.0f, InteriorSunOpenings::kLargestOpeningWidth, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::TextWrapped("%s", T(TKEY("maximum_opening_width_tooltip"), "Set a width in game units to admit gaps between opposing edges, such as roof boards. Zero uses the entire enclosed opening."));
-	ImGui::SliderFloat(T(TKEY("minimum_depth_drop"), "Min Depth Drop"), &settings.MinimumDepthDrop, 8.0f, 512.0f, "%.0f");
-	ImGui::SliderInt(T(TKEY("minimum_rim_coverage"), "Min Rim Coverage"), &settings.MinimumRimCoverage, 1, 100, "%d%%");
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::TextUnformatted(T(TKEY("minimum_rim_coverage_tooltip"), "Complete an enclosed opening when this percentage of its rim meets Min Depth Drop. Lower values admit more of a shallow, angled rim."));
-	ImGui::EndDisabled();
+	{
+		Util::DisableGuard disabled(!settings.DetectOpenings);
+		ImGui::Checkbox(T(TKEY("trace_opening_rims"), "Trace Opening Rims"), &settings.TraceOpeningRims);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("trace_opening_rims_tooltip"), "Follow irregular rock edges in the shadow map. Min Depth Drop sets the clearance required behind the rim."));
+		ImGui::SliderFloat(T(TKEY("minimum_opening_width"), "Min Opening Width"), &settings.MinimumOpeningWidth, InteriorSunOpenings::kSmallestOpeningWidth, InteriorSunOpenings::kLargestOpeningWidth, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderFloat(T(TKEY("maximum_opening_width"), "Max Opening Width"), &settings.MaximumOpeningWidth, 0.0f, InteriorSunOpenings::kLargestOpeningWidth, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("maximum_opening_width_tooltip"), "Set a width in game units to admit gaps between opposing edges, such as roof boards. Zero uses the entire enclosed opening."));
+		ImGui::SliderFloat(T(TKEY("minimum_depth_drop"), "Min Depth Drop"), &settings.MinimumDepthDrop, 8.0f, 512.0f, "%.0f");
+		ImGui::SliderInt(T(TKEY("minimum_rim_coverage"), "Min Rim Coverage"), &settings.MinimumRimCoverage, 1, 100, "%d%%");
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(T(TKEY("minimum_rim_coverage_tooltip"), "Complete an enclosed opening when this percentage of its rim meets Min Depth Drop. Lower values admit more of a shallow, angled rim."));
+	}
 	ImGui::Checkbox(T(TKEY("stabilize_shadows"), "Stabilize Shadows"), &settings.StabilizeShadows);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("stabilize_shadows_tooltip"), "Locks the interior sun shadow maps to a fixed world grid so window light and shadow edges stay still while the camera moves. Costs a little shadow resolution."));
@@ -82,10 +85,12 @@ void InteriorSun::DrawSettings()
 	ImGui::SeparatorText(T(TKEY("light_intensity"), "Light Intensity"));
 	ImGui::SliderFloat(T(TKEY("global_directional_intensity"), "Global Directional Light"), &settings.GlobalDirectionalIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat(T(TKEY("interior_directional_intensity"), "Directional Light"), &settings.InteriorDirectionalIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
-	Util::AddTooltip(T(TKEY("interior_directional_intensity_tooltip"), "Multiplies Global Directional Light. Set this in a scene preset to tune sunlight on surfaces in one interior."));
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T(TKEY("interior_directional_intensity_tooltip"), "Multiplies Global Directional Light. Set this in a scene preset to tune sunlight on surfaces and in height fog in one interior. Volumetric Light further scales the fog's sunbeams."));
 	ImGui::SliderFloat(T(TKEY("global_volumetric_intensity"), "Global Volumetric Light"), &settings.GlobalVolumetricIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat(T(TKEY("interior_volumetric_intensity"), "Volumetric Light"), &settings.InteriorVolumetricIntensity, 0.0f, kMaxIntensity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
-	Util::AddTooltip(T(TKEY("interior_volumetric_intensity_tooltip"), "Multiplies Global Volumetric Light. Set this in a scene preset to tune the brightness of sunbeams in one interior."));
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T(TKEY("interior_volumetric_intensity_tooltip"), "Multiplies Global Volumetric Light. Set this in a scene preset to tune the brightness of sunbeams in one interior."));
 
 	ImGui::SeparatorText(T(TKEY("effects11_controls"), "Effects 11 Controls"));
 	ImGui::Checkbox(T(TKEY("override_effects11_volumetrics"), "Override Effects 11 Volumetrics"), &settings.OverrideEffects11Volumetrics);
@@ -107,18 +112,19 @@ void InteriorSun::DrawSettings()
 void InteriorSun::LoadSettings(json& o_json)
 {
 	settings = o_json;
-	if (!std::isfinite(settings.InteriorShadowDistance) || settings.InteriorShadowDistance <= 0.0f)
-		settings.InteriorShadowDistance = Settings{}.InteriorShadowDistance;
-	settings.MinimumOpeningWidth = InteriorSunCompat::ClampFiniteOrDefault(settings.MinimumOpeningWidth, InteriorSunOpenings::kSmallestOpeningWidth, InteriorSunOpenings::kLargestOpeningWidth, Settings{}.MinimumOpeningWidth);
-	settings.MaximumOpeningWidth = InteriorSunCompat::ClampFiniteOrDefault(settings.MaximumOpeningWidth, 0.0f, InteriorSunOpenings::kLargestOpeningWidth, Settings{}.MaximumOpeningWidth);
-	settings.WindowGlowMultiplier = InteriorSunCompat::ClampFiniteOrDefault(settings.WindowGlowMultiplier, kWindowGlowMin, kWindowGlowMax, Settings{}.WindowGlowMultiplier);
+	settings.MinimumOpeningWidth = Util::ClampFinite(settings.MinimumOpeningWidth, Settings{}.MinimumOpeningWidth, InteriorSunOpenings::kSmallestOpeningWidth, InteriorSunOpenings::kLargestOpeningWidth);
+	settings.MaximumOpeningWidth = Util::ClampFinite(settings.MaximumOpeningWidth, Settings{}.MaximumOpeningWidth, 0.0f, InteriorSunOpenings::kLargestOpeningWidth);
+	settings.MinimumDepthDrop = Util::ClampFinite(settings.MinimumDepthDrop, Settings{}.MinimumDepthDrop, 8.0f, 512.0f);
+	settings.MinimumRimCoverage = std::clamp(settings.MinimumRimCoverage, 1, 100);
+	settings.WindowGlowMultiplier = Util::ClampFinite(settings.WindowGlowMultiplier, Settings{}.WindowGlowMultiplier, kWindowGlowMin, kWindowGlowMax);
 	for (auto* intensity : { &settings.GlobalDirectionalIntensity, &settings.InteriorDirectionalIntensity, &settings.GlobalVolumetricIntensity, &settings.InteriorVolumetricIntensity })
-		*intensity = InteriorSunCompat::ClampFiniteOrDefault(*intensity, 0.0f, kMaxIntensity, 1.0f);
-	settings.Effects11VolumetricIntensity = InteriorSunCompat::ClampFiniteOrDefault(settings.Effects11VolumetricIntensity, 0.0f, kMaxEffects11Intensity, Settings{}.Effects11VolumetricIntensity);
-	settings.Effects11VolumetricRangeFactor = InteriorSunCompat::ClampFiniteOrDefault(settings.Effects11VolumetricRangeFactor, kMinEffects11RangeFactor, kMaxEffects11RangeFactor, Settings{}.Effects11VolumetricRangeFactor);
-	settings.Effects11VolumetricDesaturation = InteriorSunCompat::ClampFiniteOrDefault(settings.Effects11VolumetricDesaturation, -1.0f, 1.0f, Settings{}.Effects11VolumetricDesaturation);
+		*intensity = Util::ClampFinite(*intensity, 1.0f, 0.0f, kMaxIntensity);
+	settings.Effects11VolumetricIntensity = Util::ClampFinite(settings.Effects11VolumetricIntensity, Settings{}.Effects11VolumetricIntensity, 0.0f, kMaxEffects11Intensity);
+	settings.Effects11VolumetricRangeFactor = Util::ClampFinite(settings.Effects11VolumetricRangeFactor, Settings{}.Effects11VolumetricRangeFactor, kMinEffects11RangeFactor, kMaxEffects11RangeFactor);
+	settings.Effects11VolumetricDesaturation = Util::ClampFinite(settings.Effects11VolumetricDesaturation, Settings{}.Effects11VolumetricDesaturation, -1.0f, 1.0f);
 	for (auto* channel : { &settings.Effects11VolumetricColorFilter.x, &settings.Effects11VolumetricColorFilter.y, &settings.Effects11VolumetricColorFilter.z })
-		*channel = InteriorSunCompat::ClampFiniteOrDefault(*channel, 0.0f, 1.0f, 1.0f);
+		*channel = Util::ClampFinite(*channel, 1.0f, 0.0f, 1.0f);
+	settings.InteriorShadowDistance = Util::ClampFinite(settings.InteriorShadowDistance, Settings{}.InteriorShadowDistance, 1000.0f, 8000.0f);
 	if (gInteriorShadowDistance)
 		*gInteriorShadowDistance = settings.InteriorShadowDistance;
 }
@@ -126,6 +132,17 @@ void InteriorSun::LoadSettings(json& o_json)
 void InteriorSun::SaveSettings(json& o_json)
 {
 	o_json = settings;
+}
+
+void InteriorSun::OnSkyUpdateColors()
+{
+	const float intensity = GetVolumetricIntensity();
+	if (intensity == 1.0f)
+		return;
+	// Sky::UpdateColors rewrites the game's volumetric lighting each frame, so scaling it here does not accumulate
+	static auto* volumetricLighting = reinterpret_cast<RE::BSVolumetricLightingRenderData*>(
+		REL::RelocationID(527719, 414629).address() - offsetof(RE::BSVolumetricLightingRenderData, color));
+	volumetricLighting->intensity *= intensity;
 }
 
 void InteriorSun::RestoreDefaultSettings()
@@ -326,7 +343,9 @@ bool InteriorSun::IsInSunDirectionAndWithinShadowDistance(const RE::NiPointer<RE
 
 void InteriorSun::StabilizeCascades(RE::BSShadowDirectionalLight& light)
 {
+	// The basis angle snaps to 96 steps (3.75 degrees), so small turns of the engine's view-fitted basis leave it unchanged.
 	constexpr float kAngleStep = DirectX::XM_2PI / 96.0f;
+	// Grow the held extent with headroom and shrink it only once it is this much larger than needed, so it rarely changes.
 	constexpr float kExtentPadding = 1.1f;
 	constexpr float kExtentSlack = 1.25f;
 	auto& maps = light.GetRuntimeData().shadowmapDescriptors;
@@ -390,6 +409,7 @@ void InteriorSun::StabilizeCascades(RE::BSShadowDirectionalLight& light)
 			held.halfY = needY * kExtentPadding;
 		held.valid = true;
 
+		// Snap the centre to whole texels of the held extent, so a moving camera slides the map by whole texels only.
 		const float3 center = axisX * (-matrix[0][3] * halfX) + axisY * (-matrix[1][3] * halfY);
 		const float texelX = 2.0f * held.halfX / texelsX;
 		const float texelY = 2.0f * held.halfY / texelsY;
@@ -412,16 +432,11 @@ void InteriorSun::ApplyInteriorShadowDistance()
 {
 	if (!gInteriorShadowDistance || !gShadowDistance)
 		return;
-	const bool interior = globals::game::tes && globals::game::tes->interiorCell;
+	const auto tes = RE::TES::GetSingleton();
+	const bool interior = tes && tes->interiorCell;
 	if (*gInteriorShadowDistance != settings.InteriorShadowDistance || (interior && *gShadowDistance != settings.InteriorShadowDistance)) {
 		*gInteriorShadowDistance = settings.InteriorShadowDistance;
-		SetShadowDistance(interior);
+		RE::BSShaderManager::UpdateShadowDistanceAndInteriorFlag(interior);
 	}
-}
-void InteriorSun::SetShadowDistance(bool inInterior)
-{
-	using func_t = decltype(SetShadowDistance);
-	static REL::Relocation<func_t> func{ REL::RelocationID(98978, 105631).address() };
-	func(inInterior);
 }
 #undef I18N_KEY_PREFIX

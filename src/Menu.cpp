@@ -42,6 +42,7 @@
 #include "Menu/OverlayRenderer.h"
 #include "Menu/PresetsPageRenderer.h"
 #include "Menu/SettingsTabRenderer.h"
+#include "Menu/StatusBarRenderer.h"
 #include "Menu/ThemeManager.h"
 #include "SaveManager.h"
 #include "ShaderCache.h"
@@ -57,6 +58,7 @@
 #include "Features/CSEditor.h"
 #include "Features/Effects11.h"
 #include "Features/Effects11/Editor/Effects11Editor.h"
+#include "Features/NeuralRendering.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTestAggregator.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
@@ -458,6 +460,10 @@ void Menu::Load(json& o_json)
 	migrateKey(o_json, "ScreenshotKey", settings.ScreenshotKey);
 	migrateKey(o_json, "Effects11ToggleKey", settings.Effects11ToggleKey);
 	migrateKey(o_json, "Effects11EditorKey", settings.Effects11EditorKey);
+	migrateKey(o_json, "NeuralRenderingToggleKey", settings.NeuralRenderingToggleKey);
+	migrateKey(o_json, "NeuralRenderingCompareKey", settings.NeuralRenderingCompareKey);
+	migrateKey(o_json, "NeuralRenderingScaleUpKey", settings.NeuralRenderingScaleUpKey);
+	migrateKey(o_json, "NeuralRenderingScaleDownKey", settings.NeuralRenderingScaleDownKey);
 
 	// Helper for new smart serialization with error handling
 	auto loadComboList = [](const json& j, const char* keyName, std::vector<InputCombo>& target) {
@@ -481,6 +487,10 @@ void Menu::Load(json& o_json)
 	loadComboList(o_json, "ScreenshotKey", settings.ScreenshotKey);
 	loadComboList(o_json, "Effects11ToggleKey", settings.Effects11ToggleKey);
 	loadComboList(o_json, "Effects11EditorKey", settings.Effects11EditorKey);
+	loadComboList(o_json, "NeuralRenderingToggleKey", settings.NeuralRenderingToggleKey);
+	loadComboList(o_json, "NeuralRenderingCompareKey", settings.NeuralRenderingCompareKey);
+	loadComboList(o_json, "NeuralRenderingScaleUpKey", settings.NeuralRenderingScaleUpKey);
+	loadComboList(o_json, "NeuralRenderingScaleDownKey", settings.NeuralRenderingScaleDownKey);
 
 	// Feature list filters; bits from a newer or hand-edited config that no chip uses are dropped
 	settings.FeatureListFilter = 0;
@@ -556,6 +566,10 @@ void Menu::Save(json& o_json)
 	InputCombo::ComboList::to_json(o_json["ScreenshotKey"], settings.ScreenshotKey);
 	InputCombo::ComboList::to_json(o_json["Effects11ToggleKey"], settings.Effects11ToggleKey);
 	InputCombo::ComboList::to_json(o_json["Effects11EditorKey"], settings.Effects11EditorKey);
+	InputCombo::ComboList::to_json(o_json["NeuralRenderingToggleKey"], settings.NeuralRenderingToggleKey);
+	InputCombo::ComboList::to_json(o_json["NeuralRenderingCompareKey"], settings.NeuralRenderingCompareKey);
+	InputCombo::ComboList::to_json(o_json["NeuralRenderingScaleUpKey"], settings.NeuralRenderingScaleUpKey);
+	InputCombo::ComboList::to_json(o_json["NeuralRenderingScaleDownKey"], settings.NeuralRenderingScaleDownKey);
 
 	o_json["FeatureListFilter"] = settings.FeatureListFilter;
 }
@@ -891,7 +905,7 @@ void Menu::DrawSettings()
 		MenuHeaderRenderer::RenderHeader(isDocked);
 		Util::DrawRecacheBanner();
 
-		const float footerHeight = settings.Theme.ShowFooter ? MenuHeaderRenderer::GetStatusBarHeight() : 0.0f;
+		const float footerHeight = settings.Theme.ShowFooter ? StatusBarRenderer::GetHeight() : 0.0f;
 
 		// Static storage for menu state - must persist across frames
 		static size_t selectedMenu = 0;
@@ -919,7 +933,7 @@ void Menu::DrawSettings()
 			listHooks);
 
 		if (settings.Theme.ShowFooter)
-			MenuHeaderRenderer::RenderStatusBar();
+			StatusBarRenderer::Render(shortcuts);
 
 		// Global popups, once per frame
 		Util::DrawClearShaderCacheConfirmation();
@@ -1121,7 +1135,11 @@ void Menu::DrawGeneralSettings()
 		.settingCSEditorToggleKey = settingCSEditorToggleKey,
 		.settingScreenshotKey = settingScreenshotKey,
 		.settingEffects11ToggleKey = settingEffects11ToggleKey,
-		.settingEffects11EditorKey = settingEffects11EditorKey
+		.settingEffects11EditorKey = settingEffects11EditorKey,
+		.settingNeuralRenderingToggleKey = settingNeuralRenderingToggleKey,
+		.settingNeuralRenderingCompareKey = settingNeuralRenderingCompareKey,
+		.settingNeuralRenderingScaleUpKey = settingNeuralRenderingScaleUpKey,
+		.settingNeuralRenderingScaleDownKey = settingNeuralRenderingScaleDownKey
 	};
 
 	// Render settings using extracted component
@@ -1275,6 +1293,36 @@ static std::vector<InputCombo> DeriveCSEditorKey(const std::vector<InputCombo>& 
 	return { InputCombo::Keyboard(VK_SHIFT), InputCombo::Keyboard(baseKey) };
 }
 
+// Step Neural Rendering scales within NeuralRenderingModelScale, rounded to two decimals, and queue a HUD message.
+static void StepNeuralRenderingScale(float delta)
+{
+	auto& neuralRendering = globals::features::neuralRendering;
+	if (!neuralRendering.loaded)
+		return;
+	auto& nrSettings = neuralRendering.settings;
+
+	auto clampRound = [](float value) {
+		value = std::clamp(value, NeuralRenderingModelScale::kMinimum, NeuralRenderingModelScale::kMaximum);
+		return std::round(value * 100.0f) / 100.0f;
+	};
+
+	std::string hudMessage;
+	if (nrSettings.resolutionMode == 0) {
+		nrSettings.resolutionScale = clampRound(nrSettings.resolutionScale + delta);
+		hudMessage = std::format("Neural Rendering Scale: {:.2f}", nrSettings.resolutionScale);
+	} else {
+		nrSettings.resolutionScaleX = clampRound(nrSettings.resolutionScaleX + delta);
+		nrSettings.resolutionScaleY = clampRound(nrSettings.resolutionScaleY + delta);
+		hudMessage = std::format("Neural Rendering Scale: {:.2f} x {:.2f}", nrSettings.resolutionScaleX, nrSettings.resolutionScaleY);
+	}
+
+	// ShowHUDMessage must run on the game's main thread.
+	if (auto* task = SKSE::GetTaskInterface())
+		task->AddTask([hudMessage]() {
+			RE::SendHUDMessage::ShowHUDMessage(hudMessage.c_str(), nullptr, true);
+		});
+}
+
 /**
  * @brief Processes queued input events
  *
@@ -1392,6 +1440,26 @@ void Menu::ProcessInputEventQueue()
 							 effects11EditorToggled = true;
 						 }
 					 } },
+					{ settings.NeuralRenderingToggleKey, []() {
+						 auto& neuralRendering = globals::features::neuralRendering;
+						 if (!neuralRendering.loaded)
+							 return;
+						 const bool enabled = !neuralRendering.settings.enabled;
+						 neuralRendering.settings.enabled = enabled;
+						 // Reset the DLSS/NR temporal history so the toggle takes effect without a ghosting frame.
+						 neuralRendering.RequestHistoryReset();
+						 // ShowHUDMessage must run on the game's main thread.
+						 if (auto* task = SKSE::GetTaskInterface())
+							 task->AddTask([enabled]() {
+								 RE::SendHUDMessage::ShowHUDMessage(enabled ? "Neural Rendering: On" : "Neural Rendering: Off", nullptr, true);
+							 });
+					 } },
+					{ settings.NeuralRenderingCompareKey, []() {
+						 if (globals::features::neuralRendering.loaded)
+							 globals::features::neuralRendering.RequestComparisonCapture();
+					 } },
+					{ settings.NeuralRenderingScaleUpKey, []() { StepNeuralRenderingScale(0.05f); } },
+					{ settings.NeuralRenderingScaleDownKey, []() { StepNeuralRenderingScale(-0.05f); } },
 				};
 				// RenderDoc's capture key is a single, unmodified key; only consider it on key-up.
 				if (!combosOnly && globals::features::renderDoc.HandleCaptureHotkey(key))
@@ -1433,6 +1501,10 @@ void Menu::ProcessInputEventQueue()
 					{ &settings.ScreenshotKey, &settingScreenshotKey, [this](std::vector<InputCombo> keys) { settings.ScreenshotKey = keys; settingScreenshotKey = false; } },
 					{ &settings.Effects11ToggleKey, &settingEffects11ToggleKey, [this](std::vector<InputCombo> keys) { settings.Effects11ToggleKey = keys; settingEffects11ToggleKey = false; } },
 					{ &settings.Effects11EditorKey, &settingEffects11EditorKey, [this](std::vector<InputCombo> keys) { settings.Effects11EditorKey = keys; settingEffects11EditorKey = false; } },
+					{ &settings.NeuralRenderingToggleKey, &settingNeuralRenderingToggleKey, [this](std::vector<InputCombo> keys) { settings.NeuralRenderingToggleKey = keys; settingNeuralRenderingToggleKey = false; } },
+					{ &settings.NeuralRenderingCompareKey, &settingNeuralRenderingCompareKey, [this](std::vector<InputCombo> keys) { settings.NeuralRenderingCompareKey = keys; settingNeuralRenderingCompareKey = false; } },
+					{ &settings.NeuralRenderingScaleUpKey, &settingNeuralRenderingScaleUpKey, [this](std::vector<InputCombo> keys) { settings.NeuralRenderingScaleUpKey = keys; settingNeuralRenderingScaleUpKey = false; } },
+					{ &settings.NeuralRenderingScaleDownKey, &settingNeuralRenderingScaleDownKey, [this](std::vector<InputCombo> keys) { settings.NeuralRenderingScaleDownKey = keys; settingNeuralRenderingScaleDownKey = false; } },
 				};
 				// Single-key hotkeys fire on key-up; skip them if this key's key-down was already consumed,
 				// even if that press closed the popup that owned it. Every release clears the record.
@@ -1539,7 +1611,11 @@ void Menu::ProcessInputEventQueue()
 				&settings.CSEditorToggleKey,
 				&settings.ScreenshotKey,
 				&settings.Effects11ToggleKey,
-				&settings.Effects11EditorKey
+				&settings.Effects11EditorKey,
+				&settings.NeuralRenderingToggleKey,
+				&settings.NeuralRenderingCompareKey,
+				&settings.NeuralRenderingScaleUpKey,
+				&settings.NeuralRenderingScaleDownKey
 			};
 			bool isHotkey = ShouldSwallowInput() && std::any_of(std::begin(hotkeys), std::end(hotkeys),
 														[key](const auto* combo) { return InputCombo::MatchesKeyboardCombo(*combo, key); });
@@ -1603,7 +1679,8 @@ bool Menu::IsCapturingHotkeyInput() const
 {
 	return settingToggleKey || settingSkipCompilationKey || settingsEffectsToggle ||
 	       settingOverlayToggleKey || settingShaderBlockPrevKey || settingShaderBlockNextKey || settingCSEditorToggleKey || settingScreenshotKey || settingEffects11ToggleKey ||
-	       settingEffects11EditorKey;
+	       settingEffects11EditorKey || settingNeuralRenderingToggleKey || settingNeuralRenderingCompareKey ||
+	       settingNeuralRenderingScaleUpKey || settingNeuralRenderingScaleDownKey;
 }
 
 void Menu::addToEventQueue(KeyEvent e)

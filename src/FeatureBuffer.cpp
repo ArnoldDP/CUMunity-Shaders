@@ -2,6 +2,7 @@
 
 #include <array>
 
+#include "Features/AtmosphericOptics.h"
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
@@ -17,14 +18,16 @@
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/NightEye.h"
+#include "Features/ParticleSim.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PhysicalWater.h"
 #include "Features/ProceduralNightSky.h"
 #include "Features/ProceduralSun.h"
 #include "Features/RadianceCascades.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/Skin.h"
 #include "Features/SnowCover.h"
+#include "Features/SnowDeformation.h"
 #include "Features/SoftBody.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainBlending.h"
@@ -71,9 +74,10 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 	auto iceCover = globals::features::snowCover.ice.GetCommonBufferData();
 	auto terrainShadows = globals::features::terrainShadows.GetCommonBufferData();
 	auto terrainVariation = globals::features::terrainVariation.settings;
+	auto fireColor = globals::state->GetFireColorBufferData();
+	globals::features::particleSim.GetFireGrade(fireColor.Brightness, fireColor.Saturation, fireColor.Tint);
 	if (flatMap) {
 		terrainShadows.EnableTerrainShadow = 0;
-		terrainVariation.enableLODTerrainTilingFix = 0;
 		wetness.Raining = 0.0f;
 		wetness.Wetness = 0.0f;
 		wetness.PuddleWetness = 0.0f;
@@ -107,10 +111,10 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::volumetricLighting.GetCommonBufferData(),
 		globals::features::extendedHorizon.GetCommonBufferData(),
 		globals::features::hairBacklighting.settings,
-		globals::features::rainRefraction.GetCommonBufferData(),
+		globals::features::realRain.GetCommonBufferData(),
 		globals::features::nightEye.GetCommonBufferData(),
 		globals::features::proceduralNightSky.GetCommonBufferData(),
-		globals::state->GetFireColorBufferData(),
+		fireColor,
 		globals::features::physicalSky.cbData,
 		globals::features::viewAtmosphere.settings,
 		globals::features::waterCustomization.GetCommonBufferData(),
@@ -120,5 +124,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::radianceCascades.GetCommonBufferData(),
 		globals::features::physicalWater.GetCommonBufferData(),
 		globals::features::softBody.GetCommonBufferData(),
-		globals::features::proceduralSun.GetCommonBufferData());
+		globals::features::proceduralSun.GetCommonBufferData(),
+		globals::features::atmosphericOptics.GetCommonBufferData(),
+		globals::features::snowDeformation.GetCommonBufferData());
 }

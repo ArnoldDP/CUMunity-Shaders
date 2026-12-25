@@ -1,5 +1,6 @@
 #include "SnowDeformation.h"
 
+#include "Features/ExtendedMaterials.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
 #include "Features/TerrainBlending.h"
@@ -121,6 +122,7 @@ namespace
 	constexpr float kBlanketFadeStart = 3072.0f;
 	constexpr float kBlanketFadeEnd = 3968.0f;
 	constexpr float kBlanketSpacing = 32.0f;
+	constexpr UINT kBlanketPixelSlot = 108;
 	constexpr uint32_t kBlanketLandBudget = 1024;
 	constexpr uint64_t kBlanketRetryFrames = 60;
 	constexpr int32_t kFlagFresh = 1;
@@ -2390,6 +2392,12 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 		++fieldSerial;
 }
 
+SnowDeformation::CommonBufferData SnowDeformation::GetCommonBufferData() const
+{
+	const bool valid = loaded && windowValid && !shaderCompileFailed && blanketActive && blanketTexture;
+	return { BlanketFadeConstants(valid, blanketCentre, 0.0, 0.0) };
+}
+
 SnowDeformation::SurfaceView SnowDeformation::GetSurfaceView() const
 {
 	SurfaceView view{};
@@ -2706,7 +2714,8 @@ void SnowDeformation::BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_ki
 {
 	if (drawActive)
 		EndLandscapeDraw();
-	if (shaderCompileFailed || !windowValid)
+	// A terrain page bake replays land draws flat into a tile
+	if (shaderCompileFailed || !windowValid || globals::features::extendedMaterials.terrainVTBake.IsBaking())
 		return;
 
 	const bool learnLayout = a_kind == DrawKind::Lighting && !lightingLayoutSeen;
@@ -3013,6 +3022,10 @@ void SnowDeformation::EarlyPrepass()
 
 void SnowDeformation::Prepass()
 {
+	// Lighting.hlsl raises the height objects fade into the ground at by the blanket.
+	ID3D11ShaderResourceView* blanket = blanketActive && blanketTexture ? blanketTexture->srv.get() : nullptr;
+	globals::d3d::context->PSSetShaderResources(kBlanketPixelSlot, 1, &blanket);
+
 	auto state = globals::state;
 	if (!windowValid || state->isMapMenuOpen || !state->sharedDataCB || !state->featureDataCB)
 		return;

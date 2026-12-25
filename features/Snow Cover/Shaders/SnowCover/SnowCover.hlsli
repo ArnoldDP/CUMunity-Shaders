@@ -333,7 +333,7 @@ namespace SnowCover
 	static const uint NoLandscape = 0;
 	static const uint PBRLandscape = 2;
 	static const uint MixedLandscape = 3;
-	StructuredBuffer<uint> LandscapeMaterials : register(t46);
+	StructuredBuffer<uint> LandscapeMaterials : register(t104);
 
 	bool UsesPBRLandscape(float2 worldPosition, bool nativePBR)
 	{

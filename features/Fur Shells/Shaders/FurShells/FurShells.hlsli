@@ -3,7 +3,11 @@
 
 namespace FurShells
 {
-	cbuffer FurShellData : register(b13)
+#if defined(PSHADER)
+	cbuffer FurShellData : register(b9)  // b13 is Extended Materials' LodTerrain
+#else
+	cbuffer FurShellData : register(b13)  // b9 and b10 are the bone buffers
+#endif
 	{
 		float Length;
 		float ShellCount;

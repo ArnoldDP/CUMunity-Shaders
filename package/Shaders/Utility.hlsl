@@ -83,9 +83,11 @@ struct RasterOutput
 #endif
 #if defined(INTERIOR_WINDOW_PANE)
 	float ClipDistance: SV_ClipDistance0;
-	nointerpolation uint TransmitOnly: TEXCOORD7;
-#elif (defined(RENDER_SHADOWMAP) || defined(INTERIOR_WINDOW_CASTER)) && !defined(RENDER_SHADOWMAP_PB)
+#endif
+#if (defined(RENDER_SHADOWMAP) || defined(INTERIOR_WINDOW_CASTER)) && !defined(RENDER_SHADOWMAP_PB) && !defined(INTERIOR_WINDOW_PANE)
 	float2 CasterClipZW: TEXCOORD7;
+#elif defined(INTERIOR_WINDOW_PANE)
+	nointerpolation uint TransmitOnly: TEXCOORD7;
 #endif
 };
 
@@ -129,6 +131,11 @@ float2 SmoothSaturate(float2 value)
 #	if defined(TREE_WIND) && defined(VC) && !defined(TREE_ANIM) && !defined(LOD_LANDSCAPE) && !defined(SKINNED) && !defined(TREE_INSTANCING)
 #		define TREE_WIND_VS
 #		include "TreeWind/TreeWind.hlsli"
+#	endif
+
+#	if defined(EM_TERRAIN_VT) && defined(LOD_LANDSCAPE) && !defined(RENDER_SHADOWMAP)
+#		define EM_LOD_TERRAIN_VS
+#		include "ExtendedMaterials/ExtendedMaterialsLodTerrain.hlsli"
 #	endif
 
 #	if defined(SOFT_BODY_VS) || defined(TREE_WIND_VS)
@@ -192,6 +199,11 @@ VS_OUTPUT main(VS_INPUT input)
 	}
 #		endif
 
+#		if defined(EM_LOD_TERRAIN_VS)
+	// Mirrors Lighting.hlsl's LOD land snap, so the depth prepass matches the colour pass: a colour pass below the
+	// prepass depth fails its depth test and leaves holes.
+	positionMS.z += LodTerrainSnap(mul(World, positionMS).xyz) * rcp(World[2][2]);
+#		endif
 #		if defined(LOD_LANDSCAPE)
 	positionMS = LodLandscape::AdjustLodLandscapeVertexPositionMS(positionMS, world, HighDetailRange);
 #		endif

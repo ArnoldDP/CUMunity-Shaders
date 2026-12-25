@@ -30,7 +30,10 @@ struct ParticleSim : Feature
 				T("feature.particle_sim.key_feature_13", "Power attacks and shield bashes push the leaves and dust around them"),
 				T("feature.particle_sim.key_feature_14", "Pollen drifting in the sunlight over meadows and gnat swarms over water and marsh on warm, calm days"),
 				T("feature.particle_sim.key_feature_15", "Dust motes hanging in the shafts of sunlight that Interior Sun lets through windows"),
-				T("feature.particle_sim.key_feature_16", "Bats flitting at dusk around caves, ruins and towns, and embers rising from fires on the wind") } };
+				T("feature.particle_sim.key_feature_16", "Bats flitting at dusk around caves, ruins and towns, and embers rising from fires on the wind"),
+				T("feature.particle_sim.key_feature_17", "Soft, lit, drifting clouds in place of the flat cloud cards around mountain peaks"),
+				T("feature.particle_sim.key_feature_18", "Thin morning mist rising off rivers and lakes"),
+				T("feature.particle_sim.key_feature_19", "Lit smoke columns drifting from outdoor fires, and colour and brightness controls for their flames") } };
 	}
 
 	enum class LeafKind : uint32_t
@@ -110,8 +113,18 @@ struct ParticleSim : Feature
 		float BirdIntensity = 0.5f;
 		float BatIntensity = 0.5f;
 		float EmberIntensity = 0.6f;
+		float EmberBrightness = 1.0f;
+		float FireBrightness = 1.0f;
+		float FireSaturation = 1.0f;
+		float3 FireTint = { 1.0f, 1.0f, 1.0f };
+		float FireSmoke = 0.8f;
 		bool BloodInWater = true;
 		bool UndeadBleed = false;
+		bool MountainClouds = true;
+		float CloudOpacity = 1.0f;
+		float CloudDistance = 80000.0f;
+		float RiverMist = 0.6f;
+		bool OrderIndependentBlending = true;
 		float ParticleSize = 1.0f;
 		float Lifetime = 1.0f;
 		float Opacity = 1.0f;
@@ -156,6 +169,35 @@ struct ParticleSim : Feature
 		float LeafPad;
 	};
 	static_assert(sizeof(SpawnEvent) == 96);
+
+	struct alignas(16) CloudSprite
+	{
+		float3 Position;
+		float HalfWidth;
+		float HalfHeight;
+		float BandTop;
+		float BandHeight;
+		float UStart;
+		float UWidth;
+		float Opacity;
+		float Seed;
+		float Softness;
+		float2 Along;
+		float HalfDepth;
+		float Shade;
+		uint32_t Kind = 0;  // 0 cloud sheet crossed planes, 1 river mist sheets, 2 camera-facing billboard
+		float Pad[3] = {};
+	};
+	static_assert(sizeof(CloudSprite) == 80);
+
+	struct alignas(16) SmokeOccluder
+	{
+		float3 Position;
+		float Radius;
+		float Opacity;
+		float Pad[3] = {};
+	};
+	static_assert(sizeof(SmokeOccluder) == 32);
 
 	static constexpr uint32_t kMaxMovers = 16;
 	static constexpr uint32_t kMaxForces = 8;
@@ -223,6 +265,10 @@ struct ParticleSim : Feature
 	virtual void ClearShaderCache() override;
 	virtual void PostPostLoad() override;
 	virtual void DataLoaded() override;
+	/** @brief True when a placed fire with this base object gets the fire colour grade in the effect shader. */
+	bool IsGradedFire(RE::FormID a_base) const;
+	/** @brief Writes the fire colour grade for the effect and ember shaders; neutral while the feature is off. */
+	void GetFireGrade(float& o_brightness, float& o_saturation, float4& o_tint) const;
 	/** @brief Requests a particle clear: the GPU buffer is only aged by the simulate pass, so particles from the session being left would otherwise replay after a load. */
 	virtual void GameReset() override
 	{
@@ -236,6 +282,18 @@ struct ParticleSim : Feature
 		batLocationFactor = 0.5f;
 		wildlifeWorld = nullptr;
 		wildlifeAllowed = true;
+		cloudAnchors.clear();
+		cloudSprites.clear();
+		cloudWorld = nullptr;
+		cloudScanTimer = 1.0f;
+		cloudStaticsHidden = false;
+		mistPatches.clear();
+		mistWorld = nullptr;
+		mistMorning = 0.0f;
+		smokePuffs.clear();
+		smokeSources.clear();
+		smokeHiddenRefs.clear();
+		settlingRefs.clear();
 		{
 			std::scoped_lock lock(hitMutex);
 			pendingHits.clear();
@@ -261,6 +319,9 @@ struct ParticleSim : Feature
 	void QueuePrecisionHit(const RE::NiPoint3& a_position, const RE::NiPoint3& a_normal, const RE::NiPoint3& a_velocity, const RE::HitData& a_hit);
 	/** @brief Queues an actor that has just died, so its blood colours the water if it lies in it. Called on the game thread from the death event. */
 	void QueueDeath(RE::ActorHandle a_actor);
+	/** @brief Queues a ref whose 3D was just assigned; called from the SetLoaded3D detour, safe from any thread.
+	 *  @param a_cloud The base is a mountain cloud static; these bypass the queue cap so a cell burst cannot drop them. */
+	void QueueLoadedRef(RE::FormID a_formID, bool a_cloud);
 	/** @brief Logs an effect mesh the engine spawns shortly after a player weapon hit, so an unexplained hit effect can be traced to its model. Called from the temporary particle effect spawner on any thread.
 	 *  @param a_modelName The mesh path the engine is about to load.
 	 *  @param a_position Where the effect is placed, in world space. */
@@ -351,6 +412,10 @@ private:
 		uint32_t birdFlocks = 0;
 		uint32_t batFlocks = 0;
 		uint32_t emberSources = 0;
+		uint32_t cloudAnchors = 0;
+		uint32_t cloudSprites = 0;
+		uint32_t mistPatches = 0;
+		uint32_t smokePuffs = 0;
 		uint32_t driftThisSecond = 0;
 		uint32_t driftLastSecond = 0;
 		float driftWind = 0.0f;
@@ -476,11 +541,133 @@ private:
 	float emberScanTimer = 0.5f;
 	bool emberFireModelsLoaded = false;
 	std::unordered_map<std::string, float> emberFireModels;
-	std::unordered_map<RE::FormID, bool> emberFireBases;
+	std::unordered_map<RE::FormID, float> emberFireBases;
+	std::unordered_set<RE::FormID> fireBaseIds;
+	std::atomic<bool> fireBasesReady = false;
+	/** @brief Records every base object whose model is on the Snow Cover fire list, read-only afterwards so the render hook can look it up. */
+	void BuildFireBases();
+	struct SmokePuff
+	{
+		CloudSprite sprite{};
+		RE::NiPoint3 velocity;
+		float baseZ = 0.0f;
+		float age = 0.0f;
+		float lifetime = 1.0f;
+		float radius = 20.0f;
+		float startRadius = 20.0f;
+		float entrainment = 0.2f;
+		float opacity = 1.0f;
+		float ceilingZ = std::numeric_limits<float>::max();
+		float ceilingTimer = 0.0f;
+		float originX = 0.0f;
+		float originY = 0.0f;
+	};
+	std::vector<SmokePuff> smokePuffs;
+	std::vector<SmokeOccluder> smokeOccluders;
+	eastl::unique_ptr<Buffer> smokeOccluderBuffer;
+	/** @brief Uploads the visible smoke puffs for the particle vertex shader, which dims fireflies and embers behind them; returns how many. */
+	uint32_t UploadSmokeOccluders(ID3D11DeviceContext* a_context);
+	/** @brief Height of the first collision straight above a_from within kSmokeCeilingReach, skipping hits closer than a_skipBelow (a forge hood or chimney mouth); FLT_MAX when open. */
+	static float FindSmokeCeiling(const RE::NiPoint3& a_from, float a_skipBelow);
+	std::vector<RE::NiPoint4> smokeSources;
+	std::unordered_set<RE::FormID> smokeHiddenRefs;
+	float smokeAcceptDistance = std::numeric_limits<float>::max();
+	/** @brief Listed model radius of a placed fire on the Snow Cover fire list, 0 when a_base is not one. */
+	float GetEmberFireRadius(RE::TESBoundObject* a_base);
+	float smokeBudget = 0.0f;
+	size_t smokeNextSource = 0;
+	bool smokeActive = false;
+	/** @brief Rises, spreads and drifts smoke puffs from the fires ScanEmberFires found outdoors. */
+	void UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
+	/** @brief Shows or hides a fire's own smoke (its alpha-blended BSEffect particle systems), which the smoke puffs replace. */
+	static void SetFireSmokeHidden(RE::NiAVObject* a_object, bool a_hidden);
+	void UnhideAllFireSmoke();
 	/** @brief Finds enabled placed refs near the player whose model is on the Snow Cover fire list; each source sits at the bottom of its additive flame shapes, not below the ref origin, w = flame spread. */
 	void ScanEmberFires(const RE::NiPoint3& a_cameraPosition);
 	/** @brief Sends embers up from the fires ScanEmberFires found. */
 	void BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
+	struct CloudAnchor
+	{
+		RE::NiPoint3 position;
+		RE::NiMatrix3 rotate;
+		float scale = 1.0f;
+		uint32_t model = 0;
+		float opacity = 1.0f;
+	};
+	std::unordered_map<RE::FormID, CloudAnchor> cloudAnchors;
+	std::unordered_map<RE::FormID, int32_t> cloudBases;
+	std::vector<CloudSprite> cloudSprites;
+	std::vector<std::pair<float, uint32_t>> cloudOrder;
+	std::vector<CloudSprite> cloudUpload;
+	const RE::TESWorldSpace* cloudWorld = nullptr;
+	float cloudScanTimer = 1.0f;
+	bool cloudSpritesDirty = false;
+	bool cloudFullScanPending = true;
+	bool cloudStaticsHidden = false;
+	bool cloudSheetTried = false;
+	float cloudSheetAspect = 8.0f;
+	winrt::com_ptr<ID3D11ShaderResourceView> cloudSheet;
+	eastl::unique_ptr<Buffer> cloudBuffer;
+	winrt::com_ptr<ID3D11SamplerState> cloudSampler;
+	winrt::com_ptr<ID3D11ShaderResourceView> mistTile;
+	winrt::com_ptr<ID3D11SamplerState> mistSampler;
+	winrt::com_ptr<ID3D11VertexShader> cloudVS;
+	winrt::com_ptr<ID3D11PixelShader> cloudPS;
+	bool cloudCompileFailed = false;
+	/** @brief Records a_ref if it is a mountain cloud static and hides its card; false while its 3D is missing or not yet placed, so the caller can retry. */
+	bool TrackCloudRef(RE::TESObjectREFR* a_ref);
+	std::mutex loadedRefMutex;
+	std::vector<RE::FormID> loadedRefs;
+	std::vector<RE::FormID> loadedCloudRefs;
+	std::vector<std::pair<RE::FormID, uint32_t>> settlingRefs;
+	/** @brief Hides the cloud cards and fire smoke of refs whose 3D just loaded, before the periodic scans reach them. */
+	void HideLoadedRefs(const RE::NiPoint3& a_cameraPosition, bool a_clouds);
+	eastl::unique_ptr<Texture2D> wboitAccumulation;
+	eastl::unique_ptr<Texture2D> wboitRevealage;
+	eastl::unique_ptr<Texture2D> wboitFront;
+	winrt::com_ptr<ID3D11BlendState> wboitBlendState;
+	winrt::com_ptr<ID3D11BlendState> frontBlendState;
+	winrt::com_ptr<ID3D11BlendState> compositeBlendState;
+	winrt::com_ptr<ID3D11VertexShader> compositeVS;
+	winrt::com_ptr<ID3D11PixelShader> compositePS;
+	bool compositeCompileFailed = false;
+	bool wboitCreateFailed = false;
+	bool wboitFrame = false;
+	bool wboitDrawn = false;
+	/** @brief Readies the order-independent accumulation targets for this frame; false keeps the sorted premultiplied path. */
+	bool PrepareWBOIT();
+	/** @brief Binds the accumulation targets (cleared on the frame's first draw) or the main target, with the matching blend state. */
+	void BindParticleTargets(ID3D11DeviceContext* a_context, ID3D11RenderTargetView* a_mainTarget);
+	/** @brief Resolves the accumulated clouds and particles over the main target. */
+	void CompositeWBOIT();
+	/** @brief Records the placed mountain cloud statics in loaded cells (kept for the session per worldspace) and hides their cards. */
+	void ScanClouds();
+	/** @brief Turns each recorded cloud into a row of world-fixed crossed-plane sprites along the card it replaces. */
+	void BuildCloudSprites();
+	/** @brief Shows or hides the cloud statics of every recorded anchor whose 3D is loaded. */
+	void SetCloudStaticsHidden(bool a_hidden);
+	/** @brief Draws the cloud sprites into the main target, back to front, or into the order-independent accumulation targets. */
+	void RenderClouds(const RE::NiPoint3& a_cameraPosition);
+	bool LoadCloudSheet();
+	struct MistPatch
+	{
+		CloudSprite sprite{};
+		RE::NiPoint3 velocity;
+		float waterZ = 0.0f;
+		float age = 0.0f;
+		float lifetime = 1.0f;
+		float opacity = 1.0f;
+		float presence = 1.0f;
+		float checkTimer = 1.0f;
+		bool onWater = true;
+	};
+	std::vector<MistPatch> mistPatches;
+	const RE::TESWorldSpace* mistWorld = nullptr;
+	float mistMorning = 0.0f;
+	/** @brief Keeps low mist patches drifting on open water around the camera on early mornings. */
+	void UpdateRiverMist(const RE::NiPoint3& a_cameraPosition, float a_deltaTime);
+	bool PrepareCloudShaders();
+	std::vector<std::pair<const char*, const char*>> GetPixelDefines() const;
 	std::vector<SpawnEvent> frameEvents;
 	std::unordered_map<RE::FormID, WadeTravel> wadeTravel;
 	std::unordered_map<RE::FormID, ActorBreath> actorBreath;

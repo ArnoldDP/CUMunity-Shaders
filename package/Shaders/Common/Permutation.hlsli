@@ -21,6 +21,7 @@ namespace Permutation
 	{
 		static const uint Glowmap = 2;
 		static const uint TreeAnim = 12;
+		static const uint MTLandLODBlend = 19;
 	}
 
 	namespace LightingFlags
@@ -86,6 +87,16 @@ namespace Permutation
 		static const uint WaterFlowmapAtlas = (1 << 10);
 		static const uint IsMoon = (1 << 11);
 		static const uint NoSkyScattering = (1 << 12);
+		// Allocated downward from bit 31; keep in sync with State::ExtraShaderDescriptors (State.h).
+		// Geometry of a humanoid (ActorTypeNPC) actor; see NeuralRenderingCategories::Equipment.
+		static const uint IsHumanoidActor = (1u << 31);
+		// Hair or facial-hair head part, whatever its shader type; see NeuralRenderingCategories::Hair.
+		static const uint IsHair = (1u << 30);
+		// Two-bit NeuralRenderingCategories object group (bit 28 low, bit 27 high), set by
+		// NeuralRendering::SetupGeometryCategory. Bit 27 is shared with PlacedFire: the group
+		// is read only in Lighting.hlsl, PlacedFire only in Effect.hlsl.
+		static const uint NeuralObjectGroupLow = (1u << 28);
+		static const uint NeuralObjectGroupHigh = (1u << 27);
 		static const uint SnowRooftop = (1 << 13);
 		static const uint SnowLODTree = (1 << 14);
 		static const uint SourceAlphaBlend = (1 << 15);
@@ -100,6 +111,8 @@ namespace Permutation
 		static const uint IsStarField = (1 << 24);
 		static const uint IsGalaxyLayer = (1 << 25);
 		static const uint PlacedEffect = (1 << 26);
+		static const uint PlacedFire = (1 << 27);  // Shares bit 27 with NeuralObjectGroupHigh (Effect.hlsl only).
+		static const uint HairNormalFlow = (1 << 25);  // Shares bit 25 with IsGalaxyLayer (Lighting.hlsl only).
 		static const uint ShallowWaterMesh = (1 << 28);  // a rapids foam or water shape Physical Water's flow simulation takes over
 		static const uint SnowInactive = (1u << 29);
 		static const uint Waterfall = (1u << 30);  // a waterfall shape whose water Physical Water draws (PhysicalWater/Waterfall.hlsli)
@@ -115,6 +128,7 @@ namespace Permutation
 		static const int THLand5HasDisplacement = (1 << 5);
 		static const int THLandHasDisplacement = (1 << 9);
 		static const int TVMeshVariation = (1 << 10);
+		static const int TerrainNoBlend = (1 << 11);  // the mesh opts out of Terrain Blending
 	}
 
 	cbuffer PerShader : register(b4)
@@ -132,8 +146,12 @@ namespace Permutation
 		// y = 1 for the churn where a falls lands, 0 for falling water; zw unused
 		float4 WaterfallData;
 
-		float MaterialEmissiveMultiplier;
-		float3 MaterialPadding;
+		// Extended Materials height pyramid slices of the draw's height sources, two 16-bit
+		// slices per component (ExtendedMaterials::HeightPyramidSlice).
+		uint4 HeightPyramidSlices;
+
+		float MaterialEmissiveMultiplier;  // Interior Sun window glow scale for this lighting draw, 1 otherwise
+		float3 PerShaderPadding;
 	};
 
 }

@@ -1,5 +1,6 @@
 #include "SunShadowMaskFix.h"
 
+#include "Features/InteriorSun.h"
 #include "Globals.h"
 
 namespace
@@ -22,7 +23,9 @@ void SunShadowMaskFix::Update()
 
 	const auto* state = globals::game::smState;
 	const auto* shadowSceneNode = state->shadowSceneNode[0];
-	if (!shadowSceneNode || state->interior || *sunShadowSkipped)
+	// Interiors with sun need the bits too: a cascade that reuses its depth culls nothing and tags no geometry.
+	const bool sunless = state->interior && !globals::features::interiorSun.IsActiveInteriorSun();
+	if (!shadowSceneNode || sunless || *sunShadowSkipped)
 		return;
 
 	const auto& runtimeData = shadowSceneNode->GetRuntimeData();

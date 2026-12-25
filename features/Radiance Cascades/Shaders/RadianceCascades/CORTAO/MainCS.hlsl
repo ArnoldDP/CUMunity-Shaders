@@ -1,9 +1,14 @@
 #include "Common/GBuffer.hlsli"
+#include "Common/SharedData.hlsli"
+
+#define BLUE_NOISE_REGISTER t3
+#include "Common/BlueNoise/BlueNoise.hlsli"
 
 #define CORTAO_HLSL 1
 #define CORTAO_PERSPECTIVE_PROJECTION 1
 #define CORTAO_RAY_COUNT 16
 #define CORTAO_OCCLUDER_LOOKUP_TABLE 1
+#define CORTAO_CUSTOM_NOISE 1
 #ifndef CORTAO_SAMPLE_COUNT
 #	define CORTAO_SAMPLE_COUNT 12
 #endif
@@ -22,7 +27,7 @@ Texture2D<uint> Packed : register(t0);
 Texture2D<float4> SrcNormalRoughness : register(t1);
 Texture3D<unorm float> OccluderLUT : register(t2);
 
-RWTexture2D<unorm float> OutOcclusion : register(u0);
+RWTexture2D<unorm float4> OutBentNormalOcclusion : register(u0);
 
 SamplerState samplerPointClamp : register(s0);
 
@@ -45,9 +50,18 @@ uint cortao_sampleOccluderLookupTable(float3 texCoords)
 	return (uint)(OccluderLUT.SampleLevel(samplerPointClamp, texCoords, 0) * 65535.0 + 0.5);
 }
 
+float4 cortao_loadNoise(uint2 pixelCoords)
+{
+	float4 noise;
+	[unroll] for (uint i = 0; i < 4; ++i)
+		noise[i] = BlueNoise::Sample(pixelCoords, SharedData::FrameCountAlwaysActive, i);
+	return noise;
+}
+
 void cortao_writeResult(int2 pixelCoords, float occlusion, float3 bentNormal, float3x3 tangentSpaceTransform, uint rayBits)
 {
-	OutOcclusion[pixelCoords] = occlusion;
+	const float3 direction = occlusion > 0.0 ? bentNormal : tangentSpaceTransform[2];
+	OutBentNormalOcclusion[pixelCoords] = float4(direction * 0.5 + 0.5, occlusion);
 }
 
 uint2 Deinterleave(uint index)

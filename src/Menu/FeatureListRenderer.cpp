@@ -107,6 +107,44 @@ namespace
 			sort = Alphabetical;
 	}
 
+	/** @brief Whether a feature that is not loaded may be listed: not hidden, and obsolete ones in developer mode only. */
+	bool IsUnloadedListed(Feature* feat)
+	{
+		return !feat->loaded && !feat->IsHiddenUnreleased() &&
+		       (!FeatureIssues::IsObsoleteFeature(feat->GetShortName()) || globals::state->IsDeveloperMode());
+	}
+
+	/// How many features each filter matches among the ones the Unloaded filter leaves in.
+	struct FilterCounts
+	{
+		int favorites = 0;
+		int modified = 0;
+		int scene = 0;
+		int preRelease = 0;
+		int unloaded = 0;
+	};
+
+	FilterCounts CountFilterMatches()
+	{
+		const bool showUnloaded = (globals::menu->GetSettings().FeatureListFilter & FeatureListFilter::kUnloaded) != 0;
+		globals::state->PrimeUserEdits();
+		FilterCounts counts;
+		for (Feature* feat : Feature::GetFeatureList()) {
+			if (!feat->IsInMenu() || feat->GetCategory() == FeatureCategories::kUtility)
+				continue;
+			const bool unloadedListed = IsUnloadedListed(feat);
+			counts.unloaded += unloadedListed;
+			if (showUnloaded ? !unloadedListed : !feat->loaded)
+				continue;
+			const auto bits = FeatureListRenderer::GetFilterBits(feat);
+			counts.favorites += (bits & FeatureListFilter::kFavorites) != 0;
+			counts.modified += (bits & FeatureListFilter::kModified) != 0;
+			counts.scene += (bits & FeatureListFilter::kScene) != 0;
+			counts.preRelease += (bits & FeatureListFilter::kPreRelease) != 0;
+		}
+		return counts;
+	}
+
 	/// Set when a shortcut moved the selection, so the list scrolls the newly selected row into view.
 	bool g_scrollToSelection = false;
 
@@ -648,25 +686,29 @@ void FeatureListRenderer::RenderSortPopup(const char* popupId)
 
 	ImGui::SeparatorText(T("menu.features.filter_section", "Filter"));
 	auto& filter = globals::menu->GetSettings().FeatureListFilter;
+	const FilterCounts counts = CountFilterMatches();
 	struct Item
 	{
 		std::uint32_t bit;
+		int count;
 		const char* label;
 		const char* tooltip;
 	};
 	const Item items[] = {
-		{ FeatureListFilter::kFavorites, T("menu.features.filter_label_favorites", "Pinned"), T("menu.features.filter_favorites", "Pinned features") },
-		{ FeatureListFilter::kModified, T("menu.features.filter_label_modified", "Modified"), T("menu.features.filter_modified", "Modified: settings differ from defaults and your Baseline presets") },
-		{ FeatureListFilter::kScene, T("menu.features.filter_label_scene", "Scene"), T("menu.features.filter_scene", "Scene: has Scene Manager settings") },
-		{ FeatureListFilter::kPreRelease, T("menu.features.filter_label_pre_release", "Pre-release"), T("menu.features.filter_pre_release", "Pre-release: alpha and beta features") },
-		{ FeatureListFilter::kUnloaded, T("menu.features.filter_label_unloaded", "Unloaded"), T("menu.features.filter_unloaded", "Unloaded: missing, failed, or disabled at boot. Only these are listed while it is on") },
+		{ FeatureListFilter::kFavorites, counts.favorites, T("menu.features.filter_label_favorites", "Pinned"), T("menu.features.filter_favorites", "Pinned features") },
+		{ FeatureListFilter::kModified, counts.modified, T("menu.features.filter_label_modified", "Modified"), T("menu.features.filter_modified", "Modified: settings differ from defaults and your Baseline presets") },
+		{ FeatureListFilter::kScene, counts.scene, T("menu.features.filter_label_scene", "Scene"), T("menu.features.filter_scene", "Scene: has Scene Manager settings") },
+		{ FeatureListFilter::kPreRelease, counts.preRelease, T("menu.features.filter_label_pre_release", "Pre-release"), T("menu.features.filter_pre_release", "Pre-release: alpha and beta features") },
+		{ FeatureListFilter::kUnloaded, counts.unloaded, T("menu.features.filter_label_unloaded", "Unloaded"), T("menu.features.filter_unloaded", "Unloaded: missing, failed, or disabled at boot. Only these are listed while it is on") },
 	};
 	// Filters combine, so toggling one leaves the popup open
 	ImGui::PushItemFlag(ImGuiItemFlags_AutoClosePopups, false);
 	for (const auto& item : items) {
-		if (ImGui::MenuItem(item.label, nullptr, (filter & item.bit) != 0))
+		const bool active = (filter & item.bit) != 0;
+		// A filter with nothing to show stays greyed unless it is on, so it can still be turned off
+		if (ImGui::MenuItem(item.label, std::to_string(item.count).c_str(), active, item.count > 0 || active))
 			filter ^= item.bit;
-		Util::AddTooltip(item.tooltip);
+		Util::AddTooltip(item.tooltip, Util::kTooltipWhenDisabled);
 	}
 	ImGui::PopItemFlag();
 
@@ -745,7 +787,7 @@ void FeatureListRenderer::RenderFeatureList(
 		featureSearch.clear();
 	}
 
-	auto menuList = BuildMenuList(featureSearch, categoryExpansionStates, drawGeneralSettings, drawAdvancedSettings);
+	auto menuList = BuildMenuList(featureSearch, categoryExpansionStates, pendingFeatureSelection, drawGeneralSettings, drawAdvancedSettings);
 
 	ResolveSelectionFromKey(menuList, selectedMenu);
 
@@ -782,6 +824,7 @@ void FeatureListRenderer::RenderFeatureList(
 std::vector<FeatureListRenderer::MenuFuncInfo> FeatureListRenderer::BuildMenuList(
 	const std::string& featureSearch,
 	std::map<std::string, bool>& categoryExpansionStates,
+	const std::string& pendingFeatureSelection,
 	const std::function<void()>& drawGeneralSettings,
 	const std::function<void()>& drawAdvancedSettings)
 {
@@ -798,6 +841,19 @@ std::vector<FeatureListRenderer::MenuFuncInfo> FeatureListRenderer::BuildMenuLis
 		std::erase_if(sortedFeatureList, [&hits](Feature* feat) { return !hits.contains(feat); });
 	}
 
+	const auto filter = globals::menu->GetSettings().FeatureListFilter & FeatureListFilter::kKnown;
+	if (filter != 0) {
+		globals::state->PrimeUserEdits();
+		const bool showUnloaded = (filter & FeatureListFilter::kUnloaded) != 0;
+		std::erase_if(sortedFeatureList, [&](Feature* feat) {
+			// The open page, or the one being opened, stays listed so a filter never closes it
+			const auto shortName = feat->GetShortName();
+			if (shortName == pendingFeatureSelection || (pendingFeatureSelection.empty() && FeatureEntryKey(shortName) == g_selectedEntryKey))
+				return false;
+			return feat->loaded == showUnloaded || !PassesFilter(GetFilterBits(feat), filter);
+		});
+	}
+
 	auto menuList = std::vector<MenuFuncInfo>{
 		BuiltInMenu{ MenuPageIds::kPresets, T("menu.features.presets", "Presets"), []() { PresetsPageRenderer::Render(); } },
 		BuiltInMenu{ MenuPageIds::kGeneral, T("menu.features.general", "General"), drawGeneralSettings, T("menu.features.general_description", "Shader compilation, keybindings, language and the look of this menu.") },
@@ -807,7 +863,8 @@ std::vector<FeatureListRenderer::MenuFuncInfo> FeatureListRenderer::BuildMenuLis
 	// persist correctly. This is acceptable since the list is small and built
 	// infrequently, but could be optimized if performance becomes an issue.
 
-	if (!searching) {
+	// While a filter is on, pinned features are listed once, among the rest
+	if (!searching && filter == 0) {
 		std::vector<Feature*> pinnedFeatures;
 		for (const auto& shortName : globals::menu->GetPinnedFeatures()) {
 			const auto it = std::ranges::find_if(featureList, [&shortName](Feature* feat) { return feat->GetShortName() == shortName; });
@@ -860,7 +917,7 @@ std::vector<FeatureListRenderer::MenuFuncInfo> FeatureListRenderer::BuildMenuLis
 	for (const auto& [category, features] : categorizedFeatures)
 		appendSection(category, Feature::TranslateCategory(category), features, true);
 
-	if (searching) {
+	if (searching && filter == 0) {
 		auto utilityMatches = GetUtilityFeatures();
 		const auto& hits = GetSearchHits(featureSearch);
 		std::erase_if(utilityMatches, [&hits](Feature* feat) { return !hits.contains(feat); });
@@ -870,7 +927,7 @@ std::vector<FeatureListRenderer::MenuFuncInfo> FeatureListRenderer::BuildMenuLis
 	appendSection(std::string(kNoSettingsSectionKey), T("menu.features.no_settings_section", "No Settings"), settingsFreeFeatures, false);
 
 	auto unloadedFeatures = sortedFeatureList | std::ranges::views::filter([](Feature* feat) {
-		return !feat->loaded && feat->IsInMenu() && !feat->IsHiddenUnreleased() && feat->GetCategory() != FeatureCategories::kUtility && (!FeatureIssues::IsObsoleteFeature(feat->GetShortName()) || globals::state->IsDeveloperMode());
+		return feat->IsInMenu() && feat->GetCategory() != FeatureCategories::kUtility && IsUnloadedListed(feat);
 	});
 	if (std::ranges::distance(unloadedFeatures) != 0) {
 		menuList.push_back(T("menu.features.unloaded_features", "Unloaded Features"));
@@ -1063,7 +1120,9 @@ bool FeatureListRenderer::RenderNavigation(
 	}
 	ImGui::Spacing();
 
-	if (Util::DrawFeatureSearchBar(featureSearch, 0.0f, focusSearch) && !featureSearch.empty()) {
+	const float sortButtonSize = Util::IconButtonSize();
+	const float searchWidth = std::max(1.0f, ImGui::GetContentRegionAvail().x - sortButtonSize - style.ItemInnerSpacing.x);
+	if (Util::DrawFeatureSearchBar(featureSearch, searchWidth, focusSearch) && !featureSearch.empty()) {
 		const auto first = std::ranges::find_if(menuList, [](const MenuFuncInfo& entry) { return std::holds_alternative<Feature*>(entry); });
 		if (first != menuList.end()) {
 			Feature* feat = std::get<Feature*>(*first);
@@ -1078,6 +1137,14 @@ bool FeatureListRenderer::RenderNavigation(
 	}
 	focusSearch = false;
 
+	ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+	constexpr const char* kSortPopupId = "##FeatureSortPopup";
+	if (Util::IconButton("##FeatureSort", Icons::TI(ICON_TI_MENU_2), nullptr, ImGui::IsPopupOpen(kSortPopupId)))
+		ImGui::OpenPopup(kSortPopupId);
+	DrawFilterDot(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+	Util::HoverTip(T("menu.palette.sort_tooltip", "Sort and filter features"));
+	RenderSortPopup(kSortPopupId);
+
 	const bool selectOnNav = !inPopup;
 	g_headerLabelInset = Util::CategoryLabelInset();
 	globals::state->PrimeUserEdits();
@@ -1089,10 +1156,13 @@ bool FeatureListRenderer::RenderNavigation(
 
 	if (ImGui::BeginChild("##FeatureNavList", ImVec2(0.0f, 0.0f), ImGuiChildFlags_NavFlattened)) {
 		bool anyFeature = false;
+		bool anyListed = false;
 		for (size_t i = 0; i < menuList.size(); i++) {
 			if (isCoreEntry(menuList[i]))
 				continue;
 			anyFeature = anyFeature || std::holds_alternative<Feature*>(menuList[i]);
+			// A collapsed category still counts as listed
+			anyListed = anyListed || anyFeature || std::holds_alternative<CategoryHeader>(menuList[i]);
 			std::visit(ListMenuVisitor{ i, selectedMenu, categoryExpansionStates, currentKey, selectOnNav, selectionMade, hooks }, menuList[i]);
 		}
 
@@ -1102,6 +1172,17 @@ bool FeatureListRenderer::RenderNavigation(
 			const auto noResults = I18n::GetSingleton()->Format("menu.features.no_search_results", { { "search", featureSearch } }, "Nothing matches \"{search}\".");
 			Util::TextUnformattedDisabled(noResults.c_str());
 			ImGui::PopTextWrapPos();
+		}
+
+		auto& filter = globals::menu->GetSettings().FeatureListFilter;
+		if (!anyListed && (filter & FeatureListFilter::kKnown) != 0) {
+			if (featureSearch.empty())
+				BrowserUI::EmptyState(T("menu.features.no_matches", "No features match"),
+					T("menu.features.no_matches_hint", "Turn off a filter to list more features."));
+			const char* clearLabel = T("menu.features.clear_filter_chips", "Clear filters");
+			ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(clearLabel).x) * 0.5f));
+			if (BrowserUI::Link("##ClearFilters", clearLabel))
+				filter = 0;
 		}
 	}
 	ImGui::EndChild();
@@ -1482,7 +1563,6 @@ void FeatureListRenderer::ListMenuVisitor::RenderRowContextMenu(Feature* feat) c
 
 void FeatureListRenderer::DrawMenuVisitor::operator()(const BuiltInMenu& menu)
 {
-	const bool editedBefore = WasItemEditedThisFrame();
 	if (ImGui::BeginChild("##FeatureConfigFrame", { 0, 0 }, true)) {
 		if (!menu.description.empty()) {
 			DrawPageTitle(menu.name, "");
@@ -1492,8 +1572,6 @@ void FeatureListRenderer::DrawMenuVisitor::operator()(const BuiltInMenu& menu)
 		menu.func();
 	}
 	ImGui::EndChild();
-	if (!editedBefore && WasItemEditedThisFrame() && !globals::menu->AreSettingEditsIgnored())
-		globals::menu->MarkUnsavedChanges();
 }
 
 void FeatureListRenderer::DrawMenuVisitor::operator()(const std::string&)
@@ -1625,21 +1703,62 @@ void FeatureListRenderer::DrawMenuVisitor::RenderDisabledAtBootNotice(Feature* f
 	}
 }
 
+void FeatureListRenderer::DrawMenuVisitor::RenderActionsMenu(Feature* feat, bool canExport, bool canRestore, bool canUseBaselines)
+{
+	constexpr const char* kPopupId = "##FeatureActionsMenu";
+	if (Util::IconButton("##FeatureActions", Icons::TI(ICON_TI_DOTS), nullptr, ImGui::IsPopupOpen(kPopupId)))
+		ImGui::OpenPopup(kPopupId);
+	Util::HoverTip(T("menu.features.actions_tooltip", "More actions"));
+
+	if (!ImGui::BeginPopup(kPopupId))
+		return;
+	{
+		// Scoped so the font pops before EndPopup closes the popup
+		MenuFonts::FontRoleGuard menuFont(Menu::FontRole::Body);
+
+		if (ImGui::MenuItem(T("feature.scene_manager.overwrites.export.button_title", "Export Feature Overwrite..."), nullptr, false, canExport))
+			FeatureOverwritesPanel::BeginExport(feat);
+		Util::AddTooltip(canExport ? T("feature.scene_manager.overwrites.export.button_tooltip",
+										 "Writes this feature's settings into a Baseline preset pack, applied from the Presets page. "
+										 "Scene layers are left out.\n"
+										 "For a full preset with scene layers, use Export Preset in the CS Editor (Ctrl+Shift+S).") :
+		                             T("menu.features.export_unavailable", "Only loaded features with settings an overwrite can carry can be exported"),
+			Util::kTooltipWhenDisabled);
+
+		if (ImGui::MenuItem(T("menu.features.use_baselines", "Use Baselines"), nullptr, false, canUseBaselines)) {
+			RunFeatureCommand(feat, [feat] { globals::state->ClearFeatureEditsUnderBaselines(feat); });
+			featureChanged = true;
+		}
+		Util::AddTooltip(canUseBaselines ? T("menu.features.use_baselines_tooltip",
+											   "Use Baseline preset values: your changes override settings your Baseline presets set. "
+											   "Click to drop those changes and use the presets' values. Your other changes stay.") :
+		                                   T("menu.features.use_baselines_unavailable", "None of your changes here override a setting your Baseline presets set"),
+			Util::kTooltipWhenDisabled);
+
+		// Features outside the user config do not track edits, so theirs can always be restored
+		const bool hasEdits = canRestore && (!feat->UsesMainSettings() || globals::state->HasUserEdits(feat));
+		if (ImGui::MenuItem(T("menu.features.restore_defaults", "Restore Defaults"), nullptr, false, hasEdits)) {
+			RestoreFeatureDefaults(hooks, feat);
+			featureChanged = true;
+		}
+		Util::AddTooltip(hasEdits   ? T("menu.features.restore_defaults_tooltip", "Restore defaults: clears your edits to this feature, back to what defaults and your Baseline presets set.\nRevert undoes this until you save.") :
+						 canRestore ? T("menu.features.restore_nothing", "Nothing to restore: this feature already matches its defaults and your Baseline presets") :
+		                              T("menu.features.restore_unavailable", "Only loaded features with settings can be restored"),
+			Util::kTooltipWhenDisabled);
+	}
+	ImGui::EndPopup();
+}
+
 void FeatureListRenderer::DrawMenuVisitor::RenderFeatureHeader(Feature* feat, bool isDisabled, bool isLoaded)
 {
 	auto& themeSettings = globals::menu->GetSettings().Theme;
 	const auto featureName = feat->GetShortName();
 	const auto& style = ImGui::GetStyle();
 
-	const float buttonPadding = ThemeManager::Constants::BUTTON_PADDING;
 	const float frameHeight = ImGui::GetFrameHeight();
 
-	const char* baselinesButtonText = T("menu.features.use_baselines", "Use Baselines");
-	const char* restoreButtonText = T("menu.features.restore_defaults", "Restore Defaults");
 	const char* bootLabel = T("menu.features.load_at_boot", "Load at Boot");
 	const float bootToggleWidth = frameHeight * 1.6f;
-	const float baselinesButtonWidth = ImGui::CalcTextSize(baselinesButtonText).x + buttonPadding;
-	const float restoreButtonWidth = ImGui::CalcTextSize(restoreButtonText).x + ImGui::GetFontSize() + style.ItemInnerSpacing.x + buttonPadding;
 
 	const bool canExport = !isDisabled && isLoaded && FeatureOverwritesPanel::HasExportableSettings(feat);
 	const bool canRestoreDefaults = !isDisabled && isLoaded && feat->HasSettings();
@@ -1650,12 +1769,8 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureHeader(Feature* feat, bo
 	float actionsWidth = ImGui::CalcTextSize(bootLabel).x + style.ItemInnerSpacing.x + bootToggleWidth;
 	if (canPin)
 		actionsWidth += frameHeight + style.ItemSpacing.x;
-	if (canExport)
-		actionsWidth += frameHeight + style.ItemSpacing.x;
-	if (canUseBaselines)
-		actionsWidth += baselinesButtonWidth + style.ItemSpacing.x;
-	if (canRestoreDefaults)
-		actionsWidth += restoreButtonWidth + style.ItemSpacing.x;
+	if (isLoaded)
+		actionsWidth += Util::IconButtonSize() + style.ItemSpacing.x;
 
 	auto drawActions = [&]() {
 		bool first = true;
@@ -1680,33 +1795,9 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureHeader(Feature* feat, bo
 			}
 		}
 
-		if (canExport) {
-			nextItem(frameHeight);
-			FeatureOverwritesPanel::DrawExportButton(feat, "##ExportOverwrite");
-		}
-
-		if (canUseBaselines) {
-			nextItem(baselinesButtonWidth);
-			if (Util::Button(baselinesButtonText, { baselinesButtonWidth, 0 })) {
-				RunFeatureCommand(feat, [feat] { globals::state->ClearFeatureEditsUnderBaselines(feat); });
-				featureChanged = true;
-			}
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("%s", T("menu.features.use_baselines_tooltip",
-									  "Use Baseline preset values: your changes override settings your Baseline presets set. "
-									  "Click to drop those changes and use the presets' values. Your other changes stay."));
-			}
-		}
-
-		if (canRestoreDefaults) {
-			nextItem(restoreButtonWidth);
-			if (Util::Icons::Button(restoreButtonText, Util::Icons::Kind::Reload, { restoreButtonWidth, 0 })) {
-				RestoreFeatureDefaults(hooks, feat);
-				featureChanged = true;
-			}
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("%s", T("menu.features.restore_defaults_tooltip", "Restore defaults: clears your edits to this feature, back to what defaults and your Baseline presets set.\nRevert undoes this until you save."));
-			}
+		if (isLoaded) {
+			nextItem(Util::IconButtonSize());
+			RenderActionsMenu(feat, canExport, canRestoreDefaults, canUseBaselines);
 		}
 
 		// Enable/Disable at boot toggle

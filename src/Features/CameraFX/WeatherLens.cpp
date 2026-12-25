@@ -4,6 +4,7 @@
 #include "Globals.h"
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
+#include "Wind.h"
 
 #include "RE/B/bhkPickData.h"
 
@@ -192,10 +193,10 @@ namespace CameraFXLens
 			state.lookUp = std::isfinite(rotate.entry[2][0]) ? std::clamp(rotate.entry[2][0], -1.0f, 1.0f) : 0.0f;
 			if (sky) {
 				const RE::NiPoint3 right{ rotate.entry[0][2], rotate.entry[1][2], rotate.entry[2][2] };
-				const RE::NiPoint3 wind{ std::cos(sky->windAngle), std::sin(sky->windAngle), 0.0f };
-				const float speed = std::clamp(sky->windSpeed, 0.0f, 1.0f);
-				state.wind = { wind.Dot(right) * speed, 0.0f };
-				state.windSpeed = speed;
+				const auto& ambientWind = Wind::Get();
+				const RE::NiPoint3 wind{ ambientWind.direction.x, ambientWind.direction.y, 0.0f };
+				state.wind = { wind.Dot(right) * ambientWind.speed, 0.0f };
+				state.windSpeed = std::clamp(sky->windSpeed, 0.0f, 1.0f);
 			}
 		}
 

@@ -4,11 +4,13 @@
 #include <cctype>
 #include <ranges>
 
+#include "EngineFixes/ShadowCascadeCacheFix.h"
 #include "I18n/I18n.h"
 #include "State.h"
 #include "TerrainHeightMap.h"
 #include "Util.h"
 #include "Utils/DebugSection.h"
+#include "Utils/UI.h"
 
 #define I18N_KEY_PREFIX "feature.terrain_shadows."
 
@@ -136,7 +138,8 @@ namespace
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	TerrainShadows::Settings,
 	EnableTerrainShadow,
-	HalfResShadowMap)
+	HalfResShadowMap,
+	ReplaceFarCascadeTerrain)
 
 void TerrainShadows::PostPostLoad()
 {
@@ -187,6 +190,10 @@ void TerrainShadows::DrawSettings()
 	ImGui::Checkbox(T(TKEY("half_res_shadow_map"), "Half Resolution Shadow Map"), &settings.HalfResShadowMap);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("half_res_shadow_map_tooltip"), "Stores terrain shadows at half the height map's resolution.\nUses a quarter of the video memory; distant terrain shadows are slightly softer."));
+	if (ImGui::Checkbox(T(TKEY("replace_far_cascade_terrain"), "Replace Far Cascade Terrain"), &settings.ReplaceFarCascadeTerrain))
+		ShadowCascadeCacheFix::Invalidate();
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("replace_far_cascade_terrain_tooltip"), "Stops drawing terrain into the farthest sun shadow cascade and relies on terrain shadows there instead. Saves some shadow rendering, but ridges lower than a few metres no longer cast shadows at that distance."));
 }
 
 void TerrainShadows::DrawDebugSection()

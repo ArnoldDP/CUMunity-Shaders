@@ -15,7 +15,9 @@
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/FurShells.h"
+#include "Features/ExtendedMaterials.h"
 #include "Features/IBL.h"
+#include "Features/NeuralRendering.h"
 #include "Features/PhysicalSky.h"
 #include "Features/RadianceCascades.h"
 #include "Features/RadianceReflections.h"
@@ -360,6 +362,10 @@ void Deferred::DeferredPasses()
 	auto finalDepthCopy = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
 	context->CopyResource(REX::W32::AsReal(finalDepthCopy.texture), REX::W32::AsReal(depth.texture));
 	sceneDepthFinal = true;
+
+	// The pages the terrain shaders sample next frame: nothing is bound as a depth target here.
+	if (globals::features::extendedMaterials.loaded)
+		globals::features::extendedMaterials.terrainVT.DispatchFeedback(REX::W32::AsReal(finalDepthCopy.depthSRV));
 	auto reflectance = renderer->GetRuntimeData().renderTargets[REFLECTANCE];
 
 	auto motionVectors = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
@@ -419,7 +425,7 @@ void Deferred::DeferredPasses()
 			dynamicCubemaps.loaded ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr,  // t7  EnvReflectionsTexture
 			dynamicCubemaps.loaded ? skylightingProbes : nullptr,                                 // t8  SkylightingProbeArray
 			radianceCascades.loaded ? radianceCascades.GetCompositeAmbientSRV() : nullptr,        // t9  RcAmbientTexture (Radiance Cascades GI)
-			nullptr,                                                                              // t10
+			radianceCascades.loaded ? radianceCascades.GetCompositeBentNormalSRV() : nullptr,     // t10 RcBentNormalTexture (Radiance Cascades GI)
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                  // t11 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                  // t12 SkyIBLTexture
 			nullptr,                                                                              // t13
@@ -541,6 +547,10 @@ void Deferred::EndDeferred()
 
 	DeferredPasses();  // Perform deferred passes and composite forward buffers
 
+	// The composite has consumed the decal-blended AO; restore Masks2 for forward lighting categories.
+	if (globals::features::neuralRendering.loaded)
+		globals::features::neuralRendering.RestoreCategories();
+
 	stateUpdateFlags.set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);  // Run OMSetRenderTargets again
 
 	deferredPass = false;
@@ -646,11 +656,10 @@ void Deferred::SetShadowCascadeParameters(T& lightData, DirectionalShadowLightDa
 		DirectX::XMStoreFloat4x4(&dd.InvShadowProj[i], invProj);
 	}
 
-	constexpr auto distant = std::extent_v<decltype(dd.ShadowProj)>;
+	constexpr auto distant = static_cast<uint32_t>(std::extent_v<decltype(dd.ShadowProj)>);
 	if (sun.shadowMapCount > distant && lightData.shadowmapDescriptors.size() > distant) {
-		const auto& descriptor = lightData.shadowmapDescriptors[distant];
 		dd.DistantEndSplit = sun.GetShadowDirectionalLightRuntimeData().endSplitDistances[distant];
-		dd.DistantShadowProj = *reinterpret_cast<const float4x4*>(&descriptor.lightTransform);
+		dd.DistantShadowProj = *reinterpret_cast<const DirectX::XMFLOAT4X4*>(&lightData.shadowmapDescriptors[distant].lightTransform);
 	}
 }
 
@@ -930,9 +939,14 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 	if (globals::shaderCache->IsEnabled() && globals::state->inWorld) {
 		auto& terrainBlending = globals::features::terrainBlending;
 		// Defer terrain rendering until after everything else
-		if (terrainBlending.loaded && terrainBlending.settings.Enabled) {
+		if ((terrainBlending.loaded && terrainBlending.settings.Enabled) || terrainBlending.useTerrainVT) {
 			terrainBlending.RenderTerrainBlendingPasses();
 		}
+
+		// Snapshot Masks2 categories before the blended decals alpha-blend into them.
+		auto& neuralRendering = globals::features::neuralRendering;
+		if (neuralRendering.loaded)
+			neuralRendering.CaptureCategories();
 	}
 
 	auto& furShells = globals::features::furShells;

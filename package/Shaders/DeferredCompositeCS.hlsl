@@ -85,6 +85,13 @@ float GetSpecularOcclusionFromAmbientOcclusion(float NdotV, float ao, float roug
 	return saturate(pow(abs(NdotV + ao), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
 }
 
+// Raises or lowers the occlusion by how far the reflection leans toward the open side of the hemisphere; fades out as AO nears 1.
+float GetSpecularOcclusionFromBentNormal(float3 N, float3 V, float3 R, float3 bentNormal, float ao, float roughness)
+{
+	const float occlusion = GetSpecularOcclusionFromAmbientOcclusion(saturate(dot(N, V)), ao, roughness);
+	return saturate(occlusion + 2.0 * sqrt(saturate(1.0 - ao)) * dot(bentNormal - N, R));
+}
+
 #if defined(RADIANCE_REFLECTIONS)
 // Radiance Reflections at full resolution: rgb traced specular radiance already weighted by its
 // confidence (linear), w the weight left for the cubemap (lowered where rays hit the back of a
@@ -123,6 +130,16 @@ bool RcAmbientActive()
 {
 	uint w, h;
 	RcAmbientTexture.GetDimensions(w, h);
+	return w > 0;
+}
+
+// Traced AO with its world-space bent normal in zw; bound only while bent normals occlude the reflections.
+Texture2D<float4> RcBentNormalTexture : register(t10);
+
+bool RcBentNormalActive()
+{
+	uint w, h;
+	RcBentNormalTexture.GetDimensions(w, h);
 	return w > 0;
 }
 
@@ -411,8 +428,14 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 		}
 
 #	if defined(RADIANCE_CASCADES)
-		if (rcActive)
-			finalIrradiance *= GetSpecularOcclusionFromAmbientOcclusion(saturate(dot(normalWS, V)), ao, roughness);
+		if (rcActive) {
+			float specularOcclusion;
+			[branch] if (RcBentNormalActive())
+				specularOcclusion = GetSpecularOcclusionFromBentNormal(normalWS, V, R, GBuffer::DecodeNormal(RcBentNormalTexture[dispatchID.xy].zw), ao, roughness);
+			else
+				specularOcclusion = GetSpecularOcclusionFromAmbientOcclusion(saturate(dot(normalWS, V)), ao, roughness);
+			finalIrradiance *= specularOcclusion;
+		}
 #		if defined(CAPSULE_SHADOWS)
 		else
 			finalIrradiance *= capsuleVisibility.x;

@@ -205,6 +205,8 @@ void CloudShadows::SkyShaderHacks()
 		context->PSSetShaderResources(17, 1, REX::W32::AsReal(&cubemapDepth.depthSRV));
 
 		renderedLayersMask[side] |= (1u << layer);
+		// The throttled reflection cubemap renders one face a frame (Deferred's RenderCubemap hook).
+		captureWindow.framesPerCube = globals::state->throttleWaterCubemap ? 6 : kCaptureFramesPerCube;
 		captureWindow.Record(globals::state->frameCount);
 		occlusionChanged = true;
 	}

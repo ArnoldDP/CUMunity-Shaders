@@ -891,10 +891,20 @@ void TreeInstancing::ApplyEntryState(const EntryState& a_state)
 	}
 }
 
+void TreeInstancing::DrawPass(RE::BSRenderPass* a_pass, const BatchKey& a_key)
+{
+	// Terrain Blending sets this around the original draw only.
+	constexpr auto noBlend = static_cast<uint32_t>(State::ExtraFeatureDescriptors::TerrainNoBlend);
+	auto& descriptor = globals::state->permutationData.ExtraFeatureDescriptor;
+	descriptor |= a_key.permutation.ExtraFeatureDescriptor & noBlend;
+	Hooks::BSBatchRenderer_RenderPassImmediately::func(a_pass, a_key.technique, a_key.alphaTest, a_key.renderFlags);
+	descriptor &= ~noBlend;
+}
+
 void TreeInstancing::ReplayNative(const CapturedPass& a_pass)
 {
 	ApplyEntryState(a_pass.key.entry);
-	Hooks::BSBatchRenderer_RenderPassImmediately::func(a_pass.pass, a_pass.key.technique, a_pass.key.alphaTest, a_pass.key.renderFlags);
+	DrawPass(a_pass.pass, a_pass.key);
 	++StatsOf(a_pass.key.view).nativePasses;
 }
 
@@ -1022,7 +1032,7 @@ void TreeInstancing::Flush()
 		for (const auto& [batch, vertexShader] : instanced) {
 			ApplyEntryState(batch->key.entry);
 			replay = { batch, vertexShader, false, false };
-			Hooks::BSBatchRenderer_RenderPassImmediately::func(batch->pass, batch->key.technique, batch->key.alphaTest, batch->key.renderFlags);
+			DrawPass(batch->pass, batch->key);
 			const Replay result = replay;
 			replay = {};
 

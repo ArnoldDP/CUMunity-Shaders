@@ -16,10 +16,6 @@ struct PaneVertex
 	float4 position: SV_Position;
 	float4 texCoord: TEXCOORD2;
 	float clipDistance: SV_ClipDistance0;
-#ifdef VR
-	float cullDistance: SV_CullDistance0;
-	uint eyeIndex: EYEIDX0;
-#endif
 	nointerpolation uint transmitOnly: TEXCOORD7;
 };
 
@@ -32,10 +28,6 @@ PaneVertex PaneVS(float3 position : POSITION, float2 uv : TEXCOORD0)
 	output.clipDistance = output.position.w - output.position.z;
 	output.position.z = 0;
 	output.transmitOnly = TransmitOnly;
-#ifdef VR
-	output.cullDistance = 1;
-	output.eyeIndex = 0;
-#endif
 	return output;
 }
 

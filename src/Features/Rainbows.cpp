@@ -3,7 +3,6 @@
 #include "Deferred.h"
 #include "Features/Effects11/D3D11StateBackup.h"
 #include "Features/ExponentialHeightFog.h"
-#include "Features/LinearLighting.h"
 #include "Features/PhysicalSky.h"
 #include "Features/Rainbows/RainbowOptics.h"
 #include "Features/TerrainBlending.h"
@@ -27,13 +26,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	DropSize,
 	Chance,
 	Linger,
-	FogAbsorption,
-	Halos,
-	HaloStrength,
-	OuterHalo,
-	SunDogs,
-	ZenithArc,
-	HaloChance)
+	FogAbsorption)
 
 namespace
 {
@@ -55,12 +48,6 @@ namespace
 	constexpr float kShowerEnd = 0.01f;
 	constexpr float kFadeSeconds = 2.0f;
 	constexpr float kMaxGameHourJump = 1.0f;
-
-	// Peak halo radiance at Halo Strength 1, as the albedo of a sunlit Lambert surface.
-	constexpr float kHaloAlbedo = 0.08f;
-	constexpr float kMaxHaloStrength = 4.0f;
-	constexpr float kMaxHaloFeature = 3.0f;
-	constexpr float kHaloFadeSeconds = 20.0f;
 
 	struct BSShaderAccumulator_RenderEffects
 	{
@@ -90,24 +77,6 @@ namespace
 		if (!std::isfinite(density) || density <= 0.0f)
 			return 0.6f;
 		return std::clamp(density * 0.5f, 0.4f, 1.0f);
-	}
-
-	/** Thin ice cloud under a weather's sky, 0 to 1: cirrostratus in overcast-but-dry skies, diamond dust in snow. */
-	float WeatherIce(const RE::TESWeather* a_weather)
-	{
-		using Flag = RE::TESWeather::WeatherDataFlag;
-		if (!a_weather)
-			return 0.0f;
-		const auto& flags = a_weather->data.flags;
-		if (flags.any(Flag::kRainy))
-			return 0.0f;
-		if (flags.any(Flag::kSnow))
-			return 0.5f;
-		if (flags.any(Flag::kCloudy))
-			return 1.0f;
-		if (flags.any(Flag::kPleasant))
-			return 0.35f;
-		return 0.5f;
 	}
 
 	/** How freely sunlight reaches the rain under a weather's own sky. */
@@ -280,7 +249,6 @@ void Rainbows::UpdateWeather(float a_deltaTime)
 	}
 	debug.rain = rain;
 	debug.sunshine = sunshine;
-	UpdateHalos(sky, exterior, a_deltaTime);
 
 	// Game time drives the lingering, so it keeps pace with the timescale. A load, wait, sleep or fast travel
 	// jumps the clock, and any shower from before the jump is gone.
@@ -319,44 +287,10 @@ void Rainbows::UpdateWeather(float a_deltaTime)
 		visibility = 0.0f;
 }
 
-void Rainbows::UpdateHalos(const RE::Sky* a_sky, bool a_exterior, float a_deltaTime)
-{
-	if (!a_exterior || !settings.Halos) {
-		haloVisibility = 0.0f;
-		haloWeather = nullptr;
-		debug.ice = 0.0f;
-		return;
-	}
-
-	// A new weather brings its own cloud: roll once whether it carries halo-forming ice.
-	if (a_sky->currentWeather != haloWeather) {
-		haloWeather = a_sky->currentWeather;
-		haloRolled = std::uniform_real_distribution<float>(0.0f, 1.0f)(rng) < settings.HaloChance;
-	}
-
-	const float pct = std::clamp(a_sky->currentWeatherPct, 0.0f, 1.0f);
-	const float ice = a_sky->lastWeather ? std::lerp(WeatherIce(a_sky->lastWeather), WeatherIce(a_sky->currentWeather), pct) : WeatherIce(a_sky->currentWeather);
-	debug.ice = ice;
-
-	if (previewHalos) {
-		haloVisibility = 1.0f;
-		return;
-	}
-	auto* calendar = RE::Calendar::GetSingleton();
-	const float hour = calendar ? calendar->GetHour() : 12.0f;
-	const float night = std::max(std::clamp((hour - 18.5f) / 1.5f, 0.0f, 1.0f), 1.0f - std::clamp((hour - 5.0f) / 1.5f, 0.0f, 1.0f));
-	const float target = haloRolled ? ice * night : 0.0f;
-	haloVisibility += (target - haloVisibility) * (1.0f - std::exp(-a_deltaTime / kHaloFadeSeconds));
-	if (haloVisibility < 1e-4f && target <= 0.0f)
-		haloVisibility = 0.0f;
-}
-
 void Rainbows::Prepass()
 {
 	if (!settings.Enabled || globals::state->isLoadingMenuOpen) {
 		visibility = 0.0f;
-		haloVisibility = 0.0f;
-		haloWeather = nullptr;
 		lastGameHours = -1.0f;
 		EndShower();
 		return;
@@ -385,11 +319,7 @@ void Rainbows::BuildLut()
 
 void Rainbows::Render(RE::BSShaderAccumulator* a_accumulator)
 {
-	if (!loaded || !a_accumulator || !settings.Enabled)
-		return;
-	const bool bow = settings.Strength > 0.0f && visibility > 0.0f;
-	const bool halos = settings.Halos && settings.HaloStrength > 0.0f && haloVisibility > 0.0f;
-	if (!bow && !halos)
+	if (!loaded || !a_accumulator || !settings.Enabled || settings.Strength <= 0.0f || visibility <= 0.0f)
 		return;
 
 	auto state = globals::state;
@@ -451,8 +381,6 @@ void Rainbows::Draw()
 	frameData.RainExtent = kRainExtent;
 	frameData.RainDensity = kRainDensity;
 	frameData.RainStart = rainStart;
-	const float halo = settings.Halos ? settings.HaloStrength * kHaloAlbedo * haloVisibility : 0.0f;
-	frameData.Halo = { halo, halo * settings.OuterHalo, halo * settings.SunDogs, halo * settings.ZenithArc };
 	frameConstants->Update(frameData);
 
 	Effects11Util::D3D11FullStateBackup backup;
@@ -529,27 +457,6 @@ void Rainbows::DrawSettings()
 		Util::HoverTip(T(TKEY("linger_tooltip"), "Game minutes the bow stays in the departing rain after it stops falling where you are. It fades out over this time."));
 		ImGui::TreePop();
 	}
-
-	if (ImGui::TreeNodeEx(T(TKEY("halos"), "Halos"), ImGuiTreeNodeFlags_DefaultOpen)) {
-		ImGui::Checkbox(T(TKEY("halos_enabled"), "Ice Halos"), &settings.Halos);
-		Util::HoverTip(T(TKEY("halos_enabled_tooltip"), "Ice crystals in high thin cloud and light snow bend moonlight into rings and bright spots around the moon at night. Shown only against open sky."));
-
-		ImGui::SliderFloat(T(TKEY("halo_strength"), "Halo Brightness"), &settings.HaloStrength, 0.0f, kMaxHaloStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		Util::HoverTip(T(TKEY("halo_strength_tooltip"), "How bright the 22 degree ring around the moon is. The other shapes scale with it."));
-
-		ImGui::SliderFloat(T(TKEY("outer_halo"), "46 Degree Halo"), &settings.OuterHalo, 0.0f, kMaxHaloFeature, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		Util::HoverTip(T(TKEY("outer_halo_tooltip"), "The faint, wider ring twice as far out, relative to the 22 degree halo. Real ones are rare and dim."));
-
-		ImGui::SliderFloat(T(TKEY("sun_dogs"), "Moon Dogs"), &settings.SunDogs, 0.0f, kMaxHaloFeature, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		Util::HoverTip(T(TKEY("sun_dogs_tooltip"), "Bright spots level with a low moon on either side of it, moving outward as it climbs and fading out above 60 degrees."));
-
-		ImGui::SliderFloat(T(TKEY("zenith_arc"), "Circumzenithal Arc"), &settings.ZenithArc, 0.0f, kMaxHaloFeature, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		Util::HoverTip(T(TKEY("zenith_arc_tooltip"), "A faint, upside-down rainbow arc high overhead, only while the moon is below 32 degrees."));
-
-		ImGui::SliderFloat(T(TKEY("halo_chance"), "Chance per Weather"), &settings.HaloChance, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		Util::HoverTip(T(TKEY("halo_chance_tooltip"), "Chance that a dry overcast, fair or light snow weather carries halo-forming ice. Rolled when the weather changes."));
-		ImGui::TreePop();
-	}
 }
 
 void Rainbows::DrawDebugSection()
@@ -564,17 +471,11 @@ void Rainbows::DrawDebugSection()
 	if (Util::Button(T(TKEY("roll_again"), "Roll Shower Again")))
 		showerHasBow = showerActive && std::uniform_real_distribution<float>(0.0f, 1.0f)(rng) < settings.Chance;
 
-	ImGui::Checkbox(T(TKEY("preview_halos"), "Preview Halos"), &previewHalos);
-	Util::HoverTip(T(TKEY("preview_halos_tooltip"), "Shows the halos now, in any weather, while checked. Outdoors only, against open sky."));
-
 	ImGui::Text("%s: %.2f", T(TKEY("debug_rain"), "Rain here"), debug.rain);
 	ImGui::Text("%s: %.2f", T(TKEY("debug_shower"), "Shower rain"), showerRain);
 	ImGui::Text("%s: %.2f", T(TKEY("debug_sunshine"), "Sunshine"), debug.sunshine);
 	ImGui::Text("%s: %s", T(TKEY("debug_has_bow"), "Shower has a bow"), showerActive ? (showerHasBow ? T(TKEY("yes"), "Yes") : T(TKEY("no"), "No")) : "-");
 	ImGui::Text("%s: %.3f", T(TKEY("debug_visibility"), "Visibility"), visibility);
-	ImGui::Text("%s: %.2f", T(TKEY("debug_ice"), "Ice cloud"), debug.ice);
-	ImGui::Text("%s: %s", T(TKEY("debug_halo_rolled"), "Weather has halos"), haloRolled ? T(TKEY("yes"), "Yes") : T(TKEY("no"), "No"));
-	ImGui::Text("%s: %.3f", T(TKEY("debug_halo_visibility"), "Halo visibility"), haloVisibility);
 	ImGui::Text("%s: %llu", T(TKEY("rendered_frames"), "Rendered frames"), debug.renderedFrames);
 }
 
@@ -592,11 +493,6 @@ void Rainbows::LoadSettings(json& o_json)
 	sanitize(settings.Chance, defaults.Chance, 0.0f, 1.0f);
 	sanitize(settings.Linger, defaults.Linger, 0.0f, kMaxLinger);
 	sanitize(settings.FogAbsorption, defaults.FogAbsorption, 0.0f, 1.0f);
-	sanitize(settings.HaloStrength, defaults.HaloStrength, 0.0f, kMaxHaloStrength);
-	sanitize(settings.OuterHalo, defaults.OuterHalo, 0.0f, kMaxHaloFeature);
-	sanitize(settings.SunDogs, defaults.SunDogs, 0.0f, kMaxHaloFeature);
-	sanitize(settings.ZenithArc, defaults.ZenithArc, 0.0f, kMaxHaloFeature);
-	sanitize(settings.HaloChance, defaults.HaloChance, 0.0f, 1.0f);
 }
 
 void Rainbows::SaveSettings(json& o_json)

@@ -1,7 +1,6 @@
 #include "InteriorSunOpenings.h"
 
-#include "Globals.h"
-#include "State.h"
+#include "Profiler.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
 
@@ -80,7 +79,6 @@ namespace InteriorSunOpenings
 	{
 		if (failed)
 			return;
-		TracyD3D11Zone(globals::state->tracyCtx, "InteriorSun::ShadowMapPreview");
 		auto& cascade = cascades[index];
 		auto& image = cascade.image;
 		try {
@@ -117,7 +115,7 @@ namespace InteriorSunOpenings
 			REX::W32::AsReal(stencil.texture)->GetDesc(&source);
 			constants->Update(Constants{ .slice = projection.slice - view.Texture2DArray.FirstArraySlice, .width = source.Width, .height = source.Height, .previewSize = kPreviewSize });
 			auto ctx = globals::d3d::context;
-			InteriorSunCompat::FullscreenPassScope scope(ctx);
+			Util::FullscreenPassScope scope(ctx);
 			D3D11_VIEWPORT viewport{ 0, 0, float(kPreviewSize), float(kPreviewSize), 0, 1 };
 			ctx->RSSetViewports(1, &viewport);
 			ctx->RSSetState(raster);
@@ -172,12 +170,11 @@ namespace InteriorSunOpenings
 		Util::SetResourceName(openingVS.get(), "InteriorSun::ProjectOpening VS");
 		auto device = globals::d3d::device;
 		constexpr wchar_t shellShader[] = L"Data\\Shaders\\InteriorSun\\OpeningShell.hlsl";
-		shellBytecode = InteriorSunCompat::CompileShaderBlob(shellShader, {}, "vs_5_0", "ShellVS");
+		shellVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(shellShader, {}, "vs_5_0", "ShellVS", shellBytecode.put())));
 		depthPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(shellShader, {}, "ps_5_0", "ShellDepth")));
 		cutoutPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(shellShader, {}, "ps_5_0", "ShellCutoutDepth")));
-		if (!shellBytecode || !depthPS || !cutoutPS)
+		if (!shellVS || !shellBytecode || !depthPS || !cutoutPS)
 			return false;
-		DX::ThrowIfFailed(device->CreateVertexShader(shellBytecode->GetBufferPointer(), shellBytecode->GetBufferSize(), nullptr, shellVS.put()));
 		Util::SetResourceName(shellVS.get(), "InteriorSun::OpeningShell VS");
 		Util::SetResourceName(depthPS.get(), "InteriorSun::OpeningShell PS");
 		Util::SetResourceName(cutoutPS.get(), "InteriorSun::OpeningShellCutout PS");
@@ -319,7 +316,6 @@ namespace InteriorSunOpenings
 
 	void Detector::RasterizeShell(ID3D11RasterizerState* backCull, const std::array<winrt::com_ptr<ID3D11SamplerState>, 4>& materialSamplers)
 	{
-		TracyD3D11Zone(globals::state->tracyCtx, "InteriorSun::OpeningShell");
 		auto ctx = globals::d3d::context;
 		auto& depth = *grid.levels.front().depth;
 		auto rtv = depth.rtv.get();
@@ -368,7 +364,7 @@ namespace InteriorSunOpenings
 			ShapeConstants values{};
 			auto& transform = shape.transform;
 			alignas(16) DirectX::XMFLOAT3X4 world;
-			InteriorSunCompat::StoreTransform3x4NoScale(world, transform);
+			Util::StoreTransform3x4NoScale(world, transform);
 			DirectX::XMStoreFloat4x4(&values.worldToClip, DirectX::XMMatrixScaling(transform.scale, transform.scale, transform.scale) *
 															  DirectX::XMLoadFloat3x4(&world) * DirectX::XMLoadFloat4x4(&worldToClip));
 			if (mask) {
@@ -505,14 +501,15 @@ namespace InteriorSunOpenings
 		ID3D11VertexShader* fullscreen, ID3D11RasterizerState* raster, ID3D11DepthStencilState* writeDepth,
 		const std::array<winrt::com_ptr<ID3D11SamplerState>, 4>& materialSamplers, ShadowMapPreview* preview, size_t cascadeIndex)
 	{
-		TracyD3D11Zone(globals::state->tracyCtx, "InteriorSun::DetectPhysicalOpenings");
+		globals::profiler->BeginPass("InteriorSun::DetectPhysicalOpenings");
+		const SKSE::stl::scope_exit endPass([]() noexcept { globals::profiler->EndPass(); });
 		auto ctx = globals::d3d::context;
 		auto& stencil = globals::game::renderer->GetDepthStencilData().depthStencils[projection.target];
 		auto shadow = REX::W32::AsReal(stencil.depthSRV);
 		D3D11_TEXTURE2D_DESC desc;
 		REX::W32::AsReal(stencil.texture)->GetDesc(&desc);
 		auto cb = constants->CB();
-		InteriorSunCompat::FullscreenPassScope graphics(ctx);
+		Util::FullscreenPassScope graphics(ctx);
 		ctx->OMSetRenderTargets(0, nullptr, nullptr);
 
 		for (size_t i = 0; i < faces.size(); ++i)
@@ -564,22 +561,35 @@ namespace InteriorSunOpenings
 			ctx->VSSetShaderResources(0, 1, &cells);
 			ctx->DrawInstancedIndirect(face.drawArgs->resource.get(), 0);
 		}
-		viewport = { 0, 0, float(desc.Width), float(desc.Height), 0, 1 };
-		ctx->RSSetViewports(1, &viewport);
-		ctx->RSSetState(raster);
-		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-		ctx->VSSetShader(fullscreen, nullptr, 0);
-		ctx->OMSetBlendState(nullptr, nullptr, UINT_MAX);
-
 		if (preview)
 			preview->Draw(cascadeIndex, projection, mergedEntries, fullscreen, raster);
+		CloseShadowDepth(projection, mergedEntries, fullscreen, raster, writeDepth);
+	}
 
-		ID3D11ShaderResourceView* none[4]{};
-		ctx->PSSetShaderResources(0, ARRAYSIZE(inputs), none);
+	void Detector::CloseShadowDepth(const Projection& projection, ID3D11ShaderResourceView* entries, ID3D11VertexShader* fullscreen, ID3D11RasterizerState* raster, ID3D11DepthStencilState* writeDepth)
+	{
+		assert(closeDepth);
+		auto ctx = globals::d3d::context;
+		auto& stencil = globals::game::renderer->GetDepthStencilData().depthStencils[projection.target];
+		D3D11_TEXTURE2D_DESC desc;
+		REX::W32::AsReal(stencil.texture)->GetDesc(&desc);
+		const D3D11_VIEWPORT viewport{ 0, 0, float(desc.Width), float(desc.Height), 0, 1 };
+		ctx->RSSetViewports(1, &viewport);
+		ctx->RSSetState(raster);
+		ctx->IASetInputLayout(nullptr);
+		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		ctx->GSSetShader(nullptr, nullptr, 0);
+		ctx->HSSetShader(nullptr, nullptr, 0);
+		ctx->DSSetShader(nullptr, nullptr, 0);
+		ctx->VSSetShader(fullscreen, nullptr, 0);
+		ctx->OMSetBlendState(nullptr, nullptr, UINT_MAX);
+		// The native depth SRV must leave t0 before its DSV binds.
+		ID3D11ShaderResourceView* none[2]{};
+		ctx->PSSetShaderResources(0, ARRAYSIZE(none), none);
 		ctx->OMSetRenderTargets(0, nullptr, REX::W32::AsReal(stencil.views[projection.slice]));
 		ctx->OMSetDepthStencilState(writeDepth, 0);
 		ctx->PSSetShader(closeDepth.get(), nullptr, 0);
-		ctx->PSSetShaderResources(1, 1, &mergedEntries);
+		ctx->PSSetShaderResources(1, 1, &entries);
 		ctx->Draw(3, 0);
 		ctx->OMSetRenderTargets(0, nullptr, nullptr);
 	}

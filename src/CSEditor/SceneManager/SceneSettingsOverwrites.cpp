@@ -1,6 +1,7 @@
 #include "SceneSettingsOverwrites.h"
 
 #include "Feature.h"
+#include "Presets/CommunityShadersCompat.h"
 #include "Presets/PostProcessingPresets.h"
 #include "Utils/FileSystem.h"
 
@@ -208,6 +209,32 @@ namespace SceneSettingsOverwrites
 				featureShortName = stem.substr(lastUnderscore + 1);
 		}
 
+		json migratedData;
+		const json* entrySource = &data;
+		if (const auto target = CommunityShadersCompat::GetTranslationTarget(featureShortName); target && !Feature::IsFeatureKnown(featureShortName)) {
+			// The metadata is addressed by the source feature's setting names, so deletions apply before translating.
+			json values = data;
+			if (entryDeletions)
+				CollectOverwriteEntries(*entryDeletions, {}, [&](const auto& settingPath, const auto& key, const auto& deleted) {
+					if (!deleted.is_boolean() || !deleted.template get<bool>())
+						return;
+					json* node = &values;
+					for (const auto& part : settingPath) {
+						if (!node->is_object() || !node->contains(part))
+							return;
+						node = &(*node)[part];
+					}
+					if (node->is_object())
+						node->erase(key);
+				});
+			migratedData = CommunityShadersCompat::TranslateFeature(featureShortName, values);
+			entrySource = &migratedData;
+			entryDeletions = nullptr;
+			entryTransitions = nullptr;
+			logger::info("[SceneSettings] Overwrite '{}': '{}' read as '{}'", Util::PathHelpers::ToUtf8(filePath), featureShortName, *target);
+			featureShortName = *target;
+		}
+
 		if (!Feature::FindFeatureByShortName(featureShortName)) {
 			logger::warn("[SceneSettings] Overwrite '{}' targets feature '{}', which is not loaded - skipping",
 				Util::PathHelpers::ToUtf8(filePath), featureShortName);
@@ -219,8 +246,6 @@ namespace SceneSettingsOverwrites
 			return false;
 		}
 
-		json migratedData;
-		const json* entrySource = &data;
 		if (featureShortName == PostProcessingPresets::kFeatureShortName && data.contains("LUT")) {
 			migratedData = data;
 			PostProcessingPresets::MigrateLegacyLut(migratedData);

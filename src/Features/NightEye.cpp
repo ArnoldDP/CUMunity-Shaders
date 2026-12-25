@@ -588,8 +588,6 @@ void NightEye::QueryGame(bool a_actorVision)
 
 void NightEye::Reset()
 {
-	boundMaskValid = false;
-
 	if (inputTexture && globals::state->frameCount - lastPostProcessFrame > kInputIdleFrames) {
 		inputView = nullptr;
 		inputTexture = nullptr;
@@ -656,11 +654,8 @@ void NightEye::SetupGeometry(RE::BSRenderPass* a_pass)
 		descriptor |= kEyeshineFlag;
 	if (mask) {
 		descriptor |= kMaskFlag;
-		if (!boundMaskValid || boundMask != mask) {
-			globals::d3d::context->PSSetShaderResources(kEyeshineMaskSlot, 1, &mask);
-			boundMask = mask;
-			boundMaskValid = true;
-		}
+		// Landscape Seams binds the same slot on land draws, so the last bound mask cannot be assumed.
+		globals::d3d::context->PSSetShaderResources(kEyeshineMaskSlot, 1, &mask);
 	}
 
 	if (frameAffiliations) {

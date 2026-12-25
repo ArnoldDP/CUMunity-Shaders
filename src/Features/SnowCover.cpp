@@ -25,7 +25,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 namespace
 {
-	constexpr uint32_t LandscapeMaterialSlot = 46;
+	constexpr uint32_t LandscapeMaterialSlot = 104;
 	constexpr uint32_t MaxLandscapeUploadAttempts = 3;
 	constexpr float MaxFrameSeconds = 0.1f;
 	constexpr float MinAngleRange = 0.001f;

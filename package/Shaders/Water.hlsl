@@ -89,7 +89,8 @@ PS_OUTPUT main(PS_INPUT input)
 #		include "Common/ExtendedHorizon.hlsli"
 #	endif
 
-// Set per draw only where ObjectUV and CellTexCoordOffset hold flowmap atlas values, so interior water keeps vanilla UVs.
+// UNIFIED_WATER only means the feature is loaded. WaterFlowmapAtlas is set per draw once its ObjectUV and
+// CellTexCoordOffset hold flowmap atlas values, so interior water and draws before the atlas loads keep vanilla UVs.
 #	if defined(UNIFIED_WATER)
 static const bool useFlowmapAtlas = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::WaterFlowmapAtlas) != 0;
 #	else
@@ -97,8 +98,10 @@ static const bool useFlowmapAtlas = false;
 #	endif
 
 #	if defined(VC)
+// Vertex-coloured streams keep native distance blending and per-vertex fog.
 static const bool useUnifiedSurface = false;
 #	else
+// Native and replacement tiles meet at cell edges and must share distance and fog interpolation.
 static const bool useUnifiedSurface = useFlowmapAtlas;
 #	endif
 
@@ -1381,8 +1384,10 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	float4 refractionNormal = mul(transpose(TextureProj), float4((VarAmounts.w * SharedData::waterCustomizationSettings.RefractionAmount * refractionsDepthFactor * normal.xy) + input.MPosition.xy, input.MPosition.z, 1));
 
 	float2 refractionUvRaw = float2(refractionNormal.x, refractionNormal.w - refractionNormal.y) / refractionNormal.ww;
-	// Before the clamp below, which would turn a NaN coordinate into a bound.
+	// Tested before the clamp below, which would turn a NaN coordinate into a bound and hide it.
 	bool refractionUvFinite = all(isfinite(refractionUvRaw));
+	// Keep the refracted UV half a texel inside the rendered region of both the refraction and depth
+	// targets: under dynamic resolution or upscaling, reads past it hit stale texels or out-of-range loads.
 	uint2 refractionDimensions;
 	RefractionTex.GetDimensions(refractionDimensions.x, refractionDimensions.y);
 	float2 refractionRenderSize = float2(refractionDimensions) * FrameBuffer::DynamicResolutionParams1.xy;
@@ -1406,25 +1411,30 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	float refractionPlaneMul = (1 - ReflectPlane[0].w / refractionViewSurfaceAngle);
 
 	float muddiness = SharedData::enbSettings.EnableWater ? SharedData::enbSettings.WaterMuddiness : 1.0;
-	float4 candidateDistanceMul = float4(1, muddiness, 1, 1) * refractionPlaneMul * float4(length(refractionDepthAdjustedViewDirection).xx, abs(refractionViewSurfaceAngle).xx) / FogParam.z;
-	float4 candidateWorldPosition = mul(FrameBuffer::CameraViewProjInverse, float4((refractionUvRaw * 2 - 1) * float2(1, -1), refractionRawDepth, 1));
-	bool refractionSampleValid = refractionUvFinite && refractionRawDepth >= 0.0 && refractionRawDepth <= 1.0 && isfinite(refractionDepth) && isfinite(refractionPlaneMul) && refractionPlaneMul >= 0.0 &&
-	                             all(isfinite(candidateDistanceMul)) && all(isfinite(candidateWorldPosition)) && abs(candidateWorldPosition.w) > 1e-6;
-	candidateWorldPosition.xyz /= refractionSampleValid ? candidateWorldPosition.w : 1.0;
-	refractionSampleValid = refractionSampleValid && all(isfinite(candidateWorldPosition.xyz));
+	float4 refractionDistanceMul = float4(1, muddiness, 1, 1) * refractionPlaneMul * float4(length(refractionDepthAdjustedViewDirection).xx, abs(refractionViewSurfaceAngle).xx) / FogParam.z;
+	float4 refractionSamplePosition = mul(FrameBuffer::CameraViewProjInverse, float4((refractionUvRaw * 2 - 1) * float2(1, -1), refractionRawDepth, 1));
+	float3 refractionSampleWorldPosition = refractionSamplePosition.xyz / refractionSamplePosition.w;
 
-	if (refractionSampleValid) {
+	// Coordinates, depth, distance and position are committed together from the distorted sample only when
+	// it lies behind the water plane and its coordinates and every derived value are finite. Otherwise the
+	// undistorted scene colour is used and the caller's depth, distance and position stay, so shading never
+	// mixes two pixels' inputs.
+	bool refractionSampleValid = refractionUvFinite && refractionRawDepth >= 0.0 && refractionRawDepth <= 1.0 && refractionPlaneMul >= 0.0 && isfinite(refractionDepth) && isfinite(refractionPlaneMul) &&
+	                             all(isfinite(refractionDistanceMul)) && abs(refractionSamplePosition.w) > 1e-6 && all(isfinite(refractionSampleWorldPosition));
+	[branch] if (refractionSampleValid)
+	{
 		depth = refractionDepth;
-		distanceMul = saturate(candidateDistanceMul);
-		refractionWorldPosition = candidateWorldPosition;
-	} else {
+		distanceMul = saturate(refractionDistanceMul);
+		refractionWorldPosition.xyz = refractionSampleWorldPosition;
+#					if defined(EXTENDED_HORIZON)
+		if (ExtendedHorizon::Enabled() && ExtendedHorizon::IsEmptyDepth(refractionRawDepth))
+			distanceMul = 1.0.xxxx;
+#					endif
+	}
+	else
+	{
 		refractionUvRaw = FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw;
 	}
-
-#					if defined(EXTENDED_HORIZON)
-	if (ExtendedHorizon::Enabled() && ExtendedHorizon::IsEmptyDepth(refractionRawDepth))
-		distanceMul = 1.0.xxxx;
-#					endif
 #				endif
 
 	float2 refractionUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(clamp(refractionUvRaw, refractionMinUV, refractionMaxUV));
@@ -1457,6 +1467,7 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	output.refractionDiffuseColor = refractionDiffuseColor;
 	output.depth = depth;
 	output.refractionMul = saturate(refractionMul * SharedData::waterCustomizationSettings.Muddiness);
+	// The refracted position can coincide with the surface (no valid sample, or a contact point); normalize would return NaN
 	float3 refractedDelta = refractionWorldPosition.xyz - input.WPosition.xyz;
 	output.refractedViewDirection = all(isfinite(refractedDelta)) && dot(refractedDelta, refractedDelta) > 1e-6 ? normalize(refractedDelta) : viewDirection;
 	return output;

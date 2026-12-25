@@ -34,7 +34,7 @@ void WindFeature::DrawSettings()
 	if (ImGui::Checkbox(T(TKEY("enabled"), "Enabled"), &settings.Enabled))
 		ApplySettings();
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Turns on the gust frequency, storm wind shifts and snow and rain gusts below. Off, grass, trees, snow and rain follow the game's own wind."));
+		ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Turns on the gust frequency, storm wind shifts and snow and rain gusts below. Off, gusts come at the default rate, the wind does not shift, and snow and rain follow the game's own wind."));
 	}
 
 	Util::DisableGuard disabled(!settings.Enabled);

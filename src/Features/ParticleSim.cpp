@@ -25,6 +25,9 @@
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 #include "Utils/UI.h"
+#include "Wind.h"
+
+#include "RE/B/bhkPickData.h"
 
 #define I18N_KEY_PREFIX "feature.particle_sim."
 
@@ -62,8 +65,18 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	BirdIntensity,
 	BatIntensity,
 	EmberIntensity,
+	EmberBrightness,
+	FireBrightness,
+	FireSaturation,
+	FireTint,
+	FireSmoke,
 	BloodInWater,
 	UndeadBleed,
+	MountainClouds,
+	CloudOpacity,
+	CloudDistance,
+	RiverMist,
+	OrderIndependentBlending,
 	ParticleSize,
 	Lifetime,
 	Opacity,
@@ -180,9 +193,123 @@ namespace
 	constexpr float kEmberReach = 1800.0f;
 	constexpr float kEmberMergeDistance = 60.0f;
 	constexpr uint32_t kMaxEmberSources = 24;
+	constexpr uint32_t kMaxSmokeSources = 24;
+	constexpr uint32_t kMaxSmokePuffs = 480;
+	constexpr uint32_t kSmokeIndexFlag = 0x40000000u;
+	constexpr float kSmokeReach = 5000.0f;
+	constexpr float kSmokeAcquireReach = kSmokeReach * 0.9f;
+	constexpr float kSmokeHoldBias = 0.8f;
+	constexpr size_t kMaxLoadedRefs = 4096;
+	constexpr size_t kMaxLoadedCloudRefs = 65536;
+	constexpr uint32_t kMaxSettlingFrames = 120;
+	constexpr float kSmokePuffsPerSecond = 1.6f;
+	constexpr float kSmokeDriftSpread = 0.3f;
+	constexpr float kSmokeCeilingReach = 3000.0f;
+	constexpr float kSmokeMaxRadius = 320.0f;
+	constexpr float kSmokeMinOpacity = 0.004f;
+	constexpr float kSmokeHoodGap = 60.0f;
+	constexpr float kSmokeCeilingRecheck = 0.4f;
 	constexpr float kEmberSourcesPerSecond = 2.5f;
 	constexpr float kEmberCrackleChance = 0.08f;
 	constexpr float kEmberScanInterval = 0.5f;
+	constexpr uint32_t kMaxCloudSprites = 4096;
+	constexpr float kCloudScanInterval = 1.0f;
+	constexpr float kCloudScanReach = 1.0e6f;
+	constexpr int32_t kCloudOffsetFlag = 0x100;
+	constexpr int32_t kCloudOpacityShift = 9;
+	constexpr const char* kCloudSheetPath = "textures\\sky\\skyrimcloudsheet01.dds";
+	constexpr const char* kMistTilePath = "textures\\effects\\cloudtile.dds";
+	constexpr uint32_t kMaxMistPatches = 48;
+	constexpr uint32_t kMistProbesPerFrame = 6;
+	constexpr uint32_t kMistIndexFlag = 0x80000000u;
+	constexpr float kMistNear = 250.0f;
+	constexpr float kMistReach = 6000.0f;
+
+	// Extents of the vanilla Sky\CloudShape0N / CloudDistant0N cards (then their INV_ mirrors) in the placed ref's space, from their vertices plus the shape transform (the NIF root's own rotation is replaced by the ref's): long horizontal axis (0 = x, 1 = y), centre, half length, half thickness, half height, sheet band (-1 = composite of all bands).
+	struct CloudModel
+	{
+		uint32_t longAxis;
+		float center[3];
+		float length;
+		float thickness;
+		float height;
+		int32_t band;
+	};
+	constexpr uint32_t kCloudModelCount = 13;
+	constexpr std::array<CloudModel, kCloudModelCount * 2> kCloudModels{ {
+		{ 1, { 0.0f, 0.0f, 0.0f }, 3894.0f, 706.0f, 2812.0f, 0 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 3907.0f, 624.0f, 2643.0f, 1 },
+		{ 0, { 0.0f, 0.0f, 0.0f }, 6972.0f, 1365.0f, 3015.0f, 2 },
+		{ 0, { 0.0f, 0.0f, 0.0f }, 3914.0f, 599.0f, 2466.0f, 3 },
+		{ 0, { -310.0f, -91.0f, -88.0f }, 3914.0f, 533.0f, 2555.0f, 4 },
+		{ 0, { 0.0f, 0.0f, 0.0f }, 3694.0f, 698.0f, 2875.0f, 5 },
+		{ 1, { 0.0f, -240.0f, 376.0f }, 11222.0f, 2293.0f, 4978.0f, -1 },
+		{ 1, { -1070.0f, 20.0f, -272.0f }, 6495.0f, 1642.0f, 2850.0f, -1 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 6869.0f, 1512.0f, 3336.0f, -1 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 9990.0f, 1694.0f, 4402.0f, -1 },
+		{ 1, { -639.0f, -486.0f, 114.0f }, 7900.0f, 1657.0f, 3330.0f, -1 },
+		{ 1, { -1248.0f, -213.0f, 0.0f }, 9471.0f, 2411.0f, 3714.0f, -1 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 6972.0f, 1354.0f, 3015.0f, 2 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 3894.0f, 706.0f, 2812.0f, 0 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 3907.0f, 624.0f, 2643.0f, 1 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 6972.0f, 1365.0f, 3015.0f, 2 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 3914.0f, 599.0f, 2466.0f, 3 },
+		{ 1, { 91.0f, 310.0f, -88.0f }, 3914.0f, 533.0f, 2555.0f, 4 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 3694.0f, 698.0f, 2875.0f, 5 },
+		{ 1, { 0.0f, 240.0f, 376.0f }, 11222.0f, 2293.0f, 4978.0f, -1 },
+		{ 1, { -1070.0f, -20.0f, -272.0f }, 6495.0f, 1642.0f, 2850.0f, -1 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 6869.0f, 1512.0f, 3336.0f, -1 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 9990.0f, 1694.0f, 4402.0f, -1 },
+		{ 1, { -639.0f, 486.0f, 114.0f }, 7900.0f, 1657.0f, 3330.0f, -1 },
+		{ 1, { -1248.0f, 213.0f, 0.0f }, 9471.0f, 2411.0f, 3714.0f, -1 },
+		{ 1, { 0.0f, 0.0f, 0.0f }, 6972.0f, 1354.0f, 3015.0f, 2 },
+	} };
+	// Top and height in v of the six cloud strips stacked in skyrimcloudsheet01.dds, matching CloudShape01-06's UVs.
+	constexpr std::array<std::array<float, 2>, 6> kCloudBands{ { { 0.009f, 0.152f }, { 0.210f, 0.117f }, { 0.357f, 0.136f }, { 0.539f, 0.103f }, { 0.688f, 0.106f }, { 0.834f, 0.166f } } };
+	// Bands for smoke, which rolls freely: the third band has a flat base that would show as a straight cut.
+	constexpr std::array<size_t, 5> kSmokeBands{ 0, 1, 3, 4, 5 };
+
+	int32_t ClassifyCloudModel(const char* a_model)
+	{
+		if (!a_model)
+			return -1;
+		// Runs for every static that gets 3D, so anything that is not under sky\cloud or sky\inv_cloud leaves before the string copy.
+		const char* tail = _strnicmp(a_model, "meshes\\", 7) == 0 || _strnicmp(a_model, "meshes/", 7) == 0 ? a_model + 7 : a_model;
+		if (_strnicmp(tail, "sky\\", 4) != 0 && _strnicmp(tail, "sky/", 4) != 0)
+			return -1;
+		if (_strnicmp(tail + 4, "cloud", 5) != 0 && _strnicmp(tail + 4, "inv_cloud", 9) != 0)
+			return -1;
+		std::string path = a_model;
+		std::ranges::transform(path, path.begin(), [](char a_char) { return a_char == '/' ? '\\' : static_cast<char>(std::tolower(static_cast<unsigned char>(a_char))); });
+		if (path.starts_with("meshes\\"))
+			path.erase(0, 7);
+		const bool inverted = path.starts_with("sky\\inv_");
+		if (inverted)
+			path.erase(4, 4);
+		size_t digitAt = 0;
+		uint32_t first = 0;
+		if (path.starts_with("sky\\cloudshape0")) {
+			digitAt = 15;
+		} else if (path.starts_with("sky\\clouddistant0")) {
+			digitAt = 17;
+			first = 6;
+		} else {
+			return -1;
+		}
+		if (path.size() <= digitAt + 1 || path[digitAt] < '1' || path[digitAt] > '6')
+			return -1;
+		const std::string_view suffix = std::string_view(path).substr(digitAt + 1);
+		if (!suffix.starts_with('.') && !suffix.starts_with('_'))
+			return -1;
+		uint32_t index = first + static_cast<uint32_t>(path[digitAt] - '1');
+		const bool offset = suffix.starts_with("_o");
+		if (offset && index == 2)
+			index = 12;
+		if (inverted)
+			index += kCloudModelCount;
+		const int32_t opacity = suffix.find("_25") != std::string_view::npos ? 2 : (suffix.find("_50") != std::string_view::npos ? 1 : 0);
+		return static_cast<int32_t>(index) | (offset ? kCloudOffsetFlag : 0) | (opacity << kCloudOpacityShift);
+	}
 	void CollectFlameBounds(RE::NiAVObject* a_object, std::vector<RE::NiBound>& a_bounds)
 	{
 		if (!a_object || a_object->GetAppCulled())
@@ -242,6 +369,10 @@ namespace
 	constexpr uint32_t kFrameFlagInterior = 1u << 3;
 	constexpr uint32_t kFrameFlagBlanket = 1u << 4;
 	constexpr uint32_t kFrameFlagField = 1u << 5;
+	constexpr uint32_t kFrameFlagWBOIT = 1u << 6;
+	constexpr uint32_t kFrameFlagSolidPass = 1u << 7;
+	constexpr uint32_t kFrameFlagFrontPass = 1u << 8;
+	constexpr float kNoFrontDepth = 1.0e9f;
 	constexpr uint32_t kEventFlagLanding = 1u << 0;
 	constexpr uint32_t kEventFlagWade = 1u << 1;
 	constexpr uint32_t kEventFlagBreath = 1u << 2;
@@ -363,8 +494,9 @@ namespace
 
 	constexpr uint32_t kConstantSlots = 13;
 	constexpr uint32_t kCSResourceSlots = 8;
-	constexpr uint32_t kPSResourceSlots = 2;
-	constexpr uint32_t kPSSamplerSlots = 1;
+	constexpr uint32_t kVSResourceSlots = 2;
+	constexpr uint32_t kPSResourceSlots = 6;
+	constexpr uint32_t kPSSamplerSlots = 3;
 
 	constexpr std::array<const char*, static_cast<size_t>(ParticleSim::Surface::Count) + 1> kSurfaceNames{
 		"Auto", "Hard", "Dirt", "Gravel", "Sand", "Grass", "Mud", "Snow", "Ice", "Ash", "Water"
@@ -404,6 +536,22 @@ namespace
 				globals::features::particleSim.QueueFootstep(a_event->actor, a_event->tag);
 			return RE::BSEventNotifyControl::kContinue;
 		}
+	};
+
+	// Every path that gives a ref its 3D (Set3D, Load3D, distant attach) ends here; TESObjectLoadedEvent is only sent from it for scripted or alias-filled refs.
+	struct TESObjectREFR_SetLoaded3D
+	{
+		static std::uint64_t thunk(RE::TESObjectREFR* a_ref, RE::NiAVObject* a_3D)
+		{
+			const auto result = func(a_ref, a_3D);
+			if (a_ref && a_3D) {
+				const auto* base = a_ref->GetBaseObject();
+				const auto* model = base && (base->Is(RE::FormType::Static) || base->Is(RE::FormType::MovableStatic)) ? base->As<RE::TESModel>() : nullptr;
+				globals::features::particleSim.QueueLoadedRef(a_ref->GetFormID(), model && ClassifyCloudModel(model->GetModel()) >= 0);
+			}
+			return result;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
 	namespace PrecisionInterop
@@ -511,7 +659,7 @@ namespace
 
 		ID3D11VertexShader* vs = nullptr;
 		ID3D11Buffer* vsConstants[kConstantSlots] = {};
-		ID3D11ShaderResourceView* vsResource = nullptr;
+		ID3D11ShaderResourceView* vsResources[kVSResourceSlots] = {};
 
 		ID3D11PixelShader* ps = nullptr;
 		ID3D11Buffer* psConstants[kConstantSlots] = {};
@@ -543,7 +691,7 @@ namespace
 
 			a_context->VSGetShader(&vs, nullptr, nullptr);
 			a_context->VSGetConstantBuffers(0, kConstantSlots, vsConstants);
-			a_context->VSGetShaderResources(0, 1, &vsResource);
+			a_context->VSGetShaderResources(0, kVSResourceSlots, vsResources);
 
 			a_context->PSGetShader(&ps, nullptr, nullptr);
 			a_context->PSGetConstantBuffers(0, kConstantSlots, psConstants);
@@ -576,7 +724,7 @@ namespace
 
 			a_context->VSSetShader(vs, nullptr, 0);
 			a_context->VSSetConstantBuffers(0, kConstantSlots, vsConstants);
-			a_context->VSSetShaderResources(0, 1, &vsResource);
+			a_context->VSSetShaderResources(0, kVSResourceSlots, vsResources);
 
 			a_context->PSSetShader(ps, nullptr, 0);
 			a_context->PSSetConstantBuffers(0, kConstantSlots, psConstants);
@@ -610,7 +758,8 @@ namespace
 			release(vs);
 			for (auto& buffer : vsConstants)
 				release(buffer);
-			release(vsResource);
+			for (auto& view : vsResources)
+				release(view);
 			release(ps);
 			for (auto& buffer : psConstants)
 				release(buffer);
@@ -918,6 +1067,26 @@ void ParticleSim::SetupResources()
 		eventBuffer->CreateSRV(srvDesc);
 	}
 
+	cloudBuffer = eastl::make_unique<Buffer>(StructuredBufferDesc<CloudSprite>(kMaxCloudSprites, false, true), nullptr, "ParticleSim::CloudSprites");
+	{
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+		srvDesc.Buffer.FirstElement = 0;
+		srvDesc.Buffer.NumElements = kMaxCloudSprites;
+		cloudBuffer->CreateSRV(srvDesc);
+	}
+
+	smokeOccluderBuffer = eastl::make_unique<Buffer>(StructuredBufferDesc<SmokeOccluder>(kMaxSmokePuffs, false, true), nullptr, "ParticleSim::SmokeOccluders");
+	{
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+		srvDesc.Buffer.FirstElement = 0;
+		srvDesc.Buffer.NumElements = kMaxSmokePuffs;
+		smokeOccluderBuffer->CreateSRV(srvDesc);
+	}
+
 	frameConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<FrameData>(), "ParticleSim::FrameData");
 	dyeConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<DyeFrameData>(), "ParticleSim::DyeFrame");
 	dyeWaterConstants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<float4>(), "ParticleSim::DyeWater");
@@ -957,6 +1126,14 @@ void ParticleSim::SetupResources()
 		samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
 		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, linearSampler.put()));
 		Util::SetResourceName(linearSampler.get(), "ParticleSim::LinearSampler");
+
+		samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, cloudSampler.put()));
+		Util::SetResourceName(cloudSampler.get(), "ParticleSim::CloudSampler");
+
+		samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, mistSampler.put()));
+		Util::SetResourceName(mistSampler.get(), "ParticleSim::MistSampler");
 	}
 
 	{
@@ -972,6 +1149,41 @@ void ParticleSim::SetupResources()
 		target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
 		DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, blendState.put()));
 		Util::SetResourceName(blendState.get(), "ParticleSim::BlendState");
+
+		target.DestBlend = D3D11_BLEND_SRC_ALPHA;
+		DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, compositeBlendState.put()));
+		Util::SetResourceName(compositeBlendState.get(), "ParticleSim::CompositeBlendState");
+
+		D3D11_BLEND_DESC accumulationDesc{};
+		accumulationDesc.IndependentBlendEnable = TRUE;
+		for (uint32_t i = 0; i < 2; ++i) {
+			auto& accumulation = accumulationDesc.RenderTarget[i];
+			accumulation.BlendEnable = TRUE;
+			accumulation.SrcBlend = D3D11_BLEND_ONE;
+			accumulation.DestBlend = D3D11_BLEND_ONE;
+			accumulation.BlendOp = D3D11_BLEND_OP_ADD;
+			accumulation.SrcBlendAlpha = D3D11_BLEND_ONE;
+			accumulation.DestBlendAlpha = D3D11_BLEND_ONE;
+			accumulation.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+			accumulation.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+		}
+		accumulationDesc.RenderTarget[1].SrcBlendAlpha = D3D11_BLEND_ZERO;
+		accumulationDesc.RenderTarget[1].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+		DX::ThrowIfFailed(device->CreateBlendState(&accumulationDesc, wboitBlendState.put()));
+		Util::SetResourceName(wboitBlendState.get(), "ParticleSim::AccumulationBlendState");
+
+		D3D11_BLEND_DESC frontDesc{};
+		auto& front = frontDesc.RenderTarget[0];
+		front.BlendEnable = TRUE;
+		front.SrcBlend = D3D11_BLEND_ONE;
+		front.DestBlend = D3D11_BLEND_ONE;
+		front.BlendOp = D3D11_BLEND_OP_MIN;
+		front.SrcBlendAlpha = D3D11_BLEND_ONE;
+		front.DestBlendAlpha = D3D11_BLEND_ONE;
+		front.BlendOpAlpha = D3D11_BLEND_OP_MIN;
+		front.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED;
+		DX::ThrowIfFailed(device->CreateBlendState(&frontDesc, frontBlendState.put()));
+		Util::SetResourceName(frontBlendState.get(), "ParticleSim::FrontDepthBlendState");
 	}
 
 	{
@@ -1004,6 +1216,13 @@ void ParticleSim::ClearShaderCache()
 	shaderCompileFailed = false;
 	dyeCS = nullptr;
 	dyeCompileFailed = false;
+	cloudVS = nullptr;
+	cloudPS = nullptr;
+	cloudCompileFailed = false;
+	compositeVS = nullptr;
+	compositePS = nullptr;
+	compositeCompileFailed = false;
+	wboitCreateFailed = false;
 }
 
 std::vector<std::pair<const char*, const char*>> ParticleSim::GetFeatureDefines() const
@@ -1146,33 +1365,76 @@ ID3D11VertexShader* ParticleSim::GetParticleVS()
 	return particleVS.get();
 }
 
+std::vector<std::pair<const char*, const char*>> ParticleSim::GetPixelDefines() const
+{
+	auto defines = GetFeatureDefines();
+	if (globals::features::ibl.loaded)
+		defines.push_back({ "IBL", nullptr });
+	if (globals::features::exponentialHeightFog.loaded)
+		defines.push_back({ "EXP_HEIGHT_FOG", nullptr });
+	if (globals::features::lightLimitFix.loaded)
+		defines.push_back({ "LIGHT_LIMIT_FIX", nullptr });
+	if (globals::features::terrainShadows.loaded)
+		defines.push_back({ "TERRAIN_SHADOWS", nullptr });
+	if (globals::features::cloudShadows.loaded)
+		defines.push_back({ "CLOUD_SHADOWS", nullptr });
+	if (globals::features::physicalSky.loaded)
+		defines.push_back({ "PHYSICAL_SKY", nullptr });
+	if (globals::features::volumetricShadows.loaded)
+		defines.push_back({ "VOLUMETRIC_SHADOWS", nullptr });
+	return defines;
+}
+
 ID3D11PixelShader* ParticleSim::GetParticlePS()
 {
 	if (!particlePS && !shaderCompileFailed) {
-		auto defines = GetFeatureDefines();
-		if (globals::features::ibl.loaded)
-			defines.push_back({ "IBL", nullptr });
-		if (globals::features::exponentialHeightFog.loaded)
-			defines.push_back({ "EXP_HEIGHT_FOG", nullptr });
-		if (globals::features::lightLimitFix.loaded)
-			defines.push_back({ "LIGHT_LIMIT_FIX", nullptr });
-		if (globals::features::terrainShadows.loaded)
-			defines.push_back({ "TERRAIN_SHADOWS", nullptr });
-		if (globals::features::cloudShadows.loaded)
-			defines.push_back({ "CLOUD_SHADOWS", nullptr });
-		if (globals::features::physicalSky.loaded)
-			defines.push_back({ "PHYSICAL_SKY", nullptr });
-		if (globals::features::volumetricShadows.loaded)
-			defines.push_back({ "VOLUMETRIC_SHADOWS", nullptr });
-		particlePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\ParticlePS.hlsl", defines, "ps_5_0")));
+		particlePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\ParticlePS.hlsl", GetPixelDefines(), "ps_5_0")));
 		shaderCompileFailed = !particlePS;
 	}
 	return particlePS.get();
 }
 
+bool ParticleSim::PrepareCloudShaders()
+{
+	if ((!cloudVS || !cloudPS) && !cloudCompileFailed) {
+		cloudVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\ParticleVS.hlsl", { { "MOUNTAIN_CLOUD", nullptr } }, "vs_5_0")));
+		auto defines = GetPixelDefines();
+		defines.push_back({ "MOUNTAIN_CLOUD", nullptr });
+		cloudPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\ParticlePS.hlsl", defines, "ps_5_0")));
+		cloudCompileFailed = !cloudVS || !cloudPS;
+	}
+	return cloudVS && cloudPS;
+}
+
+bool ParticleSim::LoadCloudSheet()
+{
+	if (!cloudSheetTried) {
+		cloudSheetTried = true;
+		ImVec2 size{};
+		winrt::com_ptr<ID3D11ShaderResourceView> view;
+		if (Util::LoadDDSTextureFromFile(globals::d3d::device, kCloudSheetPath, view.put(), size) && size.x >= 64.0f && size.y >= 64.0f) {
+			cloudSheet = view;
+			cloudSheetAspect = size.y / size.x;
+			Util::SetResourceName(cloudSheet.get(), "ParticleSim::CloudSheet SRV");
+			logger::info("[ParticleSim] Mountain clouds use {} ({}x{})", kCloudSheetPath, size.x, size.y);
+		} else {
+			logger::warn("[ParticleSim] Mountain clouds off: {} is missing or blanked ({}x{}); a mod that hides the cloud statics may replace it", kCloudSheetPath, size.x, size.y);
+		}
+		winrt::com_ptr<ID3D11ShaderResourceView> tile;
+		if (Util::LoadDDSTextureFromFile(globals::d3d::device, kMistTilePath, tile.put(), size) && size.x >= 64.0f && size.y >= 64.0f) {
+			mistTile = tile;
+			Util::SetResourceName(mistTile.get(), "ParticleSim::MistTile SRV");
+		} else {
+			logger::warn("[ParticleSim] River mist off: {} is missing", kMistTilePath);
+		}
+	}
+	return cloudSheet != nullptr;
+}
+
 void ParticleSim::PostPostLoad()
 {
 	stl::detour_thunk<BSShaderAccumulator_RenderEffects>(REL::RelocationID(99940, 106585));
+	stl::detour_thunk<TESObjectREFR_SetLoaded3D>(REL::RelocationID(19304, 19731));
 	stl::write_vfunc<0x1, BGSImpactManager_ProcessCombatImpact>(RE::VTABLE_BGSImpactManager[1]);
 	stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
 	if (!REL::Module::IsVR())
@@ -1180,8 +1442,53 @@ void ParticleSim::PostPostLoad()
 	logger::info("[ParticleSim] Installed hooks");
 }
 
+bool ParticleSim::IsGradedFire(RE::FormID a_base) const
+{
+	if (!loaded || !settings.Enabled || !fireBasesReady.load(std::memory_order_acquire))
+		return false;
+	const auto& tint = settings.FireTint;
+	if (settings.FireBrightness == 1.0f && settings.FireSaturation == 1.0f && tint.x == 1.0f && tint.y == 1.0f && tint.z == 1.0f)
+		return false;
+	return fireBaseIds.contains(a_base);
+}
+
+void ParticleSim::GetFireGrade(float& o_brightness, float& o_saturation, float4& o_tint) const
+{
+	if (!loaded || !settings.Enabled)
+		return;
+	o_brightness = settings.FireBrightness;
+	o_saturation = settings.FireSaturation;
+	auto toLinear = [](float a_value) { return std::pow(std::clamp(a_value, 0.0f, 1.0f), 2.2f); };
+	o_tint = { toLinear(settings.FireTint.x), toLinear(settings.FireTint.y), toLinear(settings.FireTint.z), 0.0f };
+}
+
+void ParticleSim::BuildFireBases()
+{
+	if (!emberFireModelsLoaded) {
+		SnowCover::ReadFireModels(emberFireModels);
+		emberFireModelsLoaded = true;
+	}
+	if (fireBasesReady.load(std::memory_order_acquire))
+		return;
+	auto* dataHandler = RE::TESDataHandler::GetSingleton();
+	if (!dataHandler || emberFireModels.empty())
+		return;
+	for (const auto type : { RE::FormType::Static, RE::FormType::MovableStatic, RE::FormType::Light, RE::FormType::Activator, RE::FormType::TalkingActivator, RE::FormType::Furniture }) {
+		for (RE::TESForm* form : dataHandler->GetFormArray(type)) {
+			const auto* model = form ? form->As<RE::TESModel>() : nullptr;
+			if (model && model->GetModel() && emberFireModels.contains(SnowCover::GetFireModelKey(model->GetModel())))
+				fireBaseIds.insert(form->GetFormID());
+		}
+	}
+	fireBasesReady.store(true, std::memory_order_release);
+	logger::info("[ParticleSim] {} fire base objects from {} fire models", fireBaseIds.size(), emberFireModels.size());
+}
+
 void ParticleSim::DataLoaded()
 {
+	LoadCloudSheet();
+	BuildFireBases();
+
 	if (const auto module = REX::W32::GetModuleHandleW(L"Precision.dll")) {
 		const auto request = reinterpret_cast<PrecisionInterop::RequestPluginAPI>(REX::W32::GetProcAddress(module, "RequestPluginAPI"));
 		const auto api = request ? static_cast<PrecisionInterop::IVPrecision1*>(request(PrecisionInterop::InterfaceVersion::V1)) : nullptr;
@@ -1456,9 +1763,9 @@ void ParticleSim::BuildAmbientEvents(const RE::NiPoint3& a_cameraPosition, float
 	};
 
 	auto sky = globals::game::sky;
-	const float windStrength = sky ? std::clamp(sky->windSpeed, 0.0f, 1.0f) : 0.0f;
-	const float windAngle = sky ? sky->windAngle : 0.0f;
-	const RE::NiPoint3 windDirection{ std::cos(windAngle), std::sin(windAngle), 0.0f };
+	const auto& ambientWind = Wind::Get();
+	const float windStrength = sky ? ambientWind.speed : 0.0f;
+	const RE::NiPoint3 windDirection{ ambientWind.direction.x, ambientWind.direction.y, 0.0f };
 	const bool precipitation = sky && sky->currentWeather && sky->currentWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy, RE::TESWeather::WeatherDataFlag::kSnow);
 	const auto& rotate = camera->world.rotate;
 	const float cameraYaw = std::atan2(rotate.entry[1][0], rotate.entry[0][0]);
@@ -1562,15 +1869,15 @@ void ParticleSim::BuildDriftEvents(const RE::NiPoint3& a_cameraPosition, float a
 		return t * t * (3.0f - 2.0f * t);
 	};
 
-	const float windStrength = std::clamp(sky->windSpeed, 0.0f, 1.0f);
+	const auto& ambientWind = Wind::Get();
+	const float windStrength = ambientWind.speed;
 	debug.driftWind = windStrength;
 	const float windFactor = smoothstep(0.05f, 0.45f, windStrength);
 	if (windFactor <= 0.0f) {
 		driftBudget = 0.0f;
 		return;
 	}
-	const float windAngle = sky->windAngle;
-	const RE::NiPoint3 windDirection{ std::cos(windAngle), std::sin(windAngle), 0.0f };
+	const RE::NiPoint3 windDirection{ ambientWind.direction.x, ambientWind.direction.y, 0.0f };
 	const bool snowing = sky->currentWeather && sky->currentWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kSnow);
 	const auto& rotate = camera->world.rotate;
 	const float cameraYaw = std::atan2(rotate.entry[1][0], rotate.entry[0][0]);
@@ -2608,9 +2915,56 @@ void ParticleSim::BuildBatEvents(const RE::NiPoint3& a_cameraPosition, float a_d
 	debug.batFlocks++;
 }
 
+void ParticleSim::SetFireSmokeHidden(RE::NiAVObject* a_object, bool a_hidden)
+{
+	if (!a_object)
+		return;
+	if (auto* geometry = a_object->AsGeometry()) {
+		// Smoke = an effect particle system blended over the scene; flames and sparks blend additively or premultiplied.
+		if (!geometry->AsParticlesGeom())
+			return;
+		const auto& data = geometry->GetGeometryRuntimeData();
+		auto* property = data.shaderProperty.get();
+		auto* alpha = data.alphaProperty.get();
+		if (!property || !alpha || property->GetRTTI() != globals::rtti::BSEffectShaderPropertyRTTI.get() || property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kPremultAlpha))
+			return;
+		if (alpha->GetAlphaBlending() && alpha->GetDestBlendMode() == RE::NiAlphaProperty::AlphaFunction::kInvSrcAlpha && geometry->GetAppCulled() != a_hidden)
+			geometry->SetAppCulled(a_hidden);
+		return;
+	}
+	if (auto* node = a_object->AsNode()) {
+		for (auto& child : node->GetChildren())
+			SetFireSmokeHidden(child.get(), a_hidden);
+	}
+}
+
+void ParticleSim::UnhideAllFireSmoke()
+{
+	for (const auto id : smokeHiddenRefs) {
+		auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
+		if (auto* root = ref ? ref->Get3D() : nullptr)
+			SetFireSmokeHidden(root, false);
+	}
+	smokeHiddenRefs.clear();
+}
+
+float ParticleSim::GetEmberFireRadius(RE::TESBoundObject* a_base)
+{
+	if (!emberFireModelsLoaded || !Util::IsPlacedFireCandidate(a_base))
+		return 0.0f;
+	auto known = emberFireBases.find(a_base->GetFormID());
+	if (known == emberFireBases.end()) {
+		const auto* model = a_base->As<RE::TESModel>();
+		const auto listed = model && model->GetModel() ? emberFireModels.find(SnowCover::GetFireModelKey(model->GetModel())) : emberFireModels.end();
+		known = emberFireBases.emplace(a_base->GetFormID(), listed != emberFireModels.end() ? listed->second : 0.0f).first;
+	}
+	return known->second;
+}
+
 void ParticleSim::ScanEmberFires(const RE::NiPoint3& a_cameraPosition)
 {
 	emberSources.clear();
+	smokeSources.clear();
 	auto* tes = globals::game::tes;
 	auto* player = globals::game::player;
 	if (!tes || !player)
@@ -2622,22 +2976,35 @@ void ParticleSim::ScanEmberFires(const RE::NiPoint3& a_cameraPosition)
 	if (emberFireModels.empty())
 		return;
 
+	const bool wantEmbers = settings.EmberIntensity > 0.0f;
+	auto merge = [](std::vector<RE::NiPoint4>& a_sources, const RE::NiPoint4& a_source) {
+		auto merged = std::find_if(a_sources.begin(), a_sources.end(), [&](const RE::NiPoint4& a_other) {
+			const float dx = a_other.x - a_source.x, dy = a_other.y - a_source.y;
+			return dx * dx + dy * dy < kEmberMergeDistance * kEmberMergeDistance;
+		});
+		if (merged == a_sources.end())
+			a_sources.push_back(a_source);
+		else if (a_source.z < merged->z)
+			*merged = a_source;
+	};
+	struct Candidate
+	{
+		float distance;
+		RE::NiPoint4 source;
+		RE::NiPoint4 smoke;
+		RE::NiAVObject* root;
+		RE::FormID id;
+	};
+	std::vector<Candidate> candidates;
+	std::unordered_set<RE::FormID> smoked;
 	std::vector<RE::NiBound> flames;
-	tes->ForEachReferenceInRange(player, kEmberReach, [&](RE::TESObjectREFR* a_ref) {
-		if (emberSources.size() >= kMaxEmberSources)
+	tes->ForEachReferenceInRange(player, smokeActive ? std::max(kEmberReach, kSmokeReach) : kEmberReach, [&](RE::TESObjectREFR* a_ref) {
+		if (candidates.size() >= 256)
 			return RE::BSContainer::ForEachResult::kStop;
 		if (!a_ref || a_ref->IsDisabled() || a_ref->IsDeleted())
 			return RE::BSContainer::ForEachResult::kContinue;
-		auto* base = a_ref->GetBaseObject();
-		if (!Util::IsPlacedFireCandidate(base))
-			return RE::BSContainer::ForEachResult::kContinue;
-		auto known = emberFireBases.find(base->GetFormID());
-		if (known == emberFireBases.end()) {
-			const auto* model = base->As<RE::TESModel>();
-			const bool fire = model && model->GetModel() && emberFireModels.contains(SnowCover::GetFireModelKey(model->GetModel()));
-			known = emberFireBases.emplace(base->GetFormID(), fire).first;
-		}
-		auto* root = known->second ? a_ref->Get3D() : nullptr;
+		const float modelRadius = GetEmberFireRadius(a_ref->GetBaseObject());
+		auto* root = modelRadius > 0.0f ? a_ref->Get3D() : nullptr;
 		if (!root)
 			return RE::BSContainer::ForEachResult::kContinue;
 
@@ -2654,25 +3021,65 @@ void ParticleSim::ScanEmberFires(const RE::NiPoint3& a_cameraPosition)
 			hi = { std::max(hi.x, flame.center.x + flame.radius), std::max(hi.y, flame.center.y + flame.radius), std::max(hi.z, flame.center.z) };
 		}
 		const RE::NiPoint3 position{ (lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, std::max(lo.z, origin.z) };
-		if (position.GetDistance(a_cameraPosition) > kEmberReach)
-			return RE::BSContainer::ForEachResult::kContinue;
 		const RE::NiPoint4 source{ position.x, position.y, position.z, std::clamp(0.25f * std::max(hi.x - lo.x, hi.y - lo.y), 6.0f, 120.0f) };
-		auto merged = std::find_if(emberSources.begin(), emberSources.end(), [&](const RE::NiPoint4& a_source) {
-			const float dx = a_source.x - position.x, dy = a_source.y - position.y;
-			return dx * dx + dy * dy < kEmberMergeDistance * kEmberMergeDistance;
-		});
-		if (merged == emberSources.end())
-			emberSources.push_back(source);
-		else if (source.z < merged->z)
-			*merged = source;
+		// Drifting sparks and glow cards inflate the live bounds, so smoke centres on the tightest flame shapes and is no wider than the listed model.
+		float centerX = 0.0f, centerY = 0.0f, totalWeight = 0.0f;
+		for (const auto& flame : flames) {
+			const float weight = 1.0f / (flame.radius * flame.radius);
+			centerX += flame.center.x * weight;
+			centerY += flame.center.y * weight;
+			totalWeight += weight;
+		}
+		const RE::NiPoint4 smoke{ centerX / totalWeight, centerY / totalWeight, position.z, std::min(source.w, std::max(0.5f * modelRadius * a_ref->GetScale(), 6.0f)) };
+		candidates.push_back({ position.GetDistance(a_cameraPosition), source, smoke, root, a_ref->GetFormID() });
 		return RE::BSContainer::ForEachResult::kContinue;
 	});
+
+	std::sort(candidates.begin(), candidates.end(), [](const Candidate& a_left, const Candidate& a_right) { return a_left.distance < a_right.distance; });
+	for (const auto& candidate : candidates) {
+		if (wantEmbers && candidate.distance <= kEmberReach && emberSources.size() < kMaxEmberSources)
+			merge(emberSources, candidate.source);
+	}
+
+	// Fires already showing our smoke keep it until clearly out of reach or outranked, so none flips back and forth with vanilla smoke at the limits.
+	smokeAcceptDistance = kSmokeAcquireReach;
+	if (smokeActive) {
+		std::vector<std::pair<float, const Candidate*>> smokeOrder;
+		for (const auto& candidate : candidates) {
+			const bool held = smokeHiddenRefs.contains(candidate.id);
+			if (candidate.distance <= (held ? kSmokeReach : kSmokeAcquireReach))
+				smokeOrder.emplace_back(candidate.distance * (held ? kSmokeHoldBias : 1.0f), &candidate);
+		}
+		std::sort(smokeOrder.begin(), smokeOrder.end(), [](const auto& a_left, const auto& a_right) { return a_left.first < a_right.first; });
+		for (const auto& [priority, candidate] : smokeOrder) {
+			if (smokeSources.size() >= kMaxSmokeSources) {
+				smokeAcceptDistance = priority;
+				break;
+			}
+			merge(smokeSources, candidate->smoke);
+			SetFireSmokeHidden(candidate->root, true);
+			smokeHiddenRefs.insert(candidate->id);
+			smoked.insert(candidate->id);
+		}
+	}
+
+	for (auto it = smokeHiddenRefs.begin(); it != smokeHiddenRefs.end();) {
+		if (smoked.contains(*it)) {
+			++it;
+			continue;
+		}
+		auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(*it);
+		if (auto* root = ref ? ref->Get3D() : nullptr)
+			SetFireSmokeHidden(root, false);
+		it = smokeHiddenRefs.erase(it);
+	}
 }
 
 void ParticleSim::BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime)
 {
-	if (settings.EmberIntensity <= 0.0f) {
+	if (settings.EmberIntensity <= 0.0f && !smokeActive) {
 		emberSources.clear();
+		smokeSources.clear();
 		emberBudget = 0.0f;
 		emberScanTimer = kEmberScanInterval;
 		debug.emberSources = 0;
@@ -2685,7 +3092,7 @@ void ParticleSim::BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a
 		ScanEmberFires(a_cameraPosition);
 	}
 	debug.emberSources = static_cast<uint32_t>(emberSources.size());
-	if (emberSources.empty() || a_deltaTime <= 0.0f) {
+	if (settings.EmberIntensity <= 0.0f || emberSources.empty() || a_deltaTime <= 0.0f) {
 		emberBudget = 0.0f;
 		return;
 	}
@@ -2722,6 +3129,584 @@ void ParticleSim::BuildEmberEvents(const RE::NiPoint3& a_cameraPosition, float a
 		frameEvents.push_back(emberEvent);
 		lastLeafTime = simulationTime;
 	}
+}
+
+void ParticleSim::ScanClouds()
+{
+	auto* tes = globals::game::tes;
+	auto* player = globals::game::player;
+	if (!tes || !player)
+		return;
+	const RE::TESWorldSpace* world = player->GetWorldspace();
+	if (!world || world != cloudWorld)
+		return;
+
+	const auto track = [this](RE::TESObjectREFR* a_ref) {
+		TrackCloudRef(a_ref);
+		return RE::BSContainer::ForEachResult::kContinue;
+	};
+	tes->ForEachReferenceInRange(player, kCloudScanReach, track);
+	// Mountain clouds are persistent full-LOD refs: far ones keep their 3D but sit in the persistent cell (a city world shows its parent's), outside the grid scan.
+	if (cloudFullScanPending) {
+		for (const auto* scanned = world; scanned; scanned = scanned->parentWorld) {
+			if (scanned->persistentCell)
+				scanned->persistentCell->ForEachReference(track);
+		}
+		cloudFullScanPending = false;
+	}
+	SetCloudStaticsHidden(true);
+}
+
+bool ParticleSim::TrackCloudRef(RE::TESObjectREFR* a_ref)
+{
+	auto* base = a_ref ? a_ref->GetBaseObject() : nullptr;
+	if (!base || !(base->Is(RE::FormType::Static) || base->Is(RE::FormType::MovableStatic)))
+		return true;
+	auto known = cloudBases.find(base->GetFormID());
+	if (known == cloudBases.end()) {
+		const auto* model = base->As<RE::TESModel>();
+		known = cloudBases.emplace(base->GetFormID(), model ? ClassifyCloudModel(model->GetModel()) : -1).first;
+	}
+	if (known->second < 0)
+		return true;
+
+	const RE::FormID id = a_ref->GetFormID();
+	if (a_ref->IsDisabled() || a_ref->IsDeleted()) {
+		if (cloudAnchors.erase(id))
+			cloudSpritesDirty = true;
+		return true;
+	}
+	auto* root = a_ref->Get3D();
+	if (!root)
+		return false;
+	if (!cloudAnchors.contains(id)) {
+		const auto position = a_ref->GetPosition();
+		const RE::NiTransform* placed = root->world.translate.GetDistance(position) <= 1.0f ? &root->world : (root->local.translate.GetDistance(position) <= 1.0f ? &root->local : nullptr);
+		if (!placed)
+			return false;
+		CloudAnchor anchor;
+		anchor.position = placed->translate;
+		anchor.rotate = placed->rotate;
+		anchor.scale = placed->scale;
+		anchor.model = static_cast<uint32_t>(known->second);
+		cloudAnchors.emplace(id, anchor);
+		cloudSpritesDirty = true;
+	}
+	if (!root->GetAppCulled())
+		root->SetAppCulled(true);
+	return true;
+}
+
+void ParticleSim::QueueLoadedRef(RE::FormID a_formID, bool a_cloud)
+{
+	if (!loaded || !settings.Enabled)
+		return;
+	std::scoped_lock lock(loadedRefMutex);
+	if (a_cloud) {
+		if (loadedCloudRefs.size() < kMaxLoadedCloudRefs)
+			loadedCloudRefs.push_back(a_formID);
+	} else if (loadedRefs.size() < kMaxLoadedRefs)
+		loadedRefs.push_back(a_formID);
+}
+
+void ParticleSim::HideLoadedRefs(const RE::NiPoint3& a_cameraPosition, bool a_clouds)
+{
+	{
+		std::scoped_lock lock(loadedRefMutex);
+		for (const auto id : loadedCloudRefs)
+			settlingRefs.emplace_back(id, 0u);
+		loadedCloudRefs.clear();
+		for (const auto id : loadedRefs) {
+			if (settlingRefs.size() < kMaxLoadedRefs)
+				settlingRefs.emplace_back(id, 0u);
+		}
+		loadedRefs.clear();
+	}
+	std::vector<RE::NiBound> flames;
+	std::erase_if(settlingRefs, [&](std::pair<RE::FormID, uint32_t>& a_entry) {
+		auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_entry.first);
+		if (!ref || ++a_entry.second > kMaxSettlingFrames)
+			return true;
+		if (a_clouds && !TrackCloudRef(ref))
+			return false;
+		if (!smokeActive || ref->IsDisabled() || ref->IsDeleted() || GetEmberFireRadius(ref->GetBaseObject()) <= 0.0f)
+			return true;
+		auto* root = ref->Get3D();
+		if (!root)
+			return false;
+		if (smokeHiddenRefs.contains(a_entry.first)) {
+			SetFireSmokeHidden(root, true);
+			return true;
+		}
+		const auto origin = ref->GetPosition();
+		if (origin.GetDistance(a_cameraPosition) > std::min(kSmokeAcquireReach, smokeAcceptDistance))
+			return true;
+		flames.clear();
+		CollectFlameBounds(root, flames);
+		if (std::none_of(flames.begin(), flames.end(), [&](const RE::NiBound& a_flame) { return a_flame.center.GetDistance(origin) <= 512.0f; }))
+			return false;
+		SetFireSmokeHidden(root, true);
+		smokeHiddenRefs.insert(a_entry.first);
+		return true;
+	});
+}
+
+void ParticleSim::SetCloudStaticsHidden(bool a_hidden)
+{
+	for (const auto& entry : cloudAnchors) {
+		auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(entry.first);
+		if (auto* root = ref ? ref->Get3D() : nullptr; root && root->GetAppCulled() != a_hidden)
+			root->SetAppCulled(a_hidden);
+	}
+	cloudStaticsHidden = a_hidden;
+}
+
+void ParticleSim::BuildCloudSprites()
+{
+	cloudSprites.clear();
+	cloudSpritesDirty = false;
+	for (const auto& [id, anchor] : cloudAnchors) {
+		const uint32_t index = std::min(anchor.model & 0xFFu, static_cast<uint32_t>(kCloudModels.size() - 1));
+		const auto& model = kCloudModels[index];
+		const bool distant = model.band < 0;
+		uint32_t seed = id * 2654435761u;
+		auto random = [&seed]() {
+			seed = seed * 1664525u + 1013904223u;
+			return static_cast<float>((seed >> 8) & 0xFFFFu) / 65535.0f;
+		};
+
+		const float scale = std::max(anchor.scale, 0.01f);
+		const float halfHeight = model.height * scale * (distant ? 0.7f : 0.92f);
+		const float halfWidth = halfHeight * 1.15f;
+		const float length = model.length * scale;
+		const uint32_t count = std::clamp(static_cast<uint32_t>(std::ceil(2.0f * length / (halfWidth * 1.2f))), 1u, 12u);
+		const float spacing = 2.0f * length / static_cast<float>(count);
+		const RE::NiPoint3 along = model.longAxis == 0 ? RE::NiPoint3{ 1.0f, 0.0f, 0.0f } : RE::NiPoint3{ 0.0f, 1.0f, 0.0f };
+		const RE::NiPoint3 across = model.longAxis == 0 ? RE::NiPoint3{ 0.0f, 1.0f, 0.0f } : RE::NiPoint3{ 1.0f, 0.0f, 0.0f };
+		const RE::NiPoint3 centre = RE::NiPoint3{ model.center[0], model.center[1], model.center[2] } * scale;
+		const RE::NiPoint3 worldAlong = anchor.rotate * along;
+		const float alongYaw = std::atan2(worldAlong.y, worldAlong.x);
+		const uint32_t opacityStep = (anchor.model >> kCloudOpacityShift) & 0x3u;
+		const float opacity = opacityStep == 2 ? 0.25f : (opacityStep == 1 ? 0.5f : 1.0f);
+
+		for (uint32_t i = 0; i < count; ++i) {
+			const float position = -length + spacing * (static_cast<float>(i) + 0.5f) + (random() - 0.5f) * spacing * 0.3f;
+			const RE::NiPoint3 local = centre + along * position + across * ((random() - 0.5f) * model.thickness * scale * 0.8f) + RE::NiPoint3{ 0.0f, 0.0f, (random() - 0.5f) * halfHeight * 0.15f };
+			const RE::NiPoint3 world = anchor.position + anchor.rotate * local;
+			const auto& band = kCloudBands[model.band >= 0 ? static_cast<size_t>(model.band) : std::min(static_cast<size_t>(random() * 6.0f), kCloudBands.size() - 1)];
+
+			CloudSprite sprite{};
+			sprite.Position = { world.x, world.y, world.z };
+			sprite.HalfWidth = halfWidth * (0.85f + 0.25f * random());
+			sprite.HalfHeight = halfHeight * (0.9f + 0.15f * random());
+			sprite.BandTop = band[0];
+			sprite.BandHeight = band[1];
+			sprite.UWidth = sprite.HalfWidth / sprite.HalfHeight * band[1] * cloudSheetAspect;
+			sprite.UStart = random();
+			sprite.Opacity = opacity;
+			sprite.Seed = random();
+			sprite.Softness = halfHeight * 0.3f;
+			const float yaw = alongYaw + (random() - 0.5f) * 0.7f;
+			sprite.Along = { std::cos(yaw), std::sin(yaw) };
+			sprite.HalfDepth = sprite.HalfWidth * (0.6f + 0.25f * random());
+			sprite.Shade = 1.0f;
+			cloudSprites.push_back(sprite);
+		}
+	}
+}
+
+void ParticleSim::UpdateRiverMist(const RE::NiPoint3& a_cameraPosition, float a_deltaTime)
+{
+	auto smoothstep = [](float a_edge0, float a_edge1, float a_value) {
+		const float t = std::clamp((a_value - a_edge0) / (a_edge1 - a_edge0), 0.0f, 1.0f);
+		return t * t * (3.0f - 2.0f * t);
+	};
+	auto random = [this]() {
+		eventSeed = eventSeed * 1664525u + 1013904223u;
+		return static_cast<float>((eventSeed >> 8) & 0xFFFFu) / 65535.0f;
+	};
+
+	auto tes = globals::game::tes;
+	auto sky = globals::game::sky;
+	auto calendar = RE::Calendar::GetSingleton();
+	const auto* player = globals::game::player;
+	const auto* world = player ? player->GetWorldspace() : nullptr;
+	if (world != mistWorld || !tes) {
+		mistPatches.clear();
+		mistWorld = world;
+	}
+	if (!tes)
+		return;
+
+	float morning = 0.0f;
+	const float wind = sky ? std::clamp(sky->windSpeed, 0.0f, 1.0f) : 0.0f;
+	if (settings.RiverMist > 0.0f && tes && sky && calendar && world && IsWildlifeWorld()) {
+		const float hour = calendar->GetHour();
+		morning = smoothstep(4.0f, 5.5f, hour) * (1.0f - smoothstep(8.0f, 10.0f, hour));
+		morning *= 1.0f - 0.7f * smoothstep(0.3f, 0.8f, wind);
+		if (sky->currentWeather && sky->currentWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy))
+			morning *= 0.5f;
+	}
+	mistMorning += (morning - mistMorning) * std::min(a_deltaTime * 0.2f, 1.0f);
+	if (mistMorning < 0.01f && morning <= 0.0f) {
+		mistMorning = 0.0f;
+		mistPatches.clear();
+		return;
+	}
+
+	const float reachSq = kMistReach * kMistReach * 1.3f;
+	std::erase_if(mistPatches, [&](MistPatch& a_patch) {
+		a_patch.age += a_deltaTime;
+		auto& sprite = a_patch.sprite;
+		sprite.Position.x += a_patch.velocity.x * a_deltaTime;
+		sprite.Position.y += a_patch.velocity.y * a_deltaTime;
+		const float dx = sprite.Position.x - a_cameraPosition.x, dy = sprite.Position.y - a_cameraPosition.y, dz = sprite.Position.z - a_cameraPosition.z;
+		if (a_patch.age >= a_patch.lifetime || dx * dx + dy * dy + dz * dz > reachSq)
+			return true;
+		a_patch.checkTimer -= a_deltaTime;
+		if (a_patch.checkTimer <= 0.0f) {
+			a_patch.checkTimer = 1.0f;
+			float landZ = 0.0f;
+			a_patch.onWater = tes->GetLandHeight(RE::NiPoint3{ sprite.Position.x, sprite.Position.y, a_patch.waterZ }, landZ) && std::isfinite(landZ) && landZ < a_patch.waterZ - 5.0f;
+		}
+		a_patch.presence += ((a_patch.onWater ? 1.0f : 0.0f) - a_patch.presence) * std::min(a_deltaTime * 0.5f, 1.0f);
+		if (!a_patch.onWater && a_patch.presence < 0.01f)
+			return true;
+		const float life = a_patch.age / a_patch.lifetime;
+		sprite.Opacity = a_patch.opacity * a_patch.presence * smoothstep(0.0f, 0.2f, life) * (1.0f - smoothstep(0.6f, 1.0f, life)) * mistMorning * settings.RiverMist;
+		return false;
+	});
+
+	const uint32_t target = morning > 0.05f && mistTile ? static_cast<uint32_t>(static_cast<float>(kMaxMistPatches) * std::min(settings.RiverMist, 1.0f)) : 0u;
+	const auto& mistWind = Wind::Get().direction;
+	auto& snowCover = globals::features::snowCover;
+	for (uint32_t probe = 0; probe < kMistProbesPerFrame && mistPatches.size() < target; ++probe) {
+		const float angle = random() * 6.2831853f;
+		const float distance = std::sqrt(kMistNear * kMistNear + (kMistReach * kMistReach - kMistNear * kMistNear) * random());
+		RE::NiPoint3 point{ a_cameraPosition.x + std::cos(angle) * distance, a_cameraPosition.y + std::sin(angle) * distance, a_cameraPosition.z };
+		float landZ = 0.0f;
+		auto cell = tes->GetLandHeight(point, landZ) && std::isfinite(landZ) ? tes->GetCell(RE::NiPoint3{ point.x, point.y, landZ }) : nullptr;
+		if (!cell || !cell->IsExteriorCell())
+			continue;
+		point.z = landZ;
+		float waterHeight = 0.0f;
+		if (!cell->GetWaterHeight(point, waterHeight) || !std::isfinite(waterHeight) || waterHeight < landZ + 15.0f)
+			continue;
+		if (snowCover.loaded && snowCover.ice.GetIceHeight(point.x, point.y, waterHeight))
+			continue;
+		const float rise = waterHeight - a_cameraPosition.z;
+		if (distance * distance + rise * rise > kMistReach * kMistReach)
+			continue;
+
+		MistPatch patch;
+		auto& sprite = patch.sprite;
+		sprite.Kind = 1;
+		sprite.HalfHeight = 60.0f + 60.0f * random();
+		sprite.HalfWidth = 900.0f + 1100.0f * random();
+		sprite.Position = { point.x, point.y, waterHeight };
+		sprite.Seed = random();
+		const float speed = (4.0f + 10.0f * wind) * (0.7f + 0.6f * random());
+		patch.velocity = RE::NiPoint3{ mistWind.x, mistWind.y, 0.0f } * speed;
+		patch.lifetime = 40.0f + 50.0f * random();
+		patch.opacity = 0.6f + 0.4f * random();
+		patch.waterZ = waterHeight;
+		patch.checkTimer = random();
+		mistPatches.push_back(patch);
+	}
+}
+
+float ParticleSim::FindSmokeCeiling(const RE::NiPoint3& a_from, float a_skipBelow)
+{
+	auto tes = globals::game::tes;
+	if (!tes)
+		return std::numeric_limits<float>::max();
+	const float scale = RE::bhkWorld::GetWorldScale();
+	const float top = a_from.z + kSmokeCeilingReach;
+	float from = a_from.z;
+	for (uint32_t cast = 0; cast < 3; ++cast) {
+		RE::bhkPickData pick{};
+		pick.rayInput.from = RE::hkVector4(a_from.x * scale, a_from.y * scale, from * scale, 0.0f);
+		pick.rayInput.to = RE::hkVector4(a_from.x * scale, a_from.y * scale, top * scale, 0.0f);
+		pick.rayInput.filterInfo.SetCollisionLayer(RE::COL_LAYER::kLOS);
+		tes->Pick(pick);
+		if (!pick.rayOutput.HasHit())
+			return std::numeric_limits<float>::max();
+		const float hit = from + (top - from) * std::clamp(pick.rayOutput.hitFraction, 0.0f, 1.0f);
+		if (hit - a_from.z >= a_skipBelow)
+			return hit;
+		from = hit + 5.0f;
+		if (from >= top)
+			break;
+	}
+	return std::numeric_limits<float>::max();
+}
+
+void ParticleSim::UpdateSmoke(const RE::NiPoint3& a_cameraPosition, float a_deltaTime)
+{
+	auto smoothstep = [](float a_edge0, float a_edge1, float a_value) {
+		const float t = std::clamp((a_value - a_edge0) / (a_edge1 - a_edge0), 0.0f, 1.0f);
+		return t * t * (3.0f - 2.0f * t);
+	};
+	auto random = [this]() {
+		eventSeed = eventSeed * 1664525u + 1013904223u;
+		return static_cast<float>((eventSeed >> 8) & 0xFFFFu) / 65535.0f;
+	};
+
+	auto sky = globals::game::sky;
+	const auto& ambientWind = Wind::Get();
+	const float wind = sky ? ambientWind.speed : 0.0f;
+	const RE::NiPoint3 windDirection{ ambientWind.direction.x, ambientWind.direction.y, 0.0f };
+	const bool raining = sky && sky->currentWeather && sky->currentWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy);
+
+	const float reachSq = kSmokeReach * kSmokeReach * 1.5f;
+	std::erase_if(smokePuffs, [&](SmokePuff& a_puff) {
+		auto& sprite = a_puff.sprite;
+		const bool roofed = a_puff.ceilingZ < std::numeric_limits<float>::max();
+		const float limitZ = roofed ? std::max(a_puff.ceilingZ - a_puff.radius * 0.85f, a_puff.baseZ) : std::numeric_limits<float>::max();
+		const bool pooled = sprite.Position.z >= limitZ - 1.0f;
+		a_puff.age += a_deltaTime * (pooled ? 1.6f : 1.0f);
+		const float dx = sprite.Position.x - a_cameraPosition.x, dy = sprite.Position.y - a_cameraPosition.y, dz = sprite.Position.z - a_cameraPosition.z;
+		if (a_puff.age >= a_puff.lifetime || dx * dx + dy * dy + dz * dz > reachSq)
+			return true;
+		if (roofed) {
+			a_puff.ceilingTimer -= a_deltaTime;
+			if (a_puff.ceilingTimer <= 0.0f) {
+				a_puff.ceilingTimer = kSmokeCeilingRecheck;
+				a_puff.ceilingZ = FindSmokeCeiling(RE::NiPoint3{ sprite.Position.x, sprite.Position.y, sprite.Position.z }, 0.0f);
+			}
+		}
+		const float height = sprite.Position.z - a_puff.baseZ;
+		const RE::NiPoint3 carried = windDirection * ((20.0f + 160.0f * wind) * smoothstep(-50.0f, 500.0f, height));
+		RE::NiPoint3 target = carried;
+		if (pooled) {
+			float ox = sprite.Position.x - a_puff.originX, oy = sprite.Position.y - a_puff.originY;
+			const float outward = std::sqrt(ox * ox + oy * oy);
+			if (outward > 1.0f) {
+				ox /= outward;
+				oy /= outward;
+			} else {
+				ox = sprite.Along.x;
+				oy = sprite.Along.y;
+			}
+			target.x += ox * 35.0f;
+			target.y += oy * 35.0f;
+		}
+		const float blend = std::min(a_deltaTime * (pooled ? 1.5f : 0.6f), 1.0f);
+		a_puff.velocity.x += (target.x - a_puff.velocity.x) * blend;
+		a_puff.velocity.y += (target.y - a_puff.velocity.y) * blend;
+		a_puff.velocity.z = pooled ? 0.0f : std::max(a_puff.velocity.z * (1.0f - std::min(a_deltaTime * 0.15f, 1.0f)), 10.0f);
+		sprite.Position.x += a_puff.velocity.x * a_deltaTime;
+		sprite.Position.y += a_puff.velocity.y * a_deltaTime;
+		sprite.Position.z = std::min(sprite.Position.z + a_puff.velocity.z * a_deltaTime, limitZ);
+		// A plume widens in proportion to the distance it rises; wind mostly carries it along.
+		const float carriedSpeed = std::hypot(a_puff.velocity.x, a_puff.velocity.y);
+		const float travelled = (a_puff.velocity.z + carriedSpeed * (pooled ? 1.0f : kSmokeDriftSpread)) * a_deltaTime;
+		const float roomRadius = roofed ? std::clamp((a_puff.ceilingZ - a_puff.baseZ) * 0.8f, 15.0f, kSmokeMaxRadius) : kSmokeMaxRadius;
+		if (a_puff.radius < roomRadius)
+			a_puff.radius = std::min(a_puff.radius + a_puff.entrainment * travelled, roomRadius);
+		const float radius = a_puff.radius;
+		sprite.HalfWidth = radius;
+		sprite.HalfHeight = radius;
+		sprite.HalfDepth = radius;
+		sprite.Softness = radius * 0.4f;
+		const float life = a_puff.age / a_puff.lifetime;
+		// Overlap along the column grows with the radius, so anything slower than 1/radius would thicken the smoke as it rises; 5/3 is the plume dilution law.
+		const float thinning = std::pow(a_puff.startRadius / std::max(radius, a_puff.startRadius), 5.0f / 3.0f);
+		sprite.Opacity = a_puff.opacity * thinning * smoothstep(0.0f, 0.6f, a_puff.age) * (1.0f - smoothstep(0.4f, 1.0f, life)) * settings.FireSmoke;
+		return false;
+	});
+
+	if (smokeSources.empty() || a_deltaTime <= 0.0f) {
+		smokeBudget = 0.0f;
+		return;
+	}
+	auto sizeOf = [](const RE::NiPoint4& a_source) { return std::clamp(a_source.w / 30.0f, 0.2f, 1.5f); };
+	smokeBudget = std::min(smokeBudget + kSmokePuffsPerSecond * static_cast<float>(smokeSources.size()) * (raining ? 1.4f : 1.0f) * a_deltaTime, 8.0f);
+	while (smokeBudget >= 1.0f && smokePuffs.size() < kMaxSmokePuffs) {
+		smokeBudget -= 1.0f;
+		// Fires take turns, so each column gets evenly spaced puffs.
+		const auto& source = smokeSources[smokeNextSource++ % smokeSources.size()];
+		const float size = sizeOf(source);
+		SmokePuff puff;
+		auto& sprite = puff.sprite;
+		const auto& band = kCloudBands[kSmokeBands[std::min(static_cast<size_t>(random() * static_cast<float>(kSmokeBands.size())), kSmokeBands.size() - 1)]];
+		puff.radius = std::clamp(source.w * 0.8f, 6.0f, 96.0f);
+		puff.startRadius = puff.radius;
+		puff.entrainment = 0.16f + 0.08f * random();
+		puff.lifetime = (6.0f + 9.0f * std::min(size, 1.0f)) * (0.8f + 0.4f * random());
+		puff.opacity = (0.28f + 0.12f * random()) * std::min(0.5f + size, 1.0f);
+		puff.baseZ = source.z;
+		puff.velocity = { (random() - 0.5f) * 12.0f, (random() - 0.5f) * 12.0f, (40.0f + 30.0f * random()) * (0.6f + 0.4f * size) };
+		sprite.Position = { source.x + (random() - 0.5f) * source.w * 0.6f, source.y + (random() - 0.5f) * source.w * 0.6f, source.z + source.w * 2.0f + 10.0f };
+		sprite.Kind = 2;
+		puff.originX = source.x;
+		puff.originY = source.y;
+		puff.ceilingZ = FindSmokeCeiling(RE::NiPoint3{ sprite.Position.x, sprite.Position.y, source.z + 10.0f }, kSmokeHoodGap);
+		puff.ceilingTimer = kSmokeCeilingRecheck * random();
+		if (puff.ceilingZ < std::numeric_limits<float>::max())
+			sprite.Position.z = std::min(sprite.Position.z, std::max(puff.ceilingZ - puff.radius * 0.85f, source.z));
+		sprite.HalfWidth = sprite.HalfHeight = sprite.HalfDepth = puff.radius;
+		sprite.BandTop = band[0];
+		sprite.BandHeight = band[1];
+		sprite.UStart = random();
+		sprite.UWidth = band[1] * cloudSheetAspect;
+		sprite.Seed = random();
+		sprite.Softness = puff.radius * 0.4f;
+		sprite.Shade = 0.42f + 0.14f * random();
+		const float yaw = random() * 6.2831853f;
+		sprite.Along = { std::cos(yaw), std::sin(yaw) };
+		smokePuffs.push_back(puff);
+	}
+}
+
+uint32_t ParticleSim::UploadSmokeOccluders(ID3D11DeviceContext* a_context)
+{
+	smokeOccluders.clear();
+	if (!smokeOccluderBuffer)
+		return 0;
+	for (const auto& puff : smokePuffs) {
+		if (puff.sprite.Opacity > kSmokeMinOpacity)
+			smokeOccluders.push_back({ puff.sprite.Position, puff.sprite.HalfHeight, puff.sprite.Opacity });
+	}
+	const uint32_t count = static_cast<uint32_t>(smokeOccluders.size());
+	if (count == 0)
+		return 0;
+	D3D11_MAPPED_SUBRESOURCE mapped{};
+	if (FAILED(a_context->Map(smokeOccluderBuffer->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+		return 0;
+	memcpy_s(mapped.pData, sizeof(SmokeOccluder) * kMaxSmokePuffs, smokeOccluders.data(), sizeof(SmokeOccluder) * count);
+	a_context->Unmap(smokeOccluderBuffer->resource.get(), 0);
+	return count;
+}
+
+void ParticleSim::RenderClouds(const RE::NiPoint3& a_cameraPosition)
+{
+	const bool mountains = settings.MountainClouds && settings.CloudOpacity > 0.0f;
+	if (mountains && cloudSpritesDirty)
+		BuildCloudSprites();
+	if (!cloudBuffer || ((!mountains || cloudSprites.empty()) && mistPatches.empty() && smokePuffs.empty()))
+		return;
+
+	const float reach = settings.CloudDistance;
+	cloudOrder.clear();
+	auto distanceTo = [&a_cameraPosition](const CloudSprite& a_sprite) {
+		const float dx = a_sprite.Position.x - a_cameraPosition.x, dy = a_sprite.Position.y - a_cameraPosition.y, dz = a_sprite.Position.z - a_cameraPosition.z;
+		return dx * dx + dy * dy + dz * dz;
+	};
+	for (uint32_t i = 0; mountains && i < static_cast<uint32_t>(cloudSprites.size()); ++i) {
+		const float distanceSq = distanceTo(cloudSprites[i]);
+		const float limit = reach + cloudSprites[i].HalfWidth;
+		if (distanceSq < limit * limit)
+			cloudOrder.emplace_back(distanceSq, i);
+	}
+	const auto* waterSystem = RE::TESWaterSystem::GetSingleton();
+	const bool underwater = waterSystem && waterSystem->playerUnderwater;
+	for (uint32_t i = 0; !underwater && i < static_cast<uint32_t>(mistPatches.size()); ++i) {
+		const float distanceSq = distanceTo(mistPatches[i].sprite);
+		if (mistPatches[i].sprite.Opacity > 0.002f && distanceSq < kMistReach * kMistReach)
+			cloudOrder.emplace_back(distanceSq, i | kMistIndexFlag);
+	}
+	for (uint32_t i = 0; i < static_cast<uint32_t>(smokePuffs.size()); ++i) {
+		const float distanceSq = distanceTo(smokePuffs[i].sprite);
+		if (smokePuffs[i].sprite.Opacity > kSmokeMinOpacity && distanceSq < kSmokeReach * kSmokeReach)
+			cloudOrder.emplace_back(distanceSq, i | kSmokeIndexFlag);
+	}
+	if (cloudOrder.empty())
+		return;
+	std::sort(cloudOrder.begin(), cloudOrder.end(), [](const auto& a_left, const auto& a_right) { return a_left.first > a_right.first; });
+	if (cloudOrder.size() > kMaxCloudSprites)
+		cloudOrder.erase(cloudOrder.begin(), cloudOrder.end() - kMaxCloudSprites);
+
+	cloudUpload.clear();
+	for (const auto& [distanceSq, i] : cloudOrder) {
+		const bool mist = (i & kMistIndexFlag) != 0;
+		const bool smoke = (i & kSmokeIndexFlag) != 0;
+		auto sprite = mist ? mistPatches[i & ~kMistIndexFlag].sprite : (smoke ? smokePuffs[i & ~kSmokeIndexFlag].sprite : cloudSprites[i]);
+		const float spriteReach = mist ? kMistReach : (smoke ? kSmokeReach : reach);
+		const float edge = std::clamp((std::sqrt(distanceSq) - spriteReach * 0.75f) / (spriteReach * 0.25f), 0.0f, 1.0f);
+		sprite.Opacity *= (mist || smoke ? 1.0f : settings.CloudOpacity) * (1.0f - edge * edge * (3.0f - 2.0f * edge));
+		if (sprite.Opacity > (smoke ? kSmokeMinOpacity : 0.002f))
+			cloudUpload.push_back(sprite);
+	}
+	const uint32_t count = static_cast<uint32_t>(cloudUpload.size());
+	debug.cloudSprites = count;
+	if (count == 0)
+		return;
+
+	auto context = globals::d3d::context;
+	auto renderer = globals::game::renderer;
+	if (!context || !renderer)
+		return;
+	auto& runtimeData = renderer->GetRuntimeData();
+	auto mainTarget = runtimeData.renderTargets[globals::deferred->forwardRenderTargets[0]];
+	auto shadowMask = runtimeData.renderTargets[RE::RENDER_TARGET::kSHADOW_MASK];
+	auto sceneDepth = Util::GetCurrentSceneDepthSRV(false);
+	if (!mainTarget.RTV || !sceneDepth)
+		return;
+
+	PipelineBackup backup;
+	backup.Save(context);
+	auto profiler = globals::profiler;
+	profiler->BeginPass("ParticleSim::Clouds");
+
+	D3D11_MAPPED_SUBRESOURCE mapped{};
+	DX::ThrowIfFailed(context->Map(cloudBuffer->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
+	memcpy_s(mapped.pData, sizeof(CloudSprite) * kMaxCloudSprites, cloudUpload.data(), sizeof(CloudSprite) * count);
+	context->Unmap(cloudBuffer->resource.get(), 0);
+
+	D3D11_TEXTURE2D_DESC textureDesc{};
+	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
+	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(textureDesc.Width), static_cast<float>(textureDesc.Height) });
+	auto frameData = BuildFrameData(0.0f, 0);
+	frameData.RenderHeight = resolution.y;
+	frameConstants->Update(frameData);
+
+	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
+	context->RSSetViewports(1, &viewport);
+	context->OMSetDepthStencilState(depthStencilState.get(), 0);
+	context->RSSetState(rasterizerState.get());
+	context->IASetInputLayout(nullptr);
+	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+
+	ID3D11Buffer* frameBuffer = frameConstants->CB();
+	ID3D11Buffer* perFrame = *globals::game::perFrame.get();
+	ID3D11Buffer* sharedBuffers[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
+	ID3D11ShaderResourceView* spriteSRV = cloudBuffer->srv.get();
+	context->VSSetConstantBuffers(0, 1, &frameBuffer);
+	context->VSSetConstantBuffers(12, 1, &perFrame);
+	context->VSSetShaderResources(0, 1, &spriteSRV);
+	context->VSSetShader(cloudVS.get(), nullptr, 0);
+
+	ID3D11ShaderResourceView* pixelResources[kPSResourceSlots] = { sceneDepth, REX::W32::AsReal(shadowMask.SRV), cloudSheet.get(), mistTile.get(), nullptr, globals::state->GetBlueNoiseSRV() };
+	ID3D11SamplerState* pixelSamplers[kPSSamplerSlots] = { linearSampler.get(), cloudSampler.get(), mistSampler.get() };
+	context->PSSetConstantBuffers(0, 1, &frameBuffer);
+	context->PSSetConstantBuffers(5, 2, sharedBuffers);
+	context->PSSetConstantBuffers(12, 1, &perFrame);
+	context->PSSetShaderResources(0, kPSResourceSlots, pixelResources);
+	context->PSSetSamplers(0, kPSSamplerSlots, pixelSamplers);
+	context->PSSetShader(cloudPS.get(), nullptr, 0);
+
+	if (wboitFrame) {
+		frameData.FrameFlags |= kFrameFlagFrontPass;
+		frameConstants->Update(frameData);
+		ID3D11RenderTargetView* frontTarget = wboitFront->rtv.get();
+		context->OMSetRenderTargets(1, &frontTarget, nullptr);
+		context->OMSetBlendState(frontBlendState.get(), nullptr, 0xFFFFFFFF);
+		context->DrawInstanced(4, count * 3, 0, 0);
+
+		frameData.FrameFlags &= ~kFrameFlagFrontPass;
+		frameConstants->Update(frameData);
+		ID3D11ShaderResourceView* frontView = wboitFront->srv.get();
+		BindParticleTargets(context, REX::W32::AsReal(mainTarget.RTV));
+		context->PSSetShaderResources(4, 1, &frontView);
+	} else {
+		BindParticleTargets(context, REX::W32::AsReal(mainTarget.RTV));
+	}
+
+	context->DrawInstanced(4, count * 3, 0, 0);
+
+	profiler->EndPass();
+	backup.Restore(context);
 }
 
 void ParticleSim::BuildBirdEvents(const RE::NiPoint3& a_cameraPosition, float a_deltaTime, float a_activity, float a_cameraYaw)
@@ -2898,6 +3883,8 @@ void ParticleSim::BuildEvents(const RE::NiPoint3& a_cameraPosition)
 ParticleSim::FrameData ParticleSim::BuildFrameData(float a_deltaTime, uint32_t a_eventCount) const
 {
 	FrameData data{};
+	if (wboitFrame)
+		data.FrameFlags |= kFrameFlagWBOIT;
 
 	auto& wetnessEffects = globals::features::wetnessEffects;
 	if (settings.UseWetnessEffects && wetnessEffects.loaded && wetnessEffects.settings.EnableWetnessEffects)
@@ -2960,7 +3947,7 @@ ParticleSim::FrameData ParticleSim::BuildFrameData(float a_deltaTime, uint32_t a
 		data.Movers[i * 2] = { mover.position.x, mover.position.y, mover.position.z, mover.radius };
 		data.Movers[i * 2 + 1] = { mover.velocity.x, mover.velocity.y, mover.velocity.z, mover.height };
 	}
-	data.FireflyParams = { settings.FireflyBrightness, 0.0f, 0.0f, 0.0f };
+	data.FireflyParams = { settings.FireflyBrightness, settings.EmberBrightness, 0.0f, 0.0f };
 
 	if (settings.ForceIntensity > 0.0f && !forces.empty()) {
 		std::array<const ForceField*, kMaxForceSources> nearest{};
@@ -2982,9 +3969,9 @@ ParticleSim::FrameData ParticleSim::BuildFrameData(float a_deltaTime, uint32_t a
 		data.ForceParams.x = static_cast<float>(count);
 	}
 
-	if (auto sky = globals::game::sky; sky && !(data.FrameFlags & kFrameFlagInterior)) {
-		const float windSpeed = std::clamp(sky->windSpeed, 0.0f, 1.0f) * 60.0f;
-		data.Wind = { std::cos(sky->windAngle) * windSpeed, std::sin(sky->windAngle) * windSpeed };
+	if (globals::game::sky && !(data.FrameFlags & kFrameFlagInterior)) {
+		const auto& ambientWind = Wind::Get();
+		data.Wind = { ambientWind.direction.x * ambientWind.speed * 60.0f, ambientWind.direction.y * ambientWind.speed * 60.0f };
 	}
 
 	return data;
@@ -3007,6 +3994,21 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 		clearRequested = true;
 		StopWaterDye();
 		hasLastCamera = false;
+		if (cloudStaticsHidden)
+			SetCloudStaticsHidden(false);
+		smokeActive = false;
+		smokePuffs.clear();
+		if (!smokeHiddenRefs.empty())
+			UnhideAllFireSmoke();
+		settlingRefs.clear();
+		{
+			std::scoped_lock loadedLock(loadedRefMutex);
+			loadedRefs.clear();
+			loadedCloudRefs.clear();
+		}
+		wboitAccumulation.reset();
+		wboitRevealage.reset();
+		wboitFront.reset();
 		return;
 	}
 
@@ -3026,6 +4028,13 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 
 	if (!particleBuffer || !eventBuffer || !frameConstants)
 		return;
+
+	wboitFrame = PrepareWBOIT();
+	wboitDrawn = false;
+	if (wboitFrame) {
+		const FLOAT noFront[4] = { kNoFrontDepth, kNoFrontDepth, kNoFrontDepth, kNoFrontDepth };
+		globals::d3d::context->ClearRenderTargetView(wboitFront->rtv.get(), noFront);
+	}
 
 	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
 	const float deltaTime = paused ? 0.0f : std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxDeltaTime);
@@ -3074,6 +4083,45 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 	lastCameraPosition = cameraPosition;
 	hasLastCamera = true;
 
+	debug.cloudSprites = 0;
+	const bool cloudShaders = cloudSheet && (settings.MountainClouds || settings.RiverMist > 0.0f || settings.FireSmoke > 0.0f) && PrepareCloudShaders();
+	const bool cloudsWanted = cloudShaders && settings.MountainClouds;
+	smokeActive = cloudShaders && settings.FireSmoke > 0.0f && !Util::IsInterior();
+	if (clear || !cloudShaders || Util::IsInterior())
+		mistPatches.clear();
+	if (clear || !smokeActive)
+		smokePuffs.clear();
+	if (!smokeActive && !smokeHiddenRefs.empty())
+		UnhideAllFireSmoke();
+	if (const auto* world = globals::game::player ? globals::game::player->GetWorldspace() : nullptr; world && world != cloudWorld) {
+		cloudAnchors.clear();
+		cloudWorld = world;
+		cloudSpritesDirty = true;
+		cloudFullScanPending = true;
+	}
+	HideLoadedRefs(cameraPosition, cloudsWanted && !Util::IsInterior());
+	if (cloudShaders && !Util::IsInterior()) {
+		if (cloudsWanted) {
+			cloudScanTimer += RE::GetSecondsSinceLastFrame();
+			if (cloudScanTimer >= kCloudScanInterval || cloudFullScanPending) {
+				cloudScanTimer = 0.0f;
+				ScanClouds();
+			}
+		}
+		UpdateRiverMist(cameraPosition, deltaTime);
+		if (smokeActive)
+			UpdateSmoke(cameraPosition, deltaTime);
+		if (!globals::game::ui || !globals::game::ui->IsMenuOpen(RE::MapMenu::MENU_NAME))
+			RenderClouds(cameraPosition);
+	}
+	if (!cloudsWanted && cloudStaticsHidden) {
+		SetCloudStaticsHidden(false);
+		cloudFullScanPending = true;
+	}
+	debug.cloudAnchors = static_cast<uint32_t>(cloudAnchors.size());
+	debug.mistPatches = static_cast<uint32_t>(mistPatches.size());
+	debug.smokePuffs = static_cast<uint32_t>(smokePuffs.size());
+
 	GatherNearbyActors(cameraPosition);
 	BuildEvents(cameraPosition);
 	BuildHitEvents(cameraPosition, deltaTime);
@@ -3099,7 +4147,145 @@ void ParticleSim::Render(RE::BSShaderAccumulator* a_accumulator)
 	const bool active = !frameEvents.empty() || leavesAlive || simulationTime < dyeEndTime || (simulationTime - lastSpawnTime) < kMaxParticleLifetime * std::max(settings.Lifetime, 0.1f) + 0.5f;
 	if (active || clear)
 		Dispatch(deltaTime, clear);
+	if (wboitDrawn)
+		CompositeWBOIT();
 	nearbyActors.clear();
+}
+
+bool ParticleSim::PrepareWBOIT()
+{
+	if (!settings.OrderIndependentBlending) {
+		wboitAccumulation.reset();
+		wboitRevealage.reset();
+		wboitFront.reset();
+		return false;
+	}
+	if (wboitCreateFailed || !wboitBlendState || !compositeBlendState || !frontBlendState)
+		return false;
+	if ((!compositeVS || !compositePS) && !compositeCompileFailed) {
+		compositeVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\WBOITComposite.hlsl", {}, "vs_5_0", "VSMain")));
+		compositePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\ParticleSim\\WBOITComposite.hlsl", {}, "ps_5_0", "PSMain")));
+		compositeCompileFailed = !compositeVS || !compositePS;
+	}
+	if (compositeCompileFailed)
+		return false;
+
+	auto renderer = globals::game::renderer;
+	if (!renderer)
+		return false;
+	auto mainTarget = renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]];
+	if (!mainTarget.texture)
+		return false;
+	D3D11_TEXTURE2D_DESC mainDesc{};
+	REX::W32::AsReal(mainTarget.texture)->GetDesc(&mainDesc);
+	if (wboitAccumulation && wboitRevealage && wboitFront && wboitAccumulation->desc.Width == mainDesc.Width && wboitAccumulation->desc.Height == mainDesc.Height)
+		return true;
+
+	wboitAccumulation.reset();
+	wboitRevealage.reset();
+	wboitFront.reset();
+	try {
+		D3D11_TEXTURE2D_DESC desc{};
+		desc.Width = mainDesc.Width;
+		desc.Height = mainDesc.Height;
+		desc.MipLevels = 1;
+		desc.ArraySize = 1;
+		desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		desc.SampleDesc.Count = 1;
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = desc.Format;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		srvDesc.Texture2D.MipLevels = 1;
+		D3D11_RENDER_TARGET_VIEW_DESC rtvDesc{};
+		rtvDesc.Format = desc.Format;
+		rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+
+		wboitAccumulation = eastl::make_unique<Texture2D>(desc, "ParticleSim::Accumulation");
+		wboitAccumulation->CreateSRV(srvDesc);
+		wboitAccumulation->CreateRTV(rtvDesc);
+		wboitRevealage = eastl::make_unique<Texture2D>(desc, "ParticleSim::Revealage");
+		wboitRevealage->CreateSRV(srvDesc);
+		wboitRevealage->CreateRTV(rtvDesc);
+
+		desc.Format = DXGI_FORMAT_R32_FLOAT;
+		srvDesc.Format = desc.Format;
+		rtvDesc.Format = desc.Format;
+		wboitFront = eastl::make_unique<Texture2D>(desc, "ParticleSim::FrontDepth");
+		wboitFront->CreateSRV(srvDesc);
+		wboitFront->CreateRTV(rtvDesc);
+	} catch (...) {
+		logger::warn("[ParticleSim] Could not create the order-independent blending targets; clouds and particles fall back to sorted blending");
+		wboitAccumulation.reset();
+		wboitRevealage.reset();
+		wboitFront.reset();
+		wboitCreateFailed = true;
+		return false;
+	}
+	return true;
+}
+
+void ParticleSim::BindParticleTargets(ID3D11DeviceContext* a_context, ID3D11RenderTargetView* a_mainTarget)
+{
+	if (wboitFrame) {
+		ID3D11RenderTargetView* targets[2] = { wboitAccumulation->rtv.get(), wboitRevealage->rtv.get() };
+		if (!wboitDrawn) {
+			const FLOAT accumulationClear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+			const FLOAT revealageClear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+			a_context->ClearRenderTargetView(targets[0], accumulationClear);
+			a_context->ClearRenderTargetView(targets[1], revealageClear);
+			wboitDrawn = true;
+		}
+		a_context->OMSetRenderTargets(2, targets, nullptr);
+		a_context->OMSetBlendState(wboitBlendState.get(), nullptr, 0xFFFFFFFF);
+		return;
+	}
+	a_context->OMSetRenderTargets(1, &a_mainTarget, nullptr);
+	a_context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
+}
+
+void ParticleSim::CompositeWBOIT()
+{
+	wboitDrawn = false;
+	auto context = globals::d3d::context;
+	auto renderer = globals::game::renderer;
+	if (!context || !renderer || !wboitAccumulation || !wboitRevealage)
+		return;
+	auto mainTarget = renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]];
+	if (!mainTarget.RTV || !mainTarget.texture)
+		return;
+
+	PipelineBackup backup;
+	backup.Save(context);
+	auto profiler = globals::profiler;
+	profiler->BeginPass("ParticleSim::Composite");
+
+	D3D11_TEXTURE2D_DESC textureDesc{};
+	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
+	const float2 resolution = Util::ConvertToDynamic(float2{ static_cast<float>(textureDesc.Width), static_cast<float>(textureDesc.Height) });
+	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
+	context->RSSetViewports(1, &viewport);
+
+	ID3D11RenderTargetView* renderTarget = REX::W32::AsReal(mainTarget.RTV);
+	context->OMSetRenderTargets(1, &renderTarget, nullptr);
+	context->OMSetBlendState(compositeBlendState.get(), nullptr, 0xFFFFFFFF);
+	context->OMSetDepthStencilState(depthStencilState.get(), 0);
+	context->RSSetState(rasterizerState.get());
+	context->IASetInputLayout(nullptr);
+	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	context->VSSetShader(compositeVS.get(), nullptr, 0);
+	context->PSSetShader(compositePS.get(), nullptr, 0);
+	ID3D11ShaderResourceView* views[2] = { wboitAccumulation->srv.get(), wboitRevealage->srv.get() };
+	context->PSSetShaderResources(0, 2, views);
+
+	context->Draw(3, 0);
+
+	ID3D11ShaderResourceView* nullViews[2] = {};
+	context->PSSetShaderResources(0, 2, nullViews);
+	profiler->EndPass();
+	backup.Restore(context);
 }
 
 void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
@@ -3169,6 +4355,7 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 	frameData.SurfaceMasks[0] = static_cast<uint32_t>(SnowDeformation::kBlanketTexels - 1);
 	frameData.SurfaceMasks[1] = SnowDeformation::kTexels - 1;
 	frameData.WadeCounts = { kWadePowder, kWadeClods };
+	frameData.FireflyParams.z = static_cast<float>(UploadSmokeOccluders(context));
 	frameConstants->Update(frameData);
 
 	if (eventCount > 0) {
@@ -3226,21 +4413,19 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
 	context->RSSetViewports(1, &viewport);
 
-	ID3D11RenderTargetView* renderTarget = REX::W32::AsReal(mainTarget.RTV);
-	context->OMSetRenderTargets(1, &renderTarget, nullptr);
-	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
+	BindParticleTargets(context, REX::W32::AsReal(mainTarget.RTV));
 	context->OMSetDepthStencilState(depthStencilState.get(), 0);
 	context->RSSetState(rasterizerState.get());
 	context->IASetInputLayout(nullptr);
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 
-	ID3D11ShaderResourceView* particleSRV = particleBuffer->srv.get();
+	ID3D11ShaderResourceView* vertexResources[kVSResourceSlots] = { particleBuffer->srv.get(), smokeOccluderBuffer ? smokeOccluderBuffer->srv.get() : nullptr };
 	context->VSSetConstantBuffers(0, 1, &frameBuffer);
 	context->VSSetConstantBuffers(12, 1, &perFrame);
-	context->VSSetShaderResources(0, 1, &particleSRV);
+	context->VSSetShaderResources(0, kVSResourceSlots, vertexResources);
 	context->VSSetShader(vertexShader, nullptr, 0);
 
-	ID3D11ShaderResourceView* pixelResources[kPSResourceSlots] = { sceneDepth, REX::W32::AsReal(shadowMask.SRV) };
+	ID3D11ShaderResourceView* pixelResources[kPSResourceSlots] = { sceneDepth, REX::W32::AsReal(shadowMask.SRV), nullptr, nullptr, wboitFrame ? wboitFront->srv.get() : nullptr };
 	ID3D11SamplerState* pixelSamplers[kPSSamplerSlots] = { sampler };
 	context->PSSetConstantBuffers(0, 1, &frameBuffer);
 	context->PSSetConstantBuffers(5, 2, sharedBuffers);
@@ -3252,6 +4437,18 @@ void ParticleSim::Dispatch(float a_deltaTime, bool a_clear)
 	context->DrawInstanced(4, kMaxBuffered, 0, 0);
 
 	profiler->EndPass();
+
+	if (wboitFrame) {
+		CompositeWBOIT();
+		profiler->BeginPass("ParticleSim::Solid");
+		frameData.FrameFlags = (frameData.FrameFlags & ~kFrameFlagWBOIT) | kFrameFlagSolidPass;
+		frameConstants->Update(frameData);
+		ID3D11RenderTargetView* renderTarget = REX::W32::AsReal(mainTarget.RTV);
+		context->OMSetRenderTargets(1, &renderTarget, nullptr);
+		context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
+		context->DrawInstanced(4, kMaxBuffered, 0, 0);
+		profiler->EndPass();
+	}
 
 	backup.Restore(context);
 	debug.renderedFrames++;
@@ -3266,40 +4463,33 @@ void ParticleSim::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("max_distance_tooltip"), "Footsteps, breath and hits further than this from the camera (in game units) spawn nothing."));
 
-	if (ImGui::TreeNodeEx(T(TKEY("surfaces"), "Surfaces"), ImGuiTreeNodeFlags_DefaultOpen)) {
+	ImGui::Spacing();
+	if (!ImGui::BeginTabBar("##ParticleSimTabs"))  // i18n-ignore: tab bar id
+		return;
+
+	if (ImGui::BeginTabItem(T(TKEY("tab_footsteps"), "Footsteps"))) {
 		ImGui::SliderFloat(T(TKEY("dust_intensity"), "Dust and Dirt"), &settings.DustIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T(TKEY("snow_intensity"), "Snow"), &settings.SnowIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T(TKEY("splash_intensity"), "Splashes"), &settings.SplashIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-
 		ImGui::BeginDisabled(!globals::features::snowDeformation.loaded);
 		ImGui::SliderFloat(T(TKEY("wade_intensity"), "Snow Wading"), &settings.WadeIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::EndDisabled();
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("wade_intensity_tooltip"), "Snow poofs from legs ploughing through the Snow Deformation blanket. 0 turns them off."));
-
-		ImGui::SliderFloat(T(TKEY("breath_intensity"), "Cold Breath"), &settings.BreathIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextWrapped("%s", T(TKEY("breath_intensity_tooltip"), "Visible breath outdoors in snowy weather, on snow and above the Snow Cover snow line. Undead, daedra, automatons and vampires don't breathe. 0 turns it off."));
-
-		ImGui::SliderFloat(T(TKEY("snow_drift_intensity"), "Blowing Snow"), &settings.SnowDriftIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextWrapped("%s", T(TKEY("snow_drift_intensity_tooltip"), "Faint wisps of snow carried low by the wind over snowy ground, across frozen lakes from their banks, and over any ground while it snows. Calm weather has none. 0 turns it off."));
-
 		ImGui::BeginDisabled(!globals::features::snowCover.loaded);
 		ImGui::Checkbox(T(TKEY("use_snow_cover"), "Snow Cover Kicks Up Snow"), &settings.UseSnowCover);
 		ImGui::EndDisabled();
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("use_snow_cover_tooltip"), "Ground covered by Snow Cover snow behaves like snow, not just vanilla snow textures."));
-
 		ImGui::BeginDisabled(!globals::features::wetnessEffects.loaded);
 		ImGui::Checkbox(T(TKEY("use_wetness_effects"), "Rain Puddles Splash"), &settings.UseWetnessEffects);
 		ImGui::EndDisabled();
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("use_wetness_effects_tooltip"), "Splashes follow Wetness Effects puddles and rain wetness. Wet ground also stops dust."));
-		ImGui::TreePop();
+		ImGui::EndTabItem();
 	}
 
-	if (ImGui::TreeNodeEx(T(TKEY("leaves"), "Leaves"), ImGuiTreeNodeFlags_DefaultOpen)) {
+	if (ImGui::BeginTabItem(T(TKEY("tab_foliage"), "Foliage"))) {
 		ImGui::SliderFloat(T(TKEY("leaf_intensity"), "Leaf Amount"), &settings.LeafIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("leaf_intensity_tooltip"), "Leaves kicked up per step on leafy forest floors: autumn leaves on Riften's forest textures, pine needles on pine forest floors, green leaves on other leafy ground. 0 turns them off."));
@@ -3319,13 +4509,16 @@ void ParticleSim::DrawSettings()
 		ImGui::SliderFloat(T(TKEY("seed_puff_intensity"), "Seed Puffs"), &settings.SeedPuffIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("seed_puff_intensity_tooltip"), "Seed puffs floating on the breeze over grassland, more in wind. Rain and snow stop them. 0 turns them off."));
+		ImGui::SliderFloat(T(TKEY("pollen_intensity"), "Pollen"), &settings.PollenIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("pollen_intensity_tooltip"), "Pollen drifting over grass and meadows on dry days from spring to autumn, catching the light when the sun is behind it. 0 turns it off."));
 		ImGui::SliderFloat(T(TKEY("ambient_distance"), "Ambient Distance"), &settings.AmbientDistance, 200.0f, 3000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("ambient_distance_tooltip"), "How far from the camera (in game units) falling leaves, seed puffs and fireflies appear. More are spawned the further it reaches, so the density stays about the same."));
-		ImGui::TreePop();
+		ImGui::EndTabItem();
 	}
 
-	if (ImGui::TreeNodeEx(T(TKEY("fireflies"), "Fireflies"), ImGuiTreeNodeFlags_DefaultOpen)) {
+	if (ImGui::BeginTabItem(T(TKEY("tab_wildlife"), "Wildlife"))) {
 		ImGui::SliderFloat(T(TKEY("firefly_intensity"), "Firefly Amount"), &settings.FireflyIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("firefly_intensity_tooltip"), "Fireflies drifting and blinking over grass and forest floors from dusk to dawn. Rain, snow, snowy ground and strong wind keep them away. 0 turns them off."));
@@ -3333,29 +4526,6 @@ void ParticleSim::DrawSettings()
 		ImGui::Checkbox(T(TKEY("fireflies_warm_months"), "Warm Months Only"), &settings.FirefliesWarmMonthsOnly);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("fireflies_warm_months_tooltip"), "Fireflies only from Rain's Hand to Hearthfire, fewer in the months either side, none in winter."));
-		ImGui::TreePop();
-	}
-
-	if (ImGui::TreeNodeEx(T(TKEY("combat"), "Combat"), ImGuiTreeNodeFlags_DefaultOpen)) {
-		ImGui::Checkbox(T(TKEY("blood_in_water"), "Blood Dyes Water"), &settings.BloodInWater);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextWrapped("%s", T(TKEY("blood_in_water_tooltip"), "A wound struck on someone standing in water, and a body that dies in it, colours the water. The colour spreads, drifts with the current where the water flows, and fades within a minute or two. Spiders and chaurus bleed green."));
-		ImGui::Checkbox(T(TKEY("undead_bleed"), "Undead Bleed"), &settings.UndeadBleed);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextWrapped("%s", T(TKEY("undead_bleed_tooltip"), "Draugr and other undead creatures bleed when struck. Skeletons, ghosts and dwarven machines never do; vampires always do."));
-		ImGui::SliderFloat(T(TKEY("force_intensity"), "Blast Waves"), &settings.ForceIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextWrapped("%s", T(TKEY("force_intensity_tooltip"), "Power attacks and shield bashes push the leaves, dust and insects around them, and blow landed leaves off the ground. 0 turns it off."));
-		ImGui::TreePop();
-	}
-
-	if (ImGui::TreeNodeEx(T(TKEY("wildlife"), "Wildlife"), ImGuiTreeNodeFlags_DefaultOpen)) {
-		ImGui::SliderFloat(T(TKEY("pollen_intensity"), "Pollen"), &settings.PollenIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextWrapped("%s", T(TKEY("pollen_intensity_tooltip"), "Pollen drifting over grass and meadows on dry days from spring to autumn, catching the light when the sun is behind it. 0 turns it off."));
-		ImGui::SliderFloat(T(TKEY("dust_mote_intensity"), "Dust Motes"), &settings.DustMoteIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextWrapped("%s", T(TKEY("dust_mote_intensity_tooltip"), "Dust hanging in the air indoors by day, seen only where shafts of sunlight from Interior Sun catch it. 0 turns it off."));
 		ImGui::SliderFloat(T(TKEY("insect_intensity"), "Gnat Swarms"), &settings.InsectIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("insect_intensity_tooltip"), "Small swarms of gnats hovering over water, shores and mud in the warm months, most of all around dawn and dusk. Rain, snow and wind keep them away. 0 turns them off."));
@@ -3374,18 +4544,74 @@ void ParticleSim::DrawSettings()
 		ImGui::SliderFloat(T(TKEY("bat_intensity"), "Bats at Dusk"), &settings.BatIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextWrapped("%s", T(TKEY("bat_intensity_tooltip"), "Small groups of bats flitting in erratic loops after sunset and before dawn, most of all near caves, ruins and lairs, fewer near towns. Few in winter; rain and wind keep them away. 0 turns them off."));
-		ImGui::SliderFloat(T(TKEY("ember_intensity"), "Fire Embers"), &settings.EmberIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextWrapped("%s", T(TKEY("ember_intensity_tooltip"), "Glowing embers rising from the flames of campfires, braziers and forges, with the odd crackle throwing out a shower of fast sparks. They cool from yellow to deep red as they climb and drift with the wind. Only ordinary fire sends them up, not magical or coloured flames. Fewer in rain. Needs Light Limit Fix. 0 turns them off."));
-		ImGui::TreePop();
+		ImGui::EndTabItem();
 	}
 
-	if (ImGui::TreeNodeEx(T(TKEY("appearance"), "Appearance"), ImGuiTreeNodeFlags_DefaultOpen)) {
+	if (ImGui::BeginTabItem(T(TKEY("tab_weather"), "Weather"))) {
+		ImGui::SliderFloat(T(TKEY("breath_intensity"), "Cold Breath"), &settings.BreathIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("breath_intensity_tooltip"), "Visible breath outdoors in snowy weather, on snow and above the Snow Cover snow line. Undead, daedra, automatons and vampires don't breathe. 0 turns it off."));
+		ImGui::SliderFloat(T(TKEY("snow_drift_intensity"), "Blowing Snow"), &settings.SnowDriftIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("snow_drift_intensity_tooltip"), "Faint wisps of snow carried low by the wind over snowy ground, across frozen lakes from their banks, and over any ground while it snows. Calm weather has none. 0 turns it off."));
+		ImGui::SliderFloat(T(TKEY("dust_mote_intensity"), "Dust Motes"), &settings.DustMoteIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("dust_mote_intensity_tooltip"), "Dust hanging in the air indoors by day, seen only where shafts of sunlight from Interior Sun catch it. 0 turns it off."));
+		ImGui::Checkbox(T(TKEY("mountain_clouds"), "Soft Mountain Clouds"), &settings.MountainClouds);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("mountain_clouds_tooltip"), "Replaces the flat cloud cards placed around mountain peaks with soft, lit, slowly drifting cloud sprites that blend into the terrain and fade when you walk into them. They stay visible once seen, even after their cells unload. Needs the vanilla cloud sheet texture: mods that blank it to hide the cards turn this off."));
+		ImGui::SliderFloat(T(TKEY("cloud_opacity"), "Cloud Opacity"), &settings.CloudOpacity, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderFloat(T(TKEY("cloud_distance"), "Cloud Distance"), &settings.CloudDistance, 10000.0f, 250000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("cloud_distance_tooltip"), "How far from the camera (in game units) mountain clouds are drawn. They fade out over the last quarter."));
+		ImGui::SliderFloat(T(TKEY("river_mist"), "Morning River Mist"), &settings.RiverMist, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("river_mist_tooltip"), "A thin band of mist lying on rivers and lakes around you from dawn until mid-morning, thinner in rain and blown away by strong wind. Not on frozen water. 0 turns it off."));
+		ImGui::EndTabItem();
+	}
+
+	if (ImGui::BeginTabItem(T(TKEY("tab_fire"), "Fire"))) {
+		ImGui::SliderFloat(T(TKEY("ember_intensity"), "Fire Embers"), &settings.EmberIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("ember_intensity_tooltip"), "Glowing embers rising from the flames of campfires, braziers and forges, with the odd crackle throwing out a shower of fast sparks. They cool from yellow to deep red as they climb and drift with the wind. Only fires on the Snow Cover fire list send them up, not magical or coloured flames. Fewer in rain. 0 turns them off."));
+		ImGui::SliderFloat(T(TKEY("ember_brightness"), "Ember Brightness"), &settings.EmberBrightness, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderFloat(T(TKEY("fire_brightness"), "Flame Brightness"), &settings.FireBrightness, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("fire_brightness_tooltip"), "Scales the flames of placed campfires, braziers, torches and forges: the fires on the Snow Cover fire list. Spells, magical and coloured flames are left alone."));
+		ImGui::SliderFloat(T(TKEY("fire_saturation"), "Flame Saturation"), &settings.FireSaturation, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::ColorEdit3(T(TKEY("fire_tint"), "Flame Tint"), &settings.FireTint.x);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("fire_tint_tooltip"), "Multiplies the colour of placed flames and embers. White leaves them as authored."));
+		ImGui::SliderFloat(T(TKEY("fire_smoke"), "Fire Smoke"), &settings.FireSmoke, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("fire_smoke_tooltip"), "Outdoors, replaces the smoke of placed fires with a lit column of smoke that rises, spreads and drifts with the wind, thicker in rain. Uses the cloud sheet, like the mountain clouds. 0 turns it off and brings back the fires' own smoke."));
+		ImGui::EndTabItem();
+	}
+
+	if (ImGui::BeginTabItem(T(TKEY("tab_combat"), "Combat"))) {
+		ImGui::Checkbox(T(TKEY("blood_in_water"), "Blood Dyes Water"), &settings.BloodInWater);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("blood_in_water_tooltip"), "A wound struck on someone standing in water, and a body that dies in it, colours the water. The colour spreads, drifts with the current where the water flows, and fades within a minute or two. Spiders and chaurus bleed green."));
+		ImGui::Checkbox(T(TKEY("undead_bleed"), "Undead Bleed"), &settings.UndeadBleed);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("undead_bleed_tooltip"), "Draugr and other undead creatures bleed when struck. Skeletons, ghosts and dwarven machines never do; vampires always do."));
+		ImGui::SliderFloat(T(TKEY("force_intensity"), "Blast Waves"), &settings.ForceIntensity, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("force_intensity_tooltip"), "Power attacks and shield bashes push the leaves, dust and insects around them, and blow landed leaves off the ground. 0 turns it off."));
+		ImGui::EndTabItem();
+	}
+
+	if (ImGui::BeginTabItem(T(TKEY("tab_appearance"), "Appearance"))) {
 		ImGui::SliderFloat(T(TKEY("particle_size"), "Particle Size"), &settings.ParticleSize, 0.25f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T(TKEY("lifetime"), "Lifetime"), &settings.Lifetime, 0.25f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat(T(TKEY("opacity"), "Opacity"), &settings.Opacity, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::TreePop();
+		ImGui::Checkbox(T(TKEY("order_independent_blending"), "Order-Independent Blending"), &settings.OrderIndependentBlending);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("order_independent_blending_tooltip"), "Blends clouds, mist, smoke and particles without sorting them, so dense fog no longer flickers as you move through it and dust mixes into fog by depth. Uses two screen-sized buffers. Off sorts clouds back to front instead."));
+		ImGui::EndTabItem();
 	}
+
+	ImGui::EndTabBar();
 }
 
 void ParticleSim::DrawDebugSection()
@@ -3442,6 +4668,9 @@ void ParticleSim::DrawDebugSection()
 	ImGui::Text(T(TKEY("bird_status"), "Bird flocks sent out this session: %u"), debug.birdFlocks);
 	ImGui::Text(T(TKEY("bat_status"), "Bat groups this session: %u"), debug.batFlocks);
 	ImGui::Text(T(TKEY("ember_status"), "Fires sending up embers: %u"), debug.emberSources);
+	ImGui::Text(T(TKEY("cloud_status"), "Mountain clouds: %u recorded, %u sprites drawn, sheet %s"), debug.cloudAnchors, debug.cloudSprites, cloudSheet ? T(TKEY("cloud_sheet_loaded"), "loaded") : T(TKEY("cloud_sheet_missing"), "missing or blank"));
+	ImGui::Text(T(TKEY("mist_status"), "River mist: %u patches, morning strength %.2f"), debug.mistPatches, mistMorning);
+	ImGui::Text(T(TKEY("smoke_status"), "Fire smoke: %u puffs from %u fires, %u fires' own smoke hidden, %u fire bases graded"), debug.smokePuffs, static_cast<uint32_t>(smokeSources.size()), static_cast<uint32_t>(smokeHiddenRefs.size()), fireBasesReady.load(std::memory_order_acquire) ? static_cast<uint32_t>(fireBaseIds.size()) : 0u);
 	ImGui::Text(T(TKEY("drift_status"), "Blowing snow per second: %u (wind %.2f)"), debug.driftLastSecond, debug.driftWind);
 	ImGui::Text("%s: %llu", T(TKEY("rendered_frames"), "Rendered frames"), debug.renderedFrames);
 }
@@ -3478,6 +4707,16 @@ void ParticleSim::LoadSettings(json& o_json)
 	sanitize(settings.BirdIntensity, defaults.BirdIntensity, 0.0f, 3.0f);
 	sanitize(settings.BatIntensity, defaults.BatIntensity, 0.0f, 3.0f);
 	sanitize(settings.EmberIntensity, defaults.EmberIntensity, 0.0f, 3.0f);
+	sanitize(settings.CloudOpacity, defaults.CloudOpacity, 0.0f, 2.0f);
+	sanitize(settings.CloudDistance, defaults.CloudDistance, 10000.0f, 250000.0f);
+	sanitize(settings.RiverMist, defaults.RiverMist, 0.0f, 2.0f);
+	sanitize(settings.EmberBrightness, defaults.EmberBrightness, 0.0f, 4.0f);
+	sanitize(settings.FireBrightness, defaults.FireBrightness, 0.0f, 4.0f);
+	sanitize(settings.FireSaturation, defaults.FireSaturation, 0.0f, 2.0f);
+	sanitize(settings.FireTint.x, 1.0f, 0.0f, 1.0f);
+	sanitize(settings.FireTint.y, 1.0f, 0.0f, 1.0f);
+	sanitize(settings.FireTint.z, 1.0f, 0.0f, 1.0f);
+	sanitize(settings.FireSmoke, defaults.FireSmoke, 0.0f, 2.0f);
 	sanitize(settings.ParticleSize, defaults.ParticleSize, 0.25f, 3.0f);
 	sanitize(settings.Lifetime, defaults.Lifetime, 0.25f, 2.0f);
 	sanitize(settings.Opacity, defaults.Opacity, 0.0f, 2.0f);

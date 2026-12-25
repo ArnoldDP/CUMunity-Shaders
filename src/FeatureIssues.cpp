@@ -105,7 +105,31 @@ namespace FeatureIssues
 								   .userMessage = "Footstep Particles is now Particle Simulation. Your settings carry over; remove the old FootstepParticles files.",
 								   .removedInVersion = { 2, 0, 0 },
 								   .modifiedShaderDirectory = false,
-								   .issueType = FeatureIssueInfo::IssueType::OBSOLETE } }
+								   .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+		{ "RainRefraction", { .shortName = "RainRefraction",
+								.displayName = "Rain Refraction",
+								.rejectionReason = "Renamed to Real Rain",
+								.replacementFeature = "RealRain",
+								.userMessage = "Rain Refraction is now Real Rain and your settings carry over. Remove the old Rain Refraction files.",
+								.removedInVersion = { 2, 1, 0 },
+								.modifiedShaderDirectory = false,
+								.issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+		{ "LandscapeSeams", { .shortName = "LandscapeSeams",
+								.displayName = "Landscape Seams",
+								.rejectionReason = "Replaced by the built-in landscape seams fix",
+								.replacementFeature = "",
+								.userMessage = "Landscape seam blending is now built into Bottled Shaders. Remove the old Landscape Seams files.",
+								.removedInVersion = { 2, 1, 0 },
+								.modifiedShaderDirectory = true,
+								.issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+		{ "DetailMaps", { .shortName = "DetailMaps",
+							.displayName = "Detail Maps",
+							.rejectionReason = "Removed",
+							.replacementFeature = "",
+							.userMessage = "Detail Maps has been removed. Remove the old Detail Maps files and the Detail Maps Pack.",
+							.removedInVersion = { 2, 1, 0 },
+							.modifiedShaderDirectory = true,
+							.issueType = FeatureIssueInfo::IssueType::OBSOLETE } }
 	};
 
 	const std::vector<FeatureIssueInfo>& GetFeatureIssues()

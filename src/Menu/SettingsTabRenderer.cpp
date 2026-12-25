@@ -604,6 +604,8 @@ namespace
 	}
 
 	bool g_fontsTabDrawn = false;
+	/// Set by RequestThemesTab until the Themes tab has been selected
+	bool g_themesTabRequested = false;
 
 	/** @brief Rebinding row; while the binding differs from its default, a reset button follows it. */
 	void KeybindingRow(const char* label, std::vector<InputCombo>& combo, const std::vector<InputCombo>& defaultCombo, bool& capturing, const char* id)
@@ -658,6 +660,11 @@ void SettingsTabRenderer::RenderThemeSaveNote()
 bool SettingsTabRenderer::IsThemeDirty()
 {
 	return themeDirty;
+}
+
+void SettingsTabRenderer::RequestThemesTab()
+{
+	g_themesTabRequested = true;
 }
 
 void SettingsTabRenderer::CheckThemeChanged(bool interacted)
@@ -844,7 +851,7 @@ void SettingsTabRenderer::RenderKeybindingsTab(SettingsState& state)
 void SettingsTabRenderer::RenderInterfaceTab()
 {
 	auto tabLabel = std::format("{}##{}", T("menu.settings.tab_interface", "Interface"), "GeneralInterfaceTab");
-	if (BeginTabItemWithFont(tabLabel.c_str(), Menu::FontRole::Heading)) {
+	if (BeginTabItemWithFont(tabLabel.c_str(), Menu::FontRole::Heading, g_themesTabRequested ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None)) {
 		if (Util::BeginPillTabBar("##tabs")) {
 			RenderBehaviorTab();
 			RenderThemesTab();
@@ -871,7 +878,8 @@ void SettingsTabRenderer::RenderBehaviorTab()
 void SettingsTabRenderer::RenderThemesTab()
 {
 	auto tabLabel = std::format("{}##{}", T("menu.settings.tab_themes", "Themes"), "InterfaceThemesTab");
-	if (BeginTabItemWithFont(tabLabel.c_str(), Menu::FontRole::Heading)) {
+	const auto flags = std::exchange(g_themesTabRequested, false) ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+	if (BeginTabItemWithFont(tabLabel.c_str(), Menu::FontRole::Heading, flags)) {
 		globals::menu->IgnoreSettingEditsThisFrame();
 		RenderThemeSaveNote();
 		RenderThemesSection();
@@ -932,7 +940,7 @@ void SettingsTabRenderer::RenderShadersSection()
 			Util::Text::Disabled("%s", T("menu.home.shaders_none", "No shaders compiled yet"));
 		} else {
 			ImGui::TextUnformatted(i18n->Format("menu.home.shaders_build_time",
-										   { { "time", shaderCache->GetShaderStatsString(true, true) } }, "Last build: {time}")
+										   { { "time", shaderCache->GetShaderStatsString(true) } }, "Last build: {time}")
 					.c_str());
 			ImGui::SameLine();
 			if (failed > 0)
@@ -1027,6 +1035,14 @@ void SettingsTabRenderer::RenderKeybindingsSection(SettingsState& state)
 		KeybindingRow(T("menu.settings.screenshot_key", "Screenshot Key:"), settings.ScreenshotKey, defaults.ScreenshotKey, state.settingScreenshotKey, "Change##Screenshot");
 	}
 
+	{
+		Util::SectionCard card("##KeysNeuralRendering", ICON_TI_SPARKLES, T("menu.settings.keys_neural_rendering", "Neural Rendering"));
+		KeybindingRow(T("menu.settings.neural_rendering_toggle_key", "Neural Rendering Toggle Key:"), settings.NeuralRenderingToggleKey, defaults.NeuralRenderingToggleKey, state.settingNeuralRenderingToggleKey, "Change##NeuralRenderingToggle");
+		KeybindingRow(T("menu.settings.neural_rendering_compare_key", "Neural Rendering Compare Screenshot Key:"), settings.NeuralRenderingCompareKey, defaults.NeuralRenderingCompareKey, state.settingNeuralRenderingCompareKey, "Change##NeuralRenderingCompare");
+		KeybindingRow(T("menu.settings.neural_rendering_scale_up_key", "Neural Rendering Scale Up Key:"), settings.NeuralRenderingScaleUpKey, defaults.NeuralRenderingScaleUpKey, state.settingNeuralRenderingScaleUpKey, "Change##NeuralRenderingScaleUp");
+		KeybindingRow(T("menu.settings.neural_rendering_scale_down_key", "Neural Rendering Scale Down Key:"), settings.NeuralRenderingScaleDownKey, defaults.NeuralRenderingScaleDownKey, state.settingNeuralRenderingScaleDownKey, "Change##NeuralRenderingScaleDown");
+	}
+
 	Util::SectionCard card("##KeysDebug", ICON_TI_FLASK, T("menu.settings.keys_debug", "Debug"));
 	KeybindingRow(T("menu.settings.effect_toggle_key", "Effect Toggle Key:"), settings.EffectToggleKey, defaults.EffectToggleKey, state.settingsEffectsToggle, "Change##EffectToggle");
 	KeybindingRow(T("menu.settings.effects11_toggle_key", "Effects 11 Toggle Key:"), settings.Effects11ToggleKey, defaults.Effects11ToggleKey, state.settingEffects11ToggleKey, "Change##Effects11Toggle");
@@ -1077,13 +1093,13 @@ void SettingsTabRenderer::RenderLanguageSection()
 {
 	auto* i18n = I18n::GetSingleton();
 	RenderLanguageCombo(T("menu.settings.language", "Language"));
+	Util::HoverTip(T("menu.settings.language_tooltip", "Select the display language for the Bottled Shaders interface."));
 	if (const int coverage = i18n->GetCoveragePercent(); coverage < 100) {
 		ImGui::TextDisabled("%s", i18n->Format("menu.settings.language_coverage",
 										  { { "percent", std::to_string(coverage) } },
 										  "Only {percent}% of the interface is translated in this language; the rest stays in English.")
 									  .c_str());
 	}
-	Util::HoverTip(T("menu.settings.language_tooltip", "Select the display language for the Bottled Shaders interface."));
 }
 
 void SettingsTabRenderer::RenderInterfaceOptions()
@@ -1666,7 +1682,7 @@ void SettingsTabRenderer::RenderFontsSection()
 			if (ImGui::BeginChild("##FontPreview", ImVec2(0.0f, 0.0f), ImGuiChildFlags_FrameStyle | ImGuiChildFlags_AutoResizeY)) {
 				MenuFonts::FontRoleGuard sampleFont(role);
 				ImGui::TextWrapped("%s", T("menu.settings.font_preview_sample", "The quick brown fox jumps over the lazy dog."));
-				ImGui::TextWrapped("%s", "0123456789 ABCDEFGHIJKLM abcdefghijklm");
+				ImGui::TextWrapped("%s", "0123456789 ABCDEFGHIJKLM abcdefghijklm");  // i18n-ignore: Latin glyph sample
 			}
 			ImGui::EndChild();
 			ImGui::PopStyleVar();

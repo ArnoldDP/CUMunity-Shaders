@@ -335,7 +335,8 @@ bool WaterCache::GenerateCaches()
 		buildProgress.Stop();
 
 		logger::info("[Unified Water] [Cache] Disk caches generated in {} ms  ({} / {} complete - {} failed)", buildProgress.ElapsedMs(), buildProgress.completed.load(), buildProgress.total.load(), buildProgress.failed.load());
-		if (!LoadCaches())
+		// A failed build leaves incomplete files; loading them would publish partial caches.
+		if (!HasBuildFailed() && !LoadCaches())
 			async.failed.store(true);
 		async.running.store(false);
 	});

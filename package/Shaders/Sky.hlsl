@@ -10,6 +10,10 @@
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 
+#if defined(ATMOSPHERIC_OPTICS)
+#	include "AtmosphericOptics/AtmosphericOptics.hlsli"
+#endif
+
 #if defined(PROCEDURAL_SUN)
 #	include "ProceduralSun/ProceduralSun.hlsli"
 
@@ -519,6 +523,16 @@ PS_OUTPUT main(PS_INPUT input)
 #				endif
 	psout.Color.xyz = skyGradientColor + skyScale;
 
+#				if defined(ATMOSPHERIC_OPTICS)
+	bool opticsInSky = AtmosphericOptics::Enabled();
+#					if defined(PHYSICAL_SKY)
+	// Off under Physical Sky
+	opticsInSky = opticsInSky && !SharedData::physSkyData.enabled;
+#					endif
+	[branch] if (opticsInSky)
+		psout.Color.xyz = AtmosphericOptics::ApplySky(psout.Color.xyz, normalize(input.WorldPosition.xyz));
+#				endif
+
 #				if defined(EFFECTS11)
 	[branch] if (SharedData::enbSettings.Enable && SharedData::enbSettings.FixBlackCrush) {
 		float3 additiveDither = max(psout.Color.xyz + noiseGrad * 0.1, 0.0);
@@ -534,6 +548,15 @@ PS_OUTPUT main(PS_INPUT input)
 
 #		elif defined(MOONMASK)
 	psout.Color.xyzw = baseColor;
+#			if defined(ATMOSPHERIC_OPTICS)
+	// The mask hides the stars behind a moon, so it also has to carry the halo glow drawn there
+	bool opticsInMask = AtmosphericOptics::Enabled();
+#				if defined(PHYSICAL_SKY)
+	opticsInMask = opticsInMask && !SharedData::physSkyData.enabled;
+#				endif
+	[branch] if (opticsInMask)
+		psout.Color.xyz = AtmosphericOptics::ApplySky(psout.Color.xyz, normalize(input.WorldPosition.xyz));
+#			endif
 
 	if (baseColor.w - AlphaTestRefRS.x < 0) {
 		discard;
@@ -604,6 +627,15 @@ PS_OUTPUT main(PS_INPUT input)
 			psout.Color.xyz = SkyScattering::ShadeCloud(cloudColor, cloudTextureAlpha, cloudTextureGray, cloudTextureBrightness, viewDirection, cloudScattering) + skyScale * min(SharedData::enbSettings.CloudsIntensity, 1.0);
 		}
 	}
+#			endif
+
+#			if defined(CLOUDS) && defined(ATMOSPHERIC_OPTICS)
+	bool opticsInClouds = AtmosphericOptics::Enabled();
+#				if defined(PHYSICAL_SKY)
+	opticsInClouds = opticsInClouds && !SharedData::physSkyData.enabled;
+#				endif
+	[branch] if (opticsInClouds)
+		psout.Color.xyz = AtmosphericOptics::ApplyClouds(psout.Color, normalize(input.WorldPosition.xyz));
 #			endif
 #		endif
 

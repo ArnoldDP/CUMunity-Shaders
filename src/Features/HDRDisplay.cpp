@@ -9,6 +9,7 @@
 #include "I18n/I18n.h"
 #include "LinearLighting.h"
 #include "Menu.h"
+#include "NightEye.h"
 #include "PostProcessing.h"
 #include "ScreenshotFeature.h"
 #include "ShaderCache.h"
@@ -244,6 +245,26 @@ namespace
 			globals::features::hdrDisplay.SetUIBuffer();
 			globals::features::cameraFX.DrawBeforeInterface();
 			func(a1);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	// While a menu pauses the game, post-processing renders once into kMENUBG and this copies it to kFRAMEBUFFER
+	// every frame. ApplyHDR composites over hdrTexture, so the copy has to land there.
+	struct HDR_MenuBackground_Draw
+	{
+		static void thunk()
+		{
+			auto& hdr = globals::features::hdrDisplay;
+			hdr.RedirectFramebuffer();
+			globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
+			func();
+			// The copy carries no Night Eye grade, so let it grade this frame when it draws into the same target.
+			const auto& framebuffer = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kFRAMEBUFFER];
+			if (globals::features::cameraFX.GetSceneTarget().rtv == REX::W32::AsReal(framebuffer.RTV))
+				globals::features::nightEye.MarkWorldPostProcessed();
+			hdr.RestoreFramebuffer();
+			globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -696,6 +717,7 @@ void HDRDisplay::PostPostLoad()
 		stl::write_thunk_call<HDR_Main_PostProcessing>(REL::RelocationID(100430, 107148).address() + REL::Relocate(0x1F0, 0x1E7));
 	}
 
+	stl::detour_thunk<HDR_MenuBackground_Draw>(REL::RelocationID(100412, 107130));
 	stl::detour_thunk<HDR_Movie_Draw>(REL::RelocationID(87907, 90279));
 }
 
@@ -1540,6 +1562,7 @@ void HDRDisplay::UpgradeLDRRenderTargets()
 	auto device = globals::d3d::device;
 
 	static const RE::RENDER_TARGETS::RENDER_TARGET ldrTargets[] = {
+		RE::RENDER_TARGETS::kMENUBG,
 		RE::RENDER_TARGETS::kLDR_DOWNSAMPLE0,
 		RE::RENDER_TARGETS::kLDR_BLURSWAP,
 		RE::RENDER_TARGETS::kBLURFULL_BUFFER,
@@ -1782,7 +1805,9 @@ HDRDisplay::HDRDataCB HDRDisplay::BuildHDRData() const
 
 	// Linear Lighting keeps the pipeline linear throughout.
 	// Without it, ISHDR gamma-encodes its output even in HDR mode.
-	const bool applyAutoHDR = globals::features::effects11.ReplacedTonemapperThisFrame();
+	// A freeze-frame menu keeps showing the last tonemapped frame without tonemapping again.
+	const auto& effects11 = globals::features::effects11;
+	const bool applyAutoHDR = effects11.ReplacedTonemapperThisFrame() || (effects11.TonemappedLastImage() && !isMainOrLoadingMenu);
 	bool isSceneLinear = globals::features::linearLighting.IsLinearLightingActive() && !applyAutoHDR && !isMainOrLoadingMenu && !globals::state->IsFlatWorldMapOpen();
 
 	float effectivePeakNits = static_cast<float>(applyAutoHDR ? std::min(settings.hdrPeakNits, kAutoHDRMaxNits) : settings.hdrPeakNits);

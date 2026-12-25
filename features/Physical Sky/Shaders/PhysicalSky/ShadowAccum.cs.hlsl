@@ -10,7 +10,8 @@
 #define PS_LINEAR_SHADOW_SAMPLER
 #define CLOUD_SHADOW_REGISTER t4
 #include "Common/FrameBuffer.hlsli"
-#include "Common/Random.hlsli"
+#define BLUE_NOISE_REGISTER t6
+#include "Common/BlueNoise/BlueNoise.hlsli"
 Texture3D<float> TexShadowVolume : register(t5);
 #include "PhysicalSky/Common.hlsli"
 
@@ -43,8 +44,7 @@ float TraceShadow(float2 pixelCenter, float depth, float jitter)
 	if (any(pxCoords >= frameDim))
 		return;
 
-	const uint2 seed = Random::pcg2d(tid);
-	const float jitter = Random::R2Modified(SharedData::FrameCountAlwaysActive, seed / 4294967295.f).x;
+	const float jitter = BlueNoise::Sample(tid, SharedData::FrameCountAlwaysActive);
 
 #if defined(HALF_RES)
 	const uint2 lastCoords = min(pxCoords + 1u, frameDim - 1u);

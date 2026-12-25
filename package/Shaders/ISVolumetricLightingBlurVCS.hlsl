@@ -10,6 +10,7 @@ RWTexture2D<float> OutVLTexture : register(u0);
 #	define TG_DIM 256
 #endif
 
+// Set by VolumetricLighting::BlurWindow. A DLL that doesn't set it sizes its dispatch for 12.
 #ifndef WINDOW
 #	define WINDOW 12
 #endif
@@ -26,8 +27,17 @@ cbuffer VLData : register(b1)
 	int2 screenSizeMin1;
 }
 
-static const int TapOffsets[9] = { -12, -9, -6, -3, 0, 3, 6, 9, 12 };
-static const float TapWeights[9] = { 0.0625, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.0625 };
+// The input carries ISApplyVolumetricLighting's 8x8 Bayer dither. Taps at even offsets all see
+// the same pixel parity, so its 2x2 checkerboard would pass through. With an odd spacing they land on
+// residues 0-3 mod 4 with equal total weight, which cancels the 2x2 and 4x4 Bayer levels in each
+// pass; only the faint 8x8 level remains. Five taps is the fewest a symmetric kernel can do it with.
+static const int TapSteps[5] = { -2, -1, 0, 1, 2 };
+static const float TapWeights[5] = { 0.125, 0.25, 0.25, 0.25, 0.125 };
+// Rows of the High quality VL volume, taps about one of its cells apart hide the depth slice pattern
+static const uint VolumeHeight = 192;
+static const uint MinTapSpacing = 5;
+// Largest odd spacing that keeps the outer taps inside the window
+static const uint MaxTapSpacing = (WINDOW / 2 - 1) | 1;
 // Relative linear-depth difference range over which a tap fades out, so rejection is the same near and far.
 static const float DepthRejectStart = 0.1;
 static const float DepthRejectEnd = 0.3;
@@ -53,13 +63,14 @@ groupshared float depth[TG_DIM];
 
 	if (base >= 0 && base < TG_DIM - WINDOW * 2 && all(int2(x, y) <= screenSizeMin1.xy)) {
 		float rcpCenterDepth = rcp(max(depthValue, 1e-4));
+		int tapSpacing = clamp((uint(screenSize.y) / VolumeHeight) | 1, MinTapSpacing, MaxTapSpacing);
 
 		// The center tap always has full weight, so weightSum is never zero.
 		float weightedSum = 0.0;
 		float weightSum = 0.0;
-		[unroll] for (uint i = 0; i < 9; i++)
+		[unroll] for (uint i = 0; i < 5; i++)
 		{
-			int tap = idx + TapOffsets[i];
+			int tap = idx + TapSteps[i] * tapSpacing;
 			float relativeDelta = abs(depth[tap] - depthValue) * rcpCenterDepth;
 			float weight = TapWeights[i] * (1.0 - smoothstep(DepthRejectStart, DepthRejectEnd, relativeDelta));
 			weightedSum += weight * vl[tap];

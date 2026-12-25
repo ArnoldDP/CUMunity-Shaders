@@ -4,7 +4,7 @@
 #include "Editor/Effects11Editor.h"
 #include "Features/Effects11.h"
 #include "Features/LinearLighting.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/ReverseZ.h"
 #include "Features/SkySync.h"
 #include "Globals.h"
@@ -162,8 +162,8 @@ void EffectManager::Apply()
 	// Overlays must be read before compiling, since #define values are taken from them while preprocessing
 	Overlays::Manager::GetSingleton().LoadFiles();
 	Overlays::Manager::GetSingleton().ClearCompiledDefines();
-	if (auto& rainRefraction = globals::features::rainRefraction; rainRefraction.loaded)
-		rainRefraction.LoadPresetRaindrops(PresetManager::GetSingleton().GetENBSeriesPath());
+	if (auto& realRain = globals::features::realRain; realRain.loaded)
+		realRain.LoadPresetRaindrops(PresetManager::GetSingleton().GetENBSeriesPath());
 
 	enbEffectPrePass.Apply();
 	enbDepthOfField.Apply();
@@ -390,9 +390,6 @@ void EffectManager::RegisterSettings()
 	settingManager.RegisterBoolSetting("Enable", "RAIN", true, false);
 	settingManager.RegisterTimeOfDaySetting("MotionStretch", "RAIN", 0.28f, 0.0f, 1.0f, 0.01f, true);
 	settingManager.RegisterTimeOfDaySetting("MotionTransparency", "RAIN", 0.1f, 0.0f, 1.0f, 0.01f, true);
-	settingManager.RegisterFloatSetting("RefractionFactor", "RAIN", 1.0f, -2.0f, 2.0f, 0.01f, false);
-	settingManager.RegisterTimeOfDaySetting("MotionBluriness", "RAIN", 0.0f, 0.0f, 1.0f, 0.01f, true);
-	settingManager.RegisterTimeOfDaySetting("Brightness", "RAIN", 1.0f, 0.0f, 10.0f, 0.01f, true);
 
 	settingManager.RegisterTimeOfDaySetting("Amount", "CLOUDSHADOWS", 0.5f, 0.0f, 4.0f, 0.01f, true);
 
@@ -465,7 +462,6 @@ void EffectManager::RegisterSettings()
 	ids.gammaCurve = settingManager.GetSettingID("GammaCurve", "COLORCORRECTION");
 
 	ids.enableRain = settingManager.GetSettingID("Enable", "RAIN");
-	ids.rainRefractionFactor = settingManager.GetSettingID("RefractionFactor", "RAIN");
 }
 
 void EffectManager::ExecuteEffect(EffectBase& a_effect, uint32_t enableSettingID)
@@ -630,6 +626,9 @@ void EffectManager::ExecutePrePassBeforeUpscaling()
 		prePassBeforeUpscalingFrame = globals::state->frameCount;
 	}
 	globals::profiler->EndPass();
+
+	// The common-variable update above converted pre-upscale depth; later effects must convert the upscaled depth.
+	standardDepthFrame = 0xFFFFFFFF;
 
 	stateBackup.Restore(context);
 	stateBackup.Release();

@@ -69,6 +69,11 @@
 #endif
 
 
+#ifndef CORTAO_CUSTOM_NOISE
+	#define CORTAO_CUSTOM_NOISE 0
+#endif
+
+
 #ifndef CORTAO_DEBUG_HOOKS
 	#define CORTAO_DEBUG_HOOKS 0
 #endif
@@ -86,6 +91,10 @@ cortao_uint cortao_samplePackedData(cortao_float2 texCoords, cortao_float mipmap
 
 #if CORTAO_BENT_NORMAL_LOOKUP_TABLE
 	cortao_half3 cortao_loadBentNormalLookupTable(cortao_uint rayBits);
+#endif
+
+#if CORTAO_CUSTOM_NOISE
+	cortao_float4 cortao_loadNoise(cortao_uint2 pixelCoords);
 #endif
 
 void cortao_writeResult(cortao_int2 pixelCoords, cortao_half occlusion, cortao_half3 bentNormal, cortao_half3x3 tangentSpaceTransform, cortao_uint rayBits);
@@ -383,11 +392,20 @@ void cortao_mainPass(cortao_uint2 pixelCoords, CORTAOMainPassParameters params) 
 
 	
 	//Setup a set of random variables used during the setup code
-	cortao_uint2 random = cortao_hash(cortao_seed(pixelCoords) + cortao_unpack16(params.randomSeed));
-	
-	cortao_float randomSampleRotation = cortao_float(random.x) * (cortao_float(CORTAO_PI2) / cortao_float(0xFFFFFFFFu));
-	cortao_float offsetDither = cortao_float(random.y) * (1.0 / cortao_float(0xFFFFFFFFu));
-	cortao_half randomTangentRotation = cortao_half(cortao_float(random.x ^ random.y ^ params.randomSeed) * (cortao_float(CORTAO_PI2) / cortao_float(0xFFFFFFFFu)));
+	#if CORTAO_CUSTOM_NOISE
+		cortao_float4 noise = cortao_loadNoise(pixelCoords);
+		cortao_float randomSampleRotation = noise.x * CORTAO_PI2;
+		cortao_float offsetDither = noise.y;
+		cortao_half randomTangentRotation = cortao_half(noise.z * CORTAO_PI2);
+		cortao_bool flipSpiral = noise.w < 0.5;
+	#else
+		cortao_uint2 random = cortao_hash(cortao_seed(pixelCoords) + cortao_unpack16(params.randomSeed));
+
+		cortao_float randomSampleRotation = cortao_float(random.x) * (cortao_float(CORTAO_PI2) / cortao_float(0xFFFFFFFFu));
+		cortao_float offsetDither = cortao_float(random.y) * (1.0 / cortao_float(0xFFFFFFFFu));
+		cortao_half randomTangentRotation = cortao_half(cortao_float(random.x ^ random.y ^ params.randomSeed) * (cortao_float(CORTAO_PI2) / cortao_float(0xFFFFFFFFu)));
+		cortao_bool flipSpiral = (random.x & 1u) == 0u;
+	#endif
 	cortao_float2 sampleRotation = cortao_float2(sin(randomSampleRotation), cos(randomSampleRotation));
 
 	
@@ -429,7 +447,7 @@ void cortao_mainPass(cortao_uint2 pixelCoords, CORTAOMainPassParameters params) 
 
 		//Randomly flip the right vector.
 		//This randomly switches between a clockwise and counter-clockwise sample pattern spiral, which cancels out some errors.
-		if((random.x & 1u) == 0u) 
+		if(flipSpiral)
 		{
 			right = -right;
 		}

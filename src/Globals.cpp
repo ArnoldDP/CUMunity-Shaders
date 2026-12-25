@@ -3,11 +3,11 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
+#include "Features/AtmosphericOptics.h"
 #include "Features/CSEditor.h"
 #include "Features/CameraFX.h"
 #include "Features/CapsuleShadows.h"
 #include "Features/CloudShadows.h"
-#include "Features/DetailMaps.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
@@ -28,13 +28,13 @@
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
-#include "Features/LandscapeSeams.h"
 #include "Features/LightBleedFix.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/NightEye.h"
 #include "Features/ParticleSim.h"
 #include "Features/PerformanceOverlay.h"
+#include "Features/NeuralRendering.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralLightning.h"
@@ -42,7 +42,7 @@
 #include "Features/ProceduralSun.h"
 #include "Features/RadianceCascades.h"
 #include "Features/RadianceReflections.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/Rainbows.h"
 #include "Features/RemoteControl.h"
 #include "Features/RenderDoc.h"
@@ -111,7 +111,7 @@ namespace globals
 		LightBleedFix lightBleedFix{};
 		InteriorSun interiorSun{};
 		PhysicalSky physicalSky{};
-		RainRefraction rainRefraction{};
+		RealRain realRain{};
 		RadianceCascades radianceCascades{};
 		RadianceReflections radianceReflections{};
 		ScreenSpaceShadows screenSpaceShadows{};
@@ -158,13 +158,13 @@ namespace globals
 		Rainbows rainbows{};
 		CameraFX cameraFX{};
 		CapsuleShadows capsuleShadows{};
+		NeuralRendering neuralRendering{};
 		HairBacklighting hairBacklighting{};
 		NightEye nightEye{};
 		FurShells furShells{};
-		DetailMaps detailMaps{};
-		LandscapeSeams landscapeSeams{};
 		SnowDeformation snowDeformation{};
 		SceneManager sceneManager{};
+		AtmosphericOptics atmosphericOptics{};
 
 		namespace llf
 		{

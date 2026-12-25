@@ -585,6 +585,15 @@ float3 GetLightingColor(float3 msPosition, float3 worldPosition, float2 screenPo
 	}
 #		endif
 
+#		if defined(SOFT) && defined(TEXTURE) && !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL) && !defined(MEMBRANE) && !defined(BLOOD) && !defined(PROJECTED_UV)
+	// Plain soft particles (smoke, steam) get no bounce light, so in shade they kept the sky's pure blue while the
+	// surfaces around them read neutral. Use only the ambient's brightness, as the unlit soft particle branch does.
+	{
+		const uint greyscaleFlags = Permutation::EffectFlags::GrayscaleToColor | Permutation::EffectFlags::GrayscaleToAlpha | Permutation::EffectFlags::IgnoreTexAlpha;
+		if ((Permutation::PixelShaderDescriptor & greyscaleFlags) == 0)
+			ambientColor = Color::RGBToLuminance(ambientColor).xxx;
+	}
+#		endif
 	float3 color = dirColor + ambientColor;
 
 #		if defined(LIGHT_LIMIT_FIX)
@@ -902,6 +911,13 @@ PS_OUTPUT main(PS_INPUT input)
 #	endif
 
 	baseColor = baseColorMul * baseColor;
+#	if defined(LIGHTING) && defined(SOFT) && defined(VC) && defined(TEXTURE) && !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL) && !defined(MEMBRANE) && !defined(BLOOD) && !defined(PROJECTED_UV)
+	// Lit smoke keeps a warm tint (near the fire), but its cool end tint (vanilla smoke ages to pale cyan) reads as
+	// blue in shade, so a cool tint becomes the grey of equal brightness.
+	if ((Permutation::PixelShaderDescriptor & (Permutation::EffectFlags::GrayscaleToColor | Permutation::EffectFlags::GrayscaleToAlpha | Permutation::EffectFlags::IgnoreTexAlpha)) == 0 &&
+		max(baseColor.y, baseColor.z) > baseColor.x)
+		baseColor.xyz = Color::RGBToLuminance(baseColor.xyz).xxx;
+#	endif
 	baseColor.w *= softMul;
 
 #	if defined(SOFT) && !(defined(FALLOFF) && defined(MULTBLEND))
@@ -1003,6 +1019,13 @@ PS_OUTPUT main(PS_INPUT input)
 		const float3 matchedFire = displayedLuminance > 1e-6 ? displayedFire * (Color::RGBToLuminance(baseColor.xyz) / displayedLuminance) : baseColor.xyz;
 		baseColor.xyz = lerp(baseColor.xyz, matchedFire, fireColorPreservation);
 	}
+#	if defined(ADDBLEND)
+	[branch] if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::PlacedFire)
+	{
+		const float fireLuminance = Color::RGBToLuminance(baseColor.xyz);
+		baseColor.xyz = max(lerp(fireLuminance.xxx, baseColor.xyz, SharedData::fireColorSettings.Saturation), 0.0) * SharedData::fireColorSettings.Tint.xyz * SharedData::fireColorSettings.Brightness;
+	}
+#	endif
 
 #	if defined(PHYSICAL_WATER)
 	// Rapids foam and water the flow simulation draws instead
@@ -1014,6 +1037,14 @@ PS_OUTPUT main(PS_INPUT input)
 	if (alpha * fogMul.w - AlphaTestRefRS < 0) {
 		discard;
 	}
+
+#		if !defined(DEFERRED)
+	// Blends to nothing, so skip the lighting. Returning instead of discarding keeps any depth write.
+	[branch] if (alpha == 0.0 && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SourceAlphaBlend))
+	{
+		return psout;
+	}
+#		endif
 #	endif
 
 	float3 viewPosition = mul(FrameBuffer::CameraView, float4(input.WorldPosition.xyz, 1)).xyz;
@@ -1169,64 +1200,88 @@ PS_OUTPUT main(PS_INPUT input)
 #		else
 		blendedColor = ColorManagement::SceneColor::ScaleAndAddLinear(lightColor, medium.transmittance, medium.luminance);
 #		endif
+#		if defined(NIGHT_EYE) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
+		[branch] if (NightEye::HasEyeshine())
+		{
+			const float3 eyeshine = NightEye::GetEyeshine() * saturate(Color::RGBToLuminance(baseTexColor.xyz)) * saturate(alpha);
+			blendedColor += ColorManagement::SceneColor::ScaleByLinear(eyeshine, medium.transmittance);
+		}
+#		endif
 	} else
 #	endif
 	{
+#	if defined(DEFERRED) && defined(MEMBRANE) && !defined(ADDBLEND)
+		// ISSAOComposite fogs deferred output only while PostWaterComposite is off. With it on, Lighting
+		// applies the view medium itself and nothing fogs Effect output, so the membrane keeps its own fog.
+		// With it off, fogging each overlapping membrane on top of the composite compounds the fog into
+		// bright streaks.
+		const bool applyFog = SharedData::PostWaterComposite != 0;
+		if (!applyFog)
+			fogMul.xyz = 1.0;
+#	else
+		const bool applyFog = true;
+#	endif
 #	if !defined(MOTIONVECTORS_NORMALS)
-		float fogFactor = input.FogParam.w;
-		float3 fogColor = input.FogParam.xyz;
+		float fogFactor = 0;
+#		if defined(EXP_HEIGHT_FOG)
+		float vanillaFogFactor = 0;
+		float expFogFactor = 0;
+#		endif
+		if (applyFog) {
+			fogFactor = input.FogParam.w;
+			float3 fogColor = input.FogParam.xyz;
 #		if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL) {
-		fogColor = ImageBasedLighting::GetFogIBLColor(fogColor, input.WorldPosition.xyz);
-	}
+			if (SharedData::iblSettings.EnableIBL) {
+				fogColor = ImageBasedLighting::GetFogIBLColor(fogColor, input.WorldPosition.xyz);
+			}
 #		endif
 #		if defined(EXP_HEIGHT_FOG)
-	float vanillaFogFactor = fogFactor;
-	float3 vanillaFogColor = fogColor;
-	float expFogFactor = 0;
-	if (SharedData::exponentialHeightFogSettings.enabled) {
-		const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
-		float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFogInternal(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz, fogColor, true, float4(input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy, input.Position.z, 1), !inReflection);
-		expFogFactor = exponentialHeightFog.w;
-		fogColor = exponentialHeightFog.xyz;
-		fogFactor = exponentialHeightFog.w;
+			vanillaFogFactor = fogFactor;
+			float3 vanillaFogColor = fogColor;
+			if (SharedData::exponentialHeightFogSettings.enabled) {
+				const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
+				float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFogInternal(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz, fogColor, true, float4(input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy, input.Position.z, 1), !inReflection);
+				expFogFactor = exponentialHeightFog.w;
+				fogColor = exponentialHeightFog.xyz;
+				fogFactor = exponentialHeightFog.w;
 #			if !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
-		if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings == 0)
-			alpha *= 1 - exponentialHeightFog.w;
+				if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings == 0)
+					alpha *= 1 - exponentialHeightFog.w;
 #			endif
-			if (ExponentialHeightFog::ShouldDisableVanillaFog()) {
-				vanillaFogColor = lightColor;
-				vanillaFogFactor = 0;
+				if (ExponentialHeightFog::ShouldDisableVanillaFog()) {
+					vanillaFogColor = lightColor;
+					vanillaFogFactor = 0;
+				}
 			}
-		}
 #		endif
 #		if defined(ADDBLEND)
 #			if defined(EXP_HEIGHT_FOG)
-		blendedColor = lightColor * (1 - vanillaFogFactor) * (1 - expFogFactor);
+			blendedColor = lightColor * (1 - vanillaFogFactor) * (1 - expFogFactor);
 #			else
-		blendedColor = lightColor * (1 - fogFactor);
+			blendedColor = lightColor * (1 - fogFactor);
 #			endif
 #			if !defined(EFFECTS11)
-	blendedColor = Color::AdditiveEffect(blendedColor, isFire, isLightSprite);
+			blendedColor = Color::AdditiveEffect(blendedColor, isFire, isLightSprite);
 #			endif
 #		elif defined(MULTBLEND) || defined(MULTBLEND_DECAL)
 #			if defined(EXP_HEIGHT_FOG)
-		blendedColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * vanillaFogFactor).xxx);
-		blendedColor = lerp(blendedColor, 1.0.xxx, saturate(1.5 * expFogFactor).xxx);
+			blendedColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * vanillaFogFactor).xxx);
+			blendedColor = lerp(blendedColor, 1.0.xxx, saturate(1.5 * expFogFactor).xxx);
 #			else
-		blendedColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * fogFactor).xxx);
+			blendedColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * fogFactor).xxx);
 #			endif
 #		else
 #			if defined(EXP_HEIGHT_FOG)
-	blendedColor = lerp(lightColor, vanillaFogColor, vanillaFogFactor.xxx);
-	if (SharedData::exponentialHeightFogSettings.enabled) {
-		blendedColor = ExponentialHeightFog::GetVanillaFogFade(input.FogAlpha) * lerp(blendedColor, fogColor, expFogFactor.xxx);
-		fogMul.xyz = 1.0.xxx;
-	}
+			blendedColor = lerp(lightColor, vanillaFogColor, vanillaFogFactor.xxx);
+			if (SharedData::exponentialHeightFogSettings.enabled) {
+				blendedColor = ExponentialHeightFog::GetVanillaFogFade(input.FogAlpha) * lerp(blendedColor, fogColor, expFogFactor.xxx);
+				fogMul.xyz = 1.0.xxx;
+			}
 #			else
-		blendedColor = lerp(lightColor, fogColor, fogFactor.xxx);
+			blendedColor = lerp(lightColor, fogColor, fogFactor.xxx);
 #			endif
 #		endif
+		}
 #	else
 		blendedColor = lightColor.xyz;
 #	endif

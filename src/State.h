@@ -246,8 +246,8 @@ public:
 
 	/** @brief Core settings, as JSON pointers into the user config, that save themselves when the menu closes and
 	 *  never count as unsaved. */
-	static constexpr std::array<std::string_view, 6> SELF_SAVING_SETTINGS = {
-		"/Menu/RecentFeatures", "/Menu/LastSettingsSection", "/Menu/FeatureListSort", "/Menu/SkipConstraintWarning",
+	static constexpr std::array<std::string_view, 7> SELF_SAVING_SETTINGS = {
+		"/Menu/RecentFeatures", "/Menu/LastSettingsSection", "/Menu/FeatureListSort", "/Menu/FeatureListFilter", "/Menu/SkipConstraintWarning",
 		"/Menu/SkipClearCacheConfirmation", "/Menu/ShowPerformanceOverlay"
 	};
 
@@ -384,7 +384,10 @@ public:
 	struct alignas(16) FireColorSettings
 	{
 		float ColorPreservation;
-		float pad0[3];
+		float Brightness = 1.0f;
+		float Saturation = 1.0f;
+		float pad0 = 0.0f;
+		float4 Tint = { 1.0f, 1.0f, 1.0f, 0.0f };
 	};
 	STATIC_ASSERT_ALIGNAS_16(FireColorSettings);
 
@@ -429,12 +432,9 @@ public:
 		uint liteDescriptor = 0;
 		ID3D11PixelShader* full = nullptr;
 		ID3D11PixelShader* lite = nullptr;
-		ID3D11PixelShader* detail = nullptr;
 		ID3D11PixelShader* eye = nullptr;
 		ID3D11PixelShader* bound = nullptr;
 		bool resolved = false;
-		bool detailEligible = false;
-		bool detailResolved = false;
 		bool eyeEligible = false;
 		bool eyeResolved = false;
 	};
@@ -460,6 +460,16 @@ public:
 		WaterFlowmapAtlas = 1 << 10,
 		IsMoon = 1 << 11,
 		NoSkyScattering = 1 << 12,
+		// Humanoid (ActorTypeNPC) geometry, set by NeuralRendering::SetupGeometryCategory.
+		IsHumanoidActor = 1u << 31,
+		// Hair or facial-hair head part, set by NeuralRendering::SetupGeometryCategory.
+		IsHair = 1u << 30,
+		// Two-bit Neural Rendering object group (bit 28 low, bit 27 high), set by
+		// NeuralRendering::SetupGeometryCategory. Bit 27 is shared with PlacedFire: the group
+		// is set and read only for Lighting draws, PlacedFire only for Effect draws, and
+		// each hook clears the bit before setting it.
+		NeuralObjectGroupLow = 1u << 28,
+		NeuralObjectGroupHigh = 1u << 27,
 		SnowRooftop = 1 << 13,
 		SnowLODTree = 1 << 14,
 		SourceAlphaBlend = 1 << 15,
@@ -474,6 +484,8 @@ public:
 		IsStarField = 1 << 24,
 		IsGalaxyLayer = 1 << 25,
 		PlacedEffect = 1 << 26,
+		PlacedFire = 1 << 27,  // Shares bit 27 with NeuralObjectGroupHigh (Effect draws only).
+		HairNormalFlow = 1 << 25,  ///< Hair normal map holds normal xy in RG, flow xy in BA (HairSpecular). Shares bit 25 with IsGalaxyLayer (Lighting draws only).
 		ShallowWaterMesh = 1 << 28,
 		SnowInactive = 1 << 29,
 		Waterfall = 1 << 30,
@@ -490,7 +502,8 @@ public:
 		THLand5HasDisplacement = 1 << 5,
 		ETMaterialModel = 0b111 << 6,
 		THLandHasDisplacement = 1 << 9,
-		TVMeshVariation = 1 << 10
+		TVMeshVariation = 1 << 10,
+		TerrainNoBlend = 1 << 11
 	};
 
 	bool inWorld = false;
@@ -566,8 +579,13 @@ public:
 		// water left, game units; y = 1 for the churn where a falls lands, 0 for falling water; zw unused.
 		float4 WaterfallData;
 
+		// Extended Materials height pyramid slices of the draw's height sources, two 16-bit
+		// slices per element (ExtendedMaterials::PrepareHeightPyramids).
+		uint HeightPyramidSlices[4];
+
+		// Interior Sun window glow scale for the current lighting draw; 1 leaves emittance unchanged.
 		float MaterialEmissiveMultiplier = 1.0f;
-		float MaterialPadding[3]{};
+		float PerShaderPadding[3]{};
 
 		bool operator==(const PermutationCB& other) const
 		{
@@ -577,6 +595,7 @@ public:
 			       ExtraFeatureDescriptor == other.ExtraFeatureDescriptor &&
 			       EffectRadius == other.EffectRadius && BaseTextureIsWorking == other.BaseTextureIsWorking && RenderToUI == other.RenderToUI &&
 			       GrassCanopyHeight == other.GrassCanopyHeight && WaterfallData == other.WaterfallData &&
+			       std::equal(std::begin(HeightPyramidSlices), std::end(HeightPyramidSlices), std::begin(other.HeightPyramidSlices)) &&
 			       MaterialEmissiveMultiplier == other.MaterialEmissiveMultiplier;
 		}
 	};
@@ -588,6 +607,9 @@ public:
 
 	std::unique_ptr<ConstantBuffer> sharedDataCB;
 	std::unique_ptr<ConstantBuffer> featureDataCB;
+
+	/** @brief Tiling spatiotemporal blue noise (64x64, 32 frames), sampled through Common/BlueNoise/BlueNoise.hlsli. */
+	ID3D11ShaderResourceView* GetBlueNoiseSRV() const { return blueNoiseSRV.get(); }
 
 	PermutationCB permutationData{};
 	PermutationCB permutationDataPrevious{};
@@ -735,5 +757,7 @@ private:
 	/// Hull and domain stages are bound for the current draw (BeginTessellation).
 	bool tessellating = false;
 	winrt::com_ptr<ID3DUserDefinedAnnotation> pPerf;
+	winrt::com_ptr<ID3D11ShaderResourceView> blueNoiseSRV;
+	void SetupBlueNoise();
 	std::mutex statsMutex;
 };

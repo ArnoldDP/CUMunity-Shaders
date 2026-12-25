@@ -128,6 +128,7 @@ void RadianceReflections::DrawDebugSection()
 
 void RadianceReflections::SetupResources()
 {
+	ReleaseTextures();  // the render targets may have changed size
 	auto device = globals::d3d::device;
 	passCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<PassCB>(), "RadianceReflections::PassCB");
 
@@ -212,8 +213,8 @@ void RadianceReflections::SetupTextures()
 
 	texRadiance = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R16G16B16A16_FLOAT, 1, "RadianceReflections::Radiance");
 
-	texHiZ = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R32_FLOAT, kHiZMips, "RadianceReflections::HiZ");
-	for (uint mip = 0; mip < kHiZMips; ++mip) {
+	texHiZ = makeTex(outputSize[0], outputSize[1], DXGI_FORMAT_R32_FLOAT, Util::MipChainLength(outputSize[0], outputSize[1], kHiZMips), "RadianceReflections::HiZ");
+	for (uint mip = 0; mip < texHiZ->desc.MipLevels; ++mip) {
 		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {
 			.Format = DXGI_FORMAT_R32_FLOAT,
 			.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
@@ -292,7 +293,7 @@ void RadianceReflections::BuildHiZMips()
 	context->CSSetShader(hizCS.get(), nullptr, 0);
 	ID3D11ShaderResourceView* nullSRV = nullptr;
 	ID3D11UnorderedAccessView* nullUAV = nullptr;
-	for (uint mip = 1; mip < kHiZMips; ++mip) {
+	for (uint mip = 1; mip < texHiZ->desc.MipLevels; ++mip) {
 		const uint w = std::max(1u, (uint)texHiZ->desc.Width >> mip);
 		const uint h = std::max(1u, (uint)texHiZ->desc.Height >> mip);
 		ID3D11ShaderResourceView* source = srvHiZMips[mip - 1].get();

@@ -1,13 +1,15 @@
 ﻿#include "EngineFix.h"
 
 #include "EngineFixes/AlphaGeometryGroupCeilingFix.h"
-#include "EngineFixes/CullPoolExhaustionFix.h"
+#include "EngineFixes/CullQueueOverflowFix.h"
 #include "EngineFixes/EffectShaderNoDecalsFix.h"
 #include "EngineFixes/EmptyOverlayCullFix.h"
-#include "EngineFixes/LODBlendRingFix.h"
+#include "EngineFixes/LandscapeSeamsFix.h"
 #include "EngineFixes/LightListSearchFix.h"
 #include "EngineFixes/RegionLightEmittanceFix.h"
+#include "EngineFixes/ShadowCascadeCacheFix.h"
 #include "EngineFixes/ShadowCasterFlagFix.h"
+#include "EngineFixes/ShadowLightRoomListFix.h"
 #include "EngineFixes/ShadowmapCascadeCullingFix.h"
 #include "EngineFixes/ShadowmapCascadeRasterizerFix.h"
 #include "EngineFixes/SunOcclusionPollFix.h"
@@ -17,12 +19,14 @@
 const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 {
 	static AlphaGeometryGroupCeilingFix alphaGeometryGroupCeilingFix;
-	static CullPoolExhaustionFix cullPoolExhaustionFix;
+	static CullQueueOverflowFix cullQueueOverflowFix;
 	static EffectShaderNoDecalsFix effectShaderNoDecalsFix;
 	static EmptyOverlayCullFix emptyOverlayCullFix;
 	static LightListSearchFix lightListSearchFix;
 	static RegionLightEmittanceFix regionLightEmittanceFix;
+	static ShadowCascadeCacheFix shadowCascadeCacheFix;
 	static ShadowCasterFlagFix shadowCasterFlagFix;
+	static ShadowLightRoomListFix shadowLightRoomListFix;
 	static ShadowmapCascadeCullingFix shadowmapCascadeCullingFix;
 	static ShadowmapRasterizerFix shadowmapRasterizerFix;
 	static SunShadowMaskFix sunShadowMaskFix;
@@ -31,13 +35,15 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 
 	static std::vector<EngineFix*> fixes = {
 		&alphaGeometryGroupCeilingFix,
-		&cullPoolExhaustionFix,
+		&cullQueueOverflowFix,
 		&effectShaderNoDecalsFix,
 		&emptyOverlayCullFix,
-		&LODBlendRingFix::GetInstance(),
+		&LandscapeSeamsFix::GetInstance(),
 		&lightListSearchFix,
 		&regionLightEmittanceFix,
+		&shadowCascadeCacheFix,
 		&shadowCasterFlagFix,
+		&shadowLightRoomListFix,
 		&shadowmapCascadeCullingFix,
 		&shadowmapRasterizerFix,
 		&sunShadowMaskFix,

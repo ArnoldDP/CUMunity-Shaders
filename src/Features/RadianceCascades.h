@@ -53,6 +53,9 @@ struct RadianceCascades : public Feature
 	/** @brief Full-resolution visibility of the game's ambient for the deferred composite, or null while Traced Ambient is off. */
 	ID3D11ShaderResourceView* GetCompositeAmbientSRV() const;
 
+	/** @brief Traced AO with its world-space bent normal (zw) for reflection occlusion, or null while there is none this frame. */
+	ID3D11ShaderResourceView* GetCompositeBentNormalSRV() const;
+
 	/// World probe layers lit this frame; a layer that did not run has null views.
 	struct ProbeSources
 	{
@@ -122,6 +125,7 @@ struct RadianceCascades : public Feature
 		float AOPower = 1.0f;
 		int AOSource = kAOTraced;            ///< AOSource; falls back to the cascades when the traced AO cannot run.
 		int AOQuality = kAOQualityMedium;    ///< AOQuality of the traced AO.
+		bool BentNormals = true;             ///< Shift reflection occlusion by the open direction the traced AO found.
 		float AORadius = 150.0f;             ///< Distance past which a surface no longer darkens the AO, game units.
 		bool LightScene = true;              ///< Apply this result's light and AO in the deferred composite.
 		float Temporal = 0.9f;               ///< Share of last frame kept each frame; averages out the probe jitter.
@@ -298,9 +302,9 @@ private:
 	eastl::unique_ptr<ConstantBuffer> aoCB = nullptr;
 	eastl::unique_ptr<Texture2D> texAOPacked = nullptr;  ///< Full res linear depth with a coarse normal in its low bits, with mips.
 	winrt::com_ptr<ID3D11UnorderedAccessView> uavAOPackedMips[kAOMaxMips];
-	eastl::unique_ptr<Texture2D> texAORaw = nullptr;                     ///< Full res traced AO before its spatial filter.
-	eastl::unique_ptr<Texture2D> texAOFiltered = nullptr;                ///< Full res traced AO before temporal accumulation.
-	eastl::unique_ptr<Texture2D> texAO[2] = { nullptr, nullptr };        ///< Full res traced AO (x) and the view depth it was made at (y); this frame and last.
+	eastl::unique_ptr<Texture2D> texAORaw = nullptr;                     ///< Full res bent normal (rgb) and traced AO (a) before the spatial filter.
+	eastl::unique_ptr<Texture2D> texAOFiltered = nullptr;                ///< Full res bent normal (rgb) and traced AO (a) before temporal accumulation.
+	eastl::unique_ptr<Texture2D> texAO[2] = { nullptr, nullptr };        ///< Full res traced AO (x), the view depth it was made at (y) and its bent normal (zw); this frame and last.
 	winrt::com_ptr<ID3D11ShaderResourceView> aoOccluderTable = nullptr;  ///< Rays blocked by an occluder of a given direction and size.
 	winrt::com_ptr<ID3D11ComputeShader> aoPrepassCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> aoMainCS[kAOQualityCount];
@@ -314,6 +318,7 @@ private:
 	int current = 0;  ///< Which of the history pairs is written this frame.
 	bool hasHistory = false;
 	bool packedReady = false;
+	bool bentNormalReady = false;
 	std::optional<bool> gameSAO;  ///< The game's own SSAO switch as first seen; restored while this does not light the scene.
 	winrt::com_ptr<ID3D11SamplerState> pointSampler = nullptr;
 	winrt::com_ptr<ID3D11SamplerState> linearSampler = nullptr;

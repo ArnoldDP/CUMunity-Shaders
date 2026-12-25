@@ -1,6 +1,7 @@
 #define CORTAO_HLSL 1
 #define CORTAO_LARGE_FILTER 1
 #define CORTAO_FILTER_SYMMETRY 1
+#define CORTAO_FILTER_BENT_NORMAL 1
 
 #pragma warning(disable : 3078)
 #include "RadianceCascades/CORTAO/CORTAOFilterPass.hlsli"
@@ -13,9 +14,9 @@ cbuffer AOPerPass : register(b1)
 };
 
 Texture2D<uint> Packed : register(t0);
-Texture2D<unorm float> Occlusion : register(t1);
+Texture2D<unorm float4> BentNormalOcclusion : register(t1);
 
-RWTexture2D<unorm float> OutOcclusion : register(u0);
+RWTexture2D<unorm float4> OutBentNormalOcclusion : register(u0);
 
 int2 GatherBase(float2 texCoords, int2 offset)
 {
@@ -33,15 +34,15 @@ uint4 cortao_gatherPackedData(float2 texCoords, int2 offset)
 	return uint4(LoadPacked(base + int2(0, 1)), LoadPacked(base + int2(1, 1)), LoadPacked(base + int2(1, 0)), LoadPacked(base));
 }
 
-float4 cortao_gatherSSAO(float2 texCoords, int2 offset)
+float4x4 cortao_gatherSSAO(float2 texCoords, int2 offset)
 {
 	const int2 base = GatherBase(texCoords, offset);
-	return float4(Occlusion[base + int2(0, 1)], Occlusion[base + int2(1, 1)], Occlusion[base + int2(1, 0)], Occlusion[base]);
+	return float4x4(BentNormalOcclusion[base + int2(0, 1)], BentNormalOcclusion[base + int2(1, 1)], BentNormalOcclusion[base + int2(1, 0)], BentNormalOcclusion[base]);
 }
 
-void cortao_writeFilterOutput(int2 pixelCoords, float ssao)
+void cortao_writeFilterOutput(int2 pixelCoords, float4 ssao)
 {
-	OutOcclusion[pixelCoords] = ssao;
+	OutBentNormalOcclusion[pixelCoords] = ssao;
 }
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {

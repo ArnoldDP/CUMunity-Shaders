@@ -294,6 +294,11 @@ public:
 	/** @brief True when the effect chain replaced ISHDR for the frame being presented, leaving an SDR scene for HDR Display to expand. */
 	bool ReplacedTonemapperThisFrame() const;
 
+	/** @brief True when the effect chain wrote the last tonemapped image, which freeze-frame menus keep showing. */
+	bool TonemappedLastImage() const { return tonemappedLastImage; }
+	/** @brief Called as each tonemap pass starts, before its owner is known. */
+	void ClearTonemappedImage() { tonemappedLastImage = false; }
+
 private:
 	bool EnsureScatteringBlendState();
 	/**
@@ -310,6 +315,7 @@ private:
 	/** @brief Compiles the sun ray shaders and (re)creates their half-res targets; false if anything failed. */
 	bool EnsureSunRaysResources(uint32_t a_width, uint32_t a_height);
 
+	bool tonemappedLastImage = false;
 	uint tonemapReplacedFrame = UINT32_MAX;  ///< frameCount when the effect chain last wrote the tonemap output
 	std::array<bool, static_cast<size_t>(E11Handoff::Feature::Count)> handedOff{};
 

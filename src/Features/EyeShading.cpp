@@ -22,7 +22,7 @@ namespace
 
 	constexpr uint32_t kExcludedFlags = static_cast<uint32_t>(Flags::EyeShading) | static_cast<uint32_t>(Flags::WorldMap) |
 	                                    static_cast<uint32_t>(Flags::TruePbr) | static_cast<uint32_t>(Flags::FurShells) |
-	                                    static_cast<uint32_t>(Flags::FurShellsDepth) | static_cast<uint32_t>(Flags::DetailMaps);
+	                                    static_cast<uint32_t>(Flags::FurShellsDepth);
 }
 
 void EyeShading::Sanitize(Settings& a_settings)

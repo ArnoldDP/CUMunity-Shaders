@@ -1,6 +1,17 @@
 {
-  "ref": "upstream/dev",
+  "ref": "9ab9a9ccd7",
   "settings": {
+    "AtmosphericOptics": [
+      "CoronaBrightness",
+      "Enabled",
+      "FollowWeather",
+      "ForcedDisplay",
+      "HaloDayChance",
+      "MoonBrightness",
+      "PillarBrightness",
+      "RareDisplayChance",
+      "SunBrightness"
+    ],
     "CloudShadows": [
       "Opacity"
     ],
@@ -176,8 +187,20 @@
       "UseStaticIBL"
     ],
     "InteriorSun": [
+      "DetectOpenings",
       "ForceDoubleSidedRendering",
-      "InteriorShadowDistance"
+      "GlobalDirectionalIntensity",
+      "GlobalVolumetricIntensity",
+      "InteriorDirectionalIntensity",
+      "InteriorShadowDistance",
+      "InteriorVolumetricIntensity",
+      "MaximumOpeningWidth",
+      "MinimumDepthDrop",
+      "MinimumOpeningWidth",
+      "MinimumRimCoverage",
+      "StabilizeShadows",
+      "TraceOpeningRims",
+      "WindowGlowMultiplier"
     ],
     "LODBlending": [
       "DisableTerrainVertexColors",
@@ -224,7 +247,9 @@
     ],
     "PerformanceOverlay": [
       "BackgroundOpacity",
+      "ColorCodeValues",
       "FrameHistorySize",
+      "HighlightStutters",
       "Position/x",
       "Position/y",
       "PositionSet",
@@ -236,6 +261,8 @@
       "ShowPreFGFrameTimeGraph",
       "ShowVRAM",
       "ShowWeatherPicker",
+      "Style",
+      "TargetFPS",
       "TextSize",
       "UpdateInterval"
     ],
@@ -951,7 +978,8 @@
       "BodyColor/1",
       "BodyColor/2",
       "Brightness",
-      "ColorVariety",
+      "CoronaMode",
+      "CoronaStrength",
       "CrownColor/0",
       "CrownColor/1",
       "CrownColor/2",
@@ -959,7 +987,6 @@
       "CurtainCount",
       "CurtainSize",
       "Enabled",
-      "FoldStrength",
       "FringeAmount",
       "FringeColor/0",
       "FringeColor/1",
@@ -968,10 +995,10 @@
       "Haze",
       "Nebula",
       "NewPatternEachNight",
-      "RayDetail",
       "RayStrength",
       "Softness",
-      "Speed"
+      "Speed",
+      "SurpriseColors"
     ],
     "ProceduralSun": [
       "cloudOcclusionStrength",
@@ -984,10 +1011,25 @@
       "haloIntensity",
       "sunDiskAngularRadius"
     ],
-    "RainRefraction": [
+    "RealRain": [
+      "CurtainAmount",
+      "CurtainStrength",
+      "Curtains",
+      "DropDensity",
       "Enable",
+      "Gusts",
+      "Layers",
       "MotionStretch",
-      "MotionTransparency"
+      "MotionTransparency",
+      "RainContrast",
+      "RainRate",
+      "RainVisibility",
+      "RainVisibilityFactor",
+      "ShellDensity",
+      "ShellQuality",
+      "ShellVisibility",
+      "WindGusts",
+      "WindSensitivity"
     ],
     "ScreenSpaceGI": [
       "AOPower",
@@ -1091,10 +1133,10 @@
       "Enabled"
     ],
     "TerrainShadows": [
-      "EnableTerrainShadow"
+      "EnableTerrainShadow",
+      "ReplaceFarCascadeTerrain"
     ],
     "TerrainVariation": [
-      "enableLODTerrainTilingFix",
       "enableMeshSupport"
     ],
     "TreeWind": [
@@ -1214,6 +1256,7 @@
       "WeatherTransitionSpeed"
     ],
     "Wind": [
+      "Enabled",
       "GustFrequency",
       "Lulls",
       "MaxAngle",

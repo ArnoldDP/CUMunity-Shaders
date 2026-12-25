@@ -73,6 +73,9 @@ namespace ParticleSim
 	static const uint FrameFlagInterior = 1u << 3;
 	static const uint FrameFlagBlanket = 1u << 4;
 	static const uint FrameFlagField = 1u << 5;
+	static const uint FrameFlagWBOIT = 1u << 6;
+	static const uint FrameFlagSolidPass = 1u << 7;
+	static const uint FrameFlagFrontPass = 1u << 8;
 
 	static const uint EventFlagLanding = 1u << 0;
 	static const uint EventFlagWade = 1u << 1;
@@ -114,6 +117,43 @@ namespace ParticleSim
 		float2 LandSlope;
 		uint LeafEventFlags;
 		float LeafPad;
+	};
+
+	static const uint TypeCloud = 8;
+	static const uint TypeRiverMist = 9;
+	static const uint TypeFireSmoke = 10;
+	static const uint CloudKindMist = 1;
+	static const uint CloudKindBillboard = 2;
+	static const float CloudDrift = 0.004;
+
+	struct CloudSprite
+	{
+		float3 Position;
+		float HalfWidth;
+		float HalfHeight;
+		float BandTop;
+		float BandHeight;
+		float UStart;
+		float UWidth;
+		float Opacity;
+		float Seed;
+		float Softness;
+		float2 Along;
+		float HalfDepth;
+		float Shade;
+		uint Kind;
+		float3 Pad;
+	};
+
+	static const uint MaxSmokeOccluders = 480;
+	static const float SmokeSheetAlpha = 0.6;
+
+	struct SmokeOccluder
+	{
+		float3 Position;
+		float Radius;
+		float Opacity;
+		float3 Pad;
 	};
 
 	static const uint MaxMovers = 16;

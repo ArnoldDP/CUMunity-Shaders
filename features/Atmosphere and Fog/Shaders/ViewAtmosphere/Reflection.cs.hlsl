@@ -190,7 +190,8 @@ float3 AtmosphereSource(uint lightIndex, float3 position, float3 lightDirection,
 float FogOpticalDepth(float3 direction, float nearDistance, float farDistance)
 {
 	const SharedData::ExponentialHeightFogSettings fog = SharedData::exponentialHeightFogSettings;
-	const float start = fog.volumetricFogEnabled ? fog.volumetricFogStartDistance : fog.startDistance;
+	const bool weatherFog = fog.useVanillaFogSettings != 0;
+	const float start = fog.volumetricFogEnabled && !weatherFog ? fog.volumetricFogStartDistance : fog.startDistance;
 	nearDistance = max(nearDistance, start);
 	if (farDistance <= nearDistance)
 		return 0.0;
@@ -198,14 +199,15 @@ float FogOpticalDepth(float3 direction, float nearDistance, float farDistance)
 	const float height1 = FrameBuffer::CameraPosAdjust.z + direction.z * farDistance;
 	const float2 fogHeights = float2(fog.fogHeight, fog.fogHeight2);
 	const float2 layerIntegrals = ExponentialHeightFog::HeightDensityIntegral(height0 - fogHeights, height1 - fogHeights, float2(fog.fogHeightFalloff, fog.fogHeightFalloff2) * 0.001);
-	float integral = fog.fogDensity * 0.001 * layerIntegrals.x;
-	integral += fog.fogDensity2 * 0.001 * layerIntegrals.y;
-	float scale = 0.69314718056;
+	float integral = ExponentialHeightFog::GetHeightFogDensity() * layerIntegrals.x;
+	integral += ExponentialHeightFog::GetHeightFogDensity2() * layerIntegrals.y;
+	float scale = 0.69314718056 * (weatherFog ? fog.volumetricFogExtinctionScale : 1.0);
 	if (fog.volumetricFogEnabled) {
 		scale = fog.volumetricFogExtinctionScale * (0.5 / 0.69314718056);
 		const float midpoint = 0.5 * (nearDistance + farDistance);
 		scale *= ExponentialHeightFog::EvaluateHeightFogNoiseModulation(direction * midpoint, FrameBuffer::CameraPosAdjust.xyz);
-		scale *= saturate((midpoint - start) / max(fog.volumetricFogNearFadeInDistance, 1.0));
+		if (!weatherFog)
+			scale *= saturate((midpoint - start) / max(fog.volumetricFogNearFadeInDistance, 1.0));
 	}
 	return max(0.0, integral * (farDistance - nearDistance) * scale);
 }
@@ -217,7 +219,11 @@ float3 FogSource(float3 position, float3 direction, float visibility, float phas
 	const float g = volumetric ? fog.volumetricFogScatteringDistribution : fog.directionalInscatteringAnisotropy;
 	const float skyVisibility = SkyVisibility(position, direction, g);
 	float3 ambient = fog.fogInscatteringColor.rgb * fog.fogInscatteringColor.a * skyVisibility;
-	if (ViewAtmosphere::Data[0].flags.z & 4u) {
+	const bool weatherFog = fog.useVanillaFogSettings != 0;
+	if (weatherFog) {
+		const float3 weatherAmbient = ExponentialHeightFog::GetFogAmbientColor(length(position));
+		ambient = volumetric ? weatherAmbient : ambient + weatherAmbient;
+	} else if (ViewAtmosphere::Data[0].flags.z & 4u) {
 		if (volumetric)
 			ambient = ImageBasedLighting::GetPhaseIBLColorOccluded(direction, g, skyVisibility, position);
 		else if (fog.useSkyIBL) {
@@ -236,7 +242,7 @@ float3 FogSource(float3 position, float3 direction, float visibility, float phas
 	const float angularRadius = useSun ? SharedData::physSkyData.diskAngularRadius.x : SharedData::physSkyData.diskAngularRadius.w;
 	const float3 tr = celestial ? PhysSky::SampleAtmosphereLightTr(PhysSky::TexTrLut, LinearSampler, PhysSky::GetMediumPlanetPosition(position), lightDirection, angularRadius) : 1.0.xxx;
 	const float fogTr = ExponentialHeightFog::EvaluateHeightFogLightTransmittance(position, FrameBuffer::CameraPosAdjust.xyz, lightDirection);
-	const float3 direct = Color::DirectionalLight(lightColor) * tr * fogTr * visibility * phase;
+	const float3 direct = Color::DirectionalLight(lightColor) * tr * fogTr * visibility * phase * (weatherFog ? fog.fogLightingInfluence : 1.0);
 	if (!volumetric)
 		return ColorManagement::SceneToLinear(ambient + direct * fog.directionalInscatteringMultiplier);
 	const float3 albedo = saturate(fog.volumetricFogAlbedo.rgb) * fog.volumetricFogAlbedo.a;

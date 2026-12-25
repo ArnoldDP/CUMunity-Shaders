@@ -26,13 +26,14 @@
 #include "Features/HDRDisplay.h"
 #include "Features/HiZOcclusion.h"
 #include "Features/InteriorSun.h"
-#include "Features/LandscapeSeams.h"
 #include "Features/LightLimitFix.h"
+#include "Features/NeuralRendering.h"
 #include "Features/NightEye.h"
+#include "Features/ParticleSim.h"
 #include "Features/PhysicalWater.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralNightSky.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/RemoteControl/FrameRecorder.h"
 #include "Features/RemoteControl/NvPerf.h"
 #include "Features/RenderDoc.h"
@@ -192,17 +193,28 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 	auto state = globals::state;
 	auto shaderCache = globals::shaderCache;
 
-	// Landscape Seams: drop the seams bit while the terrain shader is compiling or failed.
-	constexpr auto landscapeSeamsFlag = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::LandscapeSeams);
-	if (shader->shaderType.get() == RE::BSShader::Type::Lighting && (pixelDescriptor & landscapeSeamsFlag) != 0) {
-		auto probeVertexDescriptor = vertexDescriptor;
-		auto probePixelDescriptor = pixelDescriptor;
-		state->ModifyShaderLookup(*shader, probeVertexDescriptor, probePixelDescriptor);
-		if (!globals::features::landscapeSeams.IsRenderable() ||
-			shaderCache->GetVertexShader(*shader, probeVertexDescriptor) == nullptr ||
-			shaderCache->GetPixelShader(*shader, probePixelDescriptor) == nullptr) {
-			vertexDescriptor &= ~landscapeSeamsFlag;
-			pixelDescriptor &= ~landscapeSeamsFlag;
+	const auto type = shader->shaderType.get();
+	if (type == RE::BSShader::Type::Lighting) {
+		constexpr auto pbrMato = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::PbrMato);
+		constexpr auto landscapeSeams = static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::LandscapeSeams);
+		if (pixelDescriptor & pbrMato) {
+			vertexDescriptor &= ~static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::Deferred);
+			// Cached hybrid shaders can outlive the replacement toggle. Vanilla needs the base descriptor.
+			if (!shaderCache->IsEnabled() || !state->ShaderEnabled(type))
+				pixelDescriptor &= ~pbrMato;
+		}
+
+		// Vanilla has no shader for either flag. Drop them if the terrain or hybrid shader is unavailable.
+		constexpr auto optionalLightingFlags = landscapeSeams | pbrMato;
+		if (pixelDescriptor & optionalLightingFlags) {
+			auto probeVertexDescriptor = vertexDescriptor;
+			auto probePixelDescriptor = pixelDescriptor;
+			state->ModifyShaderLookup(*shader, probeVertexDescriptor, probePixelDescriptor);
+			if (shaderCache->GetVertexShader(*shader, probeVertexDescriptor) == nullptr ||
+				shaderCache->GetPixelShader(*shader, probePixelDescriptor) == nullptr) {
+				vertexDescriptor &= ~landscapeSeams;
+				pixelDescriptor &= ~optionalLightingFlags;
+			}
 		}
 	}
 
@@ -243,7 +255,6 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 
 	bool shaderFound = func(shader, vertexDescriptor, pixelDescriptor, skipPixelShader);
 
-	const auto type = shader->shaderType.get();
 	if (!shaderFound && shaderCache->IsEnabled() && type > 0 && type < RE::BSShader::Type::Total &&
 		state->enabledClasses[type - 1] && type != RE::BSShader::Type::Effect) {
 		RE::BSGraphics::VertexShader* vertexShader = shaderCache->GetVertexShader(*shader, state->modifiedVertexDescriptor);
@@ -270,6 +281,9 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 
 	state->lastModifiedVertexDescriptor = state->modifiedVertexDescriptor;
 	state->lastModifiedPixelDescriptor = state->modifiedPixelDescriptor;
+
+	if (type == RE::BSShader::Type::Grass)
+		VanillaBinding::BindGrassResources();
 
 	state->BeginLightingVariants(shader, skipPixelShader, shaderFound);
 
@@ -308,11 +322,14 @@ namespace EffectExtensions
 			ExternalEmittance::UpdatePermutation(pass);
 			globals::state->permutationData.EffectRadius = pass->geometry->worldBound.radius;
 			constexpr auto placedEffect = static_cast<uint32_t>(State::ExtraShaderDescriptors::PlacedEffect);
-			globals::state->permutationData.ExtraShaderDescriptor &= ~placedEffect;
+			constexpr auto placedFire = static_cast<uint32_t>(State::ExtraShaderDescriptors::PlacedFire);
+			globals::state->permutationData.ExtraShaderDescriptor &= ~(placedEffect | placedFire);
 			const auto* reference = pass->geometry->GetUserData();
 			const auto* base = reference ? reference->GetBaseObject() : nullptr;
 			if (base && (base->Is(RE::FormType::MovableStatic) || base->Is(RE::FormType::Static)))
 				globals::state->permutationData.ExtraShaderDescriptor |= placedEffect;
+			if (base && globals::features::particleSim.IsGradedFire(base->GetFormID()))
+				globals::state->permutationData.ExtraShaderDescriptor |= placedFire;
 			if (globals::features::nightEye.loaded)
 				globals::features::nightEye.SetupGeometry(pass);
 			if (globals::features::physicalWater.loaded)
@@ -467,6 +484,7 @@ namespace WeatherExtensions
 				globals::features::effects11.FinishSkyUpdateColors(sky);
 			if (globals::features::volumetricLighting.loaded)
 				globals::features::volumetricLighting.ApplyGodRaySettings();
+			globals::features::interiorSun.OnSkyUpdateColors();
 			globals::features::volumetricLighting.FinishSkyUpdate(sky);
 			if (globals::features::extendedHorizon.loaded)
 				globals::features::extendedHorizon.OnSkyUpdate();
@@ -526,8 +544,16 @@ namespace PostProcessingExtensions
 			// Night Eye grades later, before the interface (NightEye::DrawBeforeInterface).
 			if (!renderToUI)
 				globals::features::exponentialHeightFog.GradeMapWeather(input);
-			if (state->HandlePostProcessing(input, output))
+			if (state->HandlePostProcessing(input, output)) {
+				auto& neuralRendering = globals::features::neuralRendering;
+				if (neuralRendering.loaded) {
+					// The vanilla pass did not run, so there is no ISHDR exposure/grading to replicate.
+					neuralRendering.CaptureDisplayTransform(nullptr);
+					// Effects11 already wrote its finished, tonemapped frame into `output`.
+					neuralRendering.ApplyFinishedImage(output);
+				}
 				return;
+			}
 
 			auto& postProcessing = globals::features::postProcessing;
 			const bool previousFallback = state->IsPostProcessingFallback();
@@ -539,6 +565,15 @@ namespace PostProcessingExtensions
 			func(a1, a2, source, a4, a5);
 			if (renderToUI)
 				state->SetPostProcessingFallback(previousFallback);
+
+			// Capture vanilla grading for next frame's Neural Rendering proxy.
+			auto& neuralRendering = globals::features::neuralRendering;
+			if (neuralRendering.loaded)
+				neuralRendering.CaptureDisplayTransform(a5);
+
+			// Neural Rendering consumes the finished output after either vanilla or Post Processing tone mapping.
+			if (neuralRendering.loaded)
+				neuralRendering.ApplyFinishedImage(output);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -638,8 +673,23 @@ namespace PostProcessingExtensions
 				cube->compositeOffsetVector = savedComposite;
 				cube->frameVelocityVector = savedFrameVelocity;
 			}
-			if (globals::features::rainRefraction.loaded)
-				globals::features::rainRefraction.ModifyParticle();
+			if (globals::features::realRain.loaded)
+				globals::features::realRain.ModifyParticle(Pass);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	struct BSParticleShader_RestoreGeometry
+	{
+		static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
+		{
+			// Before the engine restores its state, while the rain draw's targets and occlusion map are still bound
+			if (globals::features::realRain.loaded) {
+				globals::features::realRain.DrawDropCopies();
+				globals::features::realRain.DrawRainLayers();
+				globals::features::realRain.RestoreParticleResources();
+			}
+			func(This, Pass, RenderFlags);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -1416,6 +1466,7 @@ namespace Hooks
 				auto shaderCache = globals::shaderCache;
 				auto& vl = globals::features::volumetricLighting;
 				bool isVLGenerate = false;
+				bool isVLRaymarch = false;
 
 				if (shaderCache->IsEnabled() && state->ShaderEnabled(RE::BSShader::Type::ImageSpace)) {
 					RE::BSImagespaceShader* isShader = CurrentlyDispatchedShader;
@@ -1429,6 +1480,7 @@ namespace Hooks
 								vl.SetGenerateResources(true);
 							} else if (CurrentlyDispatchedComputeShader->name == "ISVolumetricLightingRaymarchCS"sv) {
 								isShader = vl.GetOrCreateRaymarchCS(CurrentlyDispatchedComputeShader);
+								isVLRaymarch = true;
 							}
 						} else if (CurrentlyDispatchedComputeShader->name == "ISVolumetricLightingBlurHCS"sv) {
 							techniqueId = 0;
@@ -1443,11 +1495,16 @@ namespace Hooks
 						}
 					}
 					if (isShader != nullptr) {
-						if (auto* computeShader = shaderCache->GetComputeShader(*isShader, techniqueId)) {
+						auto* computeShader = shaderCache->GetComputeShader(*isShader, techniqueId);
+						if (computeShader)
 							shader = computeShader;
-						}
+						if (isVLGenerate)
+							vl.OnGenerateDispatch(computeShader != nullptr, threadGroupCountZ);
 					}
 				}
+				// Our generate shader already accumulates the volume along depth
+				if (isVLRaymarch && vl.IsVolumeAccumulated())
+					return;
 				func(renderer, shader, threadGroupCountX, threadGroupCountY, threadGroupCountZ);
 				if (isVLGenerate)
 					vl.SetGenerateResources(false);
@@ -1591,6 +1648,7 @@ namespace Hooks
 		stl::write_thunk_call<GrassExtensions::BSGrassShaderProperty_ctor>(REL::RelocationID(15214, 15383).address() + Util::VersionedRelocation::Select(0x45B, 0x4F5, 0x4FD));
 		stl::write_vfunc<0x6, GrassExtensions::BSGrassShader_SetupGeometry>(RE::VTABLE_BSGrassShader[0]);
 		stl::write_vfunc<0x6, PostProcessingExtensions::BSParticleShader_SetupGeometry>(RE::VTABLE_BSParticleShader[0]);
+		stl::write_vfunc<0x7, PostProcessingExtensions::BSParticleShader_RestoreGeometry>(RE::VTABLE_BSParticleShader[0]);
 
 		logger::info("Installing post-processing hooks");
 		stl::write_thunk_call<PostProcessingExtensions::Main_HDRTonemapBlendCinematic_Render>(REL::RelocationID(99023, 105674).address() + REL::Relocate(0x1EA, 0x178));

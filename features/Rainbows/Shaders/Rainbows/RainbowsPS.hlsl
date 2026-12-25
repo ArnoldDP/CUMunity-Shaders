@@ -1,6 +1,5 @@
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
-#include "Common/Math.hlsli"
 #include "Common/PreExposure.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Rainbows/Common.hlsli"
@@ -40,7 +39,6 @@ cbuffer RainbowFrame : register(b0)
 	float RainDensity;
 	float RainStart;
 	float2 Padding;
-	float4 Halo;    // x 22 degree halo, y 46 degree halo, z sun dogs, w circumzenithal arc
 };
 
 // Moonlight reads nearly white to night-adapted eyes.
@@ -48,10 +46,6 @@ static const float NightDesaturation = 0.85;
 // At night the light must come from a moon (SkySync points it at the brightest lit one, else the zenith).
 static const float MoonAlignedLow = 0.990;    // cos 8 degrees
 static const float MoonAlignedHigh = 0.9986;  // cos 3 degrees
-
-static const float Degrees = 57.2957795;
-// Ice at 656, 550 and 450 nm.
-static const float3 IceIndex = float3(1.3069, 1.3105, 1.3150);
 
 float GetFogFactor(float distance)
 {
@@ -63,12 +57,23 @@ float GetFogFactor(float distance)
 	return fog;
 }
 
-float3 BowRadiance(Rainbows::Interpolants input, float3 direction, float3 toLight, float night, float lightUp)
+float4 main(Rainbows::Interpolants input) :
+	SV_Target
 {
+	float3 direction = normalize(input.ViewPoint.xyz / input.ViewPoint.w - input.Eye);
+
+	float3 toLight = normalize(SharedData::DirLightDirection.xyz);
 	float angle = acos(clamp(dot(direction, -toLight), -1.0, 1.0));
 	float lutCoord = angle * AngleToLut;
-	if (Intensity <= 0.0 || lutCoord >= 1.0 || lightUp <= 0.0)
-		return 0.0;
+	if (lutCoord >= 1.0)
+		discard;
+
+	float night = saturate((0.03 - SharedData::SunDirection.z) / 0.08);
+	float moonAligned = max(dot(toLight, SharedData::MasserDirection.xyz), dot(toLight, SharedData::SecundaDirection.xyz));
+	float moonbow = MoonIntensity * smoothstep(MoonAlignedLow, MoonAlignedHigh, moonAligned);
+	float lightUp = smoothstep(-0.02, 0.04, toLight.z) * lerp(1.0, moonbow, night);
+	if (lightUp <= 0.0)
+		discard;
 
 	// Distance along this ray to the scene: clip w is view depth, w = dot(row 3, P) for P = eye + t * direction.
 	float viewDepth = SharedData::GetScreenDepth(SceneDepth.Load(int3(input.Position.xy, 0)));
@@ -96,86 +101,12 @@ float3 BowRadiance(Rainbows::Interpolants input, float3 direction, float3 toLigh
 
 	float amount = Intensity * curtain * lightUp;
 	if (amount <= 0.0)
-		return 0.0;
+		discard;
 
 	float3 bow = BowLUT.SampleLevel(LinearSampler, float2(lutCoord, 0.5), 0).rgb;
 	bow = lerp(bow, Color::RGBToLuminance(bow), night * NightDesaturation);
-	return bow * transmittance * amount;
-}
 
-// Sharp inner edge blurred by the sun's disc, then the fall-off of randomly oriented crystals (x: degrees past minimum deviation).
-float3 HaloProfile(float3 x)
-{
-	return x < 0.0 ? exp(-x * x * 8.0) : 0.7 * exp(-x / 1.2) + 0.3 * exp(-x / 6.0);
-}
-
-float3 HaloRadiance(float3 direction, float3 toLight)
-{
-	float theta = acos(clamp(dot(direction, toLight), -1.0, 1.0)) * Degrees;
-	float3 minimum22 = (2.0 * asin(IceIndex * 0.5) - Math::PI / 3.0) * Degrees;
-	float3 minimum46 = (2.0 * asin(IceIndex * 0.70710678) - Math::HALF_PI) * Degrees;
-	float3 halo = Halo.x * HaloProfile(theta - minimum22) + Halo.y * HaloProfile(theta - minimum46);
-
-	float sinLight = toLight.z;
-	float cosLight = sqrt(saturate(1.0 - sinLight * sinLight));
-	float lightElevation = asin(clamp(sinLight, -1.0, 1.0)) * Degrees;
-	float cosView = sqrt(saturate(1.0 - direction.z * direction.z));
-	float2 lightAzimuth = toLight.xy / max(cosLight, 1e-4);
-	float2 viewAzimuth = direction.xy / max(cosView, 1e-4);
-	float azimuth = acos(clamp(dot(viewAzimuth, lightAzimuth), -1.0, 1.0)) * Degrees;
-	float viewElevation = asin(clamp(direction.z, -1.0, 1.0)) * Degrees;
-
-	// Sun dogs: horizontal plate crystals refract through their side faces with Bravais' index for the inclined ray.
-	[branch] if (Halo.z > 0.0 && lightElevation < 60.0)
-	{
-		float3 index = sqrt(IceIndex * IceIndex - sinLight * sinLight) / max(cosLight, 1e-3);
-		float3 minimum = (2.0 * asin(saturate(index * 0.5)) - Math::PI / 3.0) * Degrees;
-		float wobble = viewElevation - lightElevation;
-		halo += Halo.z * HaloProfile(azimuth - minimum) * exp(-wobble * wobble * 1.4) * (1.0 - smoothstep(35.0, 60.0, lightElevation));
-	}
-
-	// Circumzenithal arc: in through the plates' top face, out through a side face, so sin h = sqrt(n^2 - cos^2 e).
-	[branch] if (Halo.w > 0.0 && lightElevation < 32.2)
-	{
-		float3 sinArc = IceIndex * IceIndex - cosLight * cosLight;
-		float3 arcElevation = asin(sqrt(saturate(sinArc))) * Degrees;
-		float3 offset = viewElevation - arcElevation;
-		float spread = pow(saturate(cos(azimuth / Degrees)), 2.0);
-		float3 arc = (sinArc < 1.0) * exp(-offset * offset * 2.5) * spread;
-		halo += Halo.w * arc * smoothstep(0.0, 8.0, lightElevation) * (1.0 - smoothstep(26.0, 32.2, lightElevation));
-	}
-
-	return max(halo, 0.0) * smoothstep(-0.01, 0.05, direction.z);
-}
-
-float4 main(Rainbows::Interpolants input) :
-	SV_Target
-{
-	float3 direction = normalize(input.ViewPoint.xyz / input.ViewPoint.w - input.Eye);
-	float3 toLight = normalize(SharedData::DirLightDirection.xyz);
-
-	float night = saturate((0.03 - SharedData::SunDirection.z) / 0.08);
-	float moonAligned = max(dot(toLight, SharedData::MasserDirection.xyz), dot(toLight, SharedData::SecundaDirection.xyz));
-	float moonLight = smoothstep(MoonAlignedLow, MoonAlignedHigh, moonAligned);
-	float above = smoothstep(-0.02, 0.04, toLight.z);
-
-	float3 radiance = BowRadiance(input, direction, toLight, night, above * lerp(1.0, MoonIntensity * moonLight, night));
-
-	float haloUp = above * moonLight * night;
-	[branch] if (any(Halo > 0.0) && haloUp > 0.0)
-	{
-		// Halos form in cirrus far above the haze: anything in front of the sky hides them.
-		float depth = SceneDepth.Load(int3(input.Position.xy, 0));
-		if (abs(depth - FrameBuffer::FarPlaneDepth()) < 1e-6) {
-			float3 halo = HaloRadiance(direction, toLight) * haloUp;
-			radiance += lerp(halo, Color::RGBToLuminance(halo), night * NightDesaturation);
-		}
-	}
-
-	if (all(radiance <= 0.0))
-		discard;
-
-	// The profiles are linear light, so the light's color must be too (a no-op under Linear Lighting).
+	// The LUT is linear light, so the light's color must be too (a no-op under Linear Lighting).
 	float3 light = ColorManagement::SceneToLinear(Color::DirectionalLight(SharedData::DirLightColor.xyz)) * Color::BRDFScale;
-	return float4(PreExposure::Encode(radiance * light), 0.0);
+	return float4(PreExposure::Encode(bow * light * transmittance * amount), 0.0);
 }

@@ -28,16 +28,20 @@ public:
 	 */
 	struct SettingsState
 	{
-		bool& settingToggleKey;          /**< @brief True while capturing a new menu toggle key. */
-		bool& settingsEffectsToggle;     /**< @brief True while capturing a new effects toggle key. */
-		bool& settingSkipCompilationKey; /**< @brief True while capturing a new skip-compilation key. */
-		bool& settingOverlayToggleKey;   /**< @brief True while capturing a new overlay toggle key. */
-		bool& settingShaderBlockPrevKey; /**< @brief True while capturing a new shader-block-previous key. */
-		bool& settingShaderBlockNextKey; /**< @brief True while capturing a new shader-block-next key. */
-		bool& settingCSEditorToggleKey;  /**< @brief True while capturing a new CS Editor toggle key. */
-		bool& settingScreenshotKey;      /**< @brief True while capturing a new screenshot key. */
-		bool& settingEffects11ToggleKey; /**< @brief True while capturing a new Effects 11 toggle key. */
-		bool& settingEffects11EditorKey; /**< @brief True while capturing a new Effects 11 editor key. */
+		bool& settingToggleKey;                    /**< @brief True while capturing a new menu toggle key. */
+		bool& settingsEffectsToggle;               /**< @brief True while capturing a new effects toggle key. */
+		bool& settingSkipCompilationKey;           /**< @brief True while capturing a new skip-compilation key. */
+		bool& settingOverlayToggleKey;             /**< @brief True while capturing a new overlay toggle key. */
+		bool& settingShaderBlockPrevKey;           /**< @brief True while capturing a new shader-block-previous key. */
+		bool& settingShaderBlockNextKey;           /**< @brief True while capturing a new shader-block-next key. */
+		bool& settingCSEditorToggleKey;            /**< @brief True while capturing a new CS Editor toggle key. */
+		bool& settingScreenshotKey;                /**< @brief True while capturing a new screenshot key. */
+		bool& settingEffects11ToggleKey;           /**< @brief True while capturing a new Effects 11 toggle key. */
+		bool& settingEffects11EditorKey;           /**< @brief True while capturing a new Effects 11 editor key. */
+		bool& settingNeuralRenderingToggleKey;     /**< @brief True while capturing a new Neural Rendering toggle key. */
+		bool& settingNeuralRenderingCompareKey;    /**< @brief True while capturing a new Neural Rendering comparison screenshot key. */
+		bool& settingNeuralRenderingScaleUpKey;    /**< @brief True while capturing a new Neural Rendering scale up key. */
+		bool& settingNeuralRenderingScaleDownKey;  /**< @brief True while capturing a new Neural Rendering scale down key. */
 	};
 
 	/**
@@ -59,6 +63,8 @@ public:
 	static void RenderThemeSaveNote();
 	/** @brief Whether the theme differs from the selected theme's file, as of the last CheckThemeChanged(). */
 	static bool IsThemeDirty();
+	/** @brief Opens Interface > Themes the next time the General page draws. */
+	static void RequestThemesTab();
 	/**
 	 * @brief Compares the theme with the selected theme's file, for IsThemeDirty(). Call once a frame after the menu draws.
 	 * @param interacted A value was edited or something was clicked this frame; otherwise only a theme undo triggers the check.

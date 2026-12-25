@@ -32,6 +32,8 @@ public:
 	{
 		bool EnableTerrainShadow = true;
 		bool HalfResShadowMap = true;  ///< Shadow map at half the height map's resolution.
+		/** Leave loaded terrain out of the farthest sun shadow cascade and let the heightmap shadow it instead. */
+		bool ReplaceFarCascadeTerrain = false;
 	} settings;
 
 	bool needPrecompute = false;

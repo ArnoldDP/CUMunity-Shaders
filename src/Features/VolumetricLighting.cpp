@@ -399,7 +399,6 @@ void VolumetricLighting::ApplyGodRaySettings()
 		if (uniformStrength > 1e-4f)
 			godRayBufferData.GodRayGain = strength / uniformStrength - 1.0f;
 	}
-	renderData.intensity *= globals::features::interiorSun.GetVolumetricIntensity();
 
 	if (shaftDefinition != 0.0f) {
 		const float target = shaftDefinition > 0.0f ? MaxForwardScattering : 0.0f;
@@ -600,8 +599,9 @@ RE::BSImagespaceShader* VolumetricLighting::CreateShader(const std::string_view&
 
 RE::BSImagespaceShader* VolumetricLighting::GetOrCreateGenerateCS(RE::BSComputeShader* computeShader)
 {
+	// Not named after the game's shader: files or cached bytecode of a per-slice version must never run as a one-pass dispatch
 	if (generateCS == nullptr)
-		generateCS = CreateShader("BSImagespaceShaderVolumetricLightingGenerateCS", "ISVolumetricLightingGenerateCS", computeShader);
+		generateCS = CreateShader("BSImagespaceShaderVolumetricLightingGenerateCS", "ISVolumetricLightingAccumulateCS", computeShader);
 	return generateCS;
 }
 
@@ -615,14 +615,14 @@ RE::BSImagespaceShader* VolumetricLighting::GetOrCreateRaymarchCS(RE::BSComputeS
 RE::BSImagespaceShader* VolumetricLighting::GetOrCreateBlurHCS(RE::BSComputeShader* computeShader)
 {
 	if (blurHCS == nullptr)
-		blurHCS = CreateShader("BSImagespaceShaderVolumetricLightingBlurHCS", "ISVolumetricLightingBlurHCS", computeShader);
+		blurHCS = CreateShader("BSImagespaceShaderVolumetricLightingBlurHCS", BlurHCSFileName, computeShader);
 	return blurHCS;
 }
 
 RE::BSImagespaceShader* VolumetricLighting::GetOrCreateBlurVCS(RE::BSComputeShader* computeShader)
 {
 	if (blurVCS == nullptr)
-		blurVCS = CreateShader("BSImagespaceShaderVolumetricLightingBlurVCS", "ISVolumetricLightingBlurVCS", computeShader);
+		blurVCS = CreateShader("BSImagespaceShaderVolumetricLightingBlurVCS", BlurVCSFileName, computeShader);
 	return blurVCS;
 }
 
@@ -649,6 +649,13 @@ void VolumetricLighting::SetGenerateResources(const bool bind) const
 	ID3D11ShaderResourceView* shadowMean = bind && physicalSky.texCloudShadowMean ? physicalSky.texCloudShadowMean->srv.get() : nullptr;
 	context->CSSetShaderResources(CloudShadowVolumeSlot, 1, &shadowVolume);
 	context->CSSetShaderResources(CloudShadowMeanSlot, 1, &shadowMean);
+}
+
+void VolumetricLighting::OnGenerateDispatch(const bool isReplaced, uint32_t& threadGroupCountZ)
+{
+	volumeAccumulated = isReplaced;
+	if (isReplaced)
+		threadGroupCountZ = 1;
 }
 
 void VolumetricLighting::SetGroupCountsHCS(uint32_t& threadGroupCountX, uint32_t& threadGroupCountY) const

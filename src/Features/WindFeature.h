@@ -24,7 +24,7 @@ struct WindFeature : Feature
 
 	struct Settings
 	{
-		bool Enabled = false;
+		bool Enabled = true;
 		// How often gusts come: 1 = a chance of a gust about every 14 seconds, 2 = twice as often.
 		float GustFrequency = 1.0f;
 		// Snow and rain are pushed along the wind by the gust: 1 = about 1500 world units per second at a full gust. 0 = off.

@@ -11,8 +11,10 @@ namespace NativeMenu
 {
 	void __stdcall CommitAndSave(float)
 	{
-		if (auto* state = globals::state)
+		if (auto* state = globals::state) {
 			state->Save();
+			state->InvalidateEditsUnderBaselines();
+		}
 	}
 
 	bool IsFeatureEditable(const std::string& featureShortName)
