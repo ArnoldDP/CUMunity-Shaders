@@ -1937,6 +1937,7 @@ PS_OUTPUT main(PS_INPUT input)
 	IceCover::Apply(ice, input.WPosition.xyz, viewDirection, specularColor, iceSunlight, skylightingDiffuse, Normals01Sampler, finalColorPreFog, waterOpacity);
 #								else
 	IceCover::Apply(ice, input.WPosition.xyz, viewDirection, specularColor, iceSunlight, 1.0, Normals01Sampler, finalColorPreFog, waterOpacity);
+#								endif
 #							endif
 
 	finalColorPreFog = ApplyWaterSurfaceMedium(finalColorPreFog, input);
