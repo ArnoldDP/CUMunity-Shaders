@@ -2,7 +2,7 @@
 //
 // The simulation takes over the game's rapids, waterfall pool and creek meshes inside its window, making their
 // whitewater and turbulence itself (PhysicalWater/Rapids.h). Their foam and water shapes carry
-// Permutation::ExtraFlags::ShallowWaterMesh, and fade out where the simulation covers the water they float on.
+// Permutation::ExtraFeatureFlags::ShallowWaterMesh, and fade out where the simulation covers the water they float on.
 
 #ifndef PHYSICAL_WATER_MESH_COVER_HLSLI
 #define PHYSICAL_WATER_MESH_COVER_HLSLI

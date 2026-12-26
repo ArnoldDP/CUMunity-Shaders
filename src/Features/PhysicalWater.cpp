@@ -1220,18 +1220,18 @@ PhysicalWater::CommonBufferData PhysicalWater::GetCommonBufferData() const
 
 void PhysicalWater::SetupGeometry(RE::BSRenderPass* a_pass, bool a_effectShader)
 {
-	constexpr auto meshFlag = static_cast<uint32_t>(State::ExtraShaderDescriptors::ShallowWaterMesh);
-	constexpr auto waterfallFlag = static_cast<uint32_t>(State::ExtraShaderDescriptors::Waterfall);
+	constexpr auto meshFlag = static_cast<uint32_t>(State::ExtraFeatureDescriptors::ShallowWaterMesh);
+	constexpr auto waterfallFlag = static_cast<uint32_t>(State::ExtraFeatureDescriptors::Waterfall);
 	auto& permutation = globals::state->permutationData;
-	permutation.ExtraShaderDescriptor &= ~(meshFlag | waterfallFlag);
+	permutation.ExtraFeatureDescriptor &= ~(meshFlag | waterfallFlag);
 	if (!a_pass)
 		return;
 	if (shallowWater.ReplacesMesh(a_pass->geometry, a_pass->shaderProperty, a_effectShader))
-		permutation.ExtraShaderDescriptor |= meshFlag;
+		permutation.ExtraFeatureDescriptor |= meshFlag;
 	if (!a_effectShader && settings.DrawWaterfalls) {
 		const auto waterfall = waterfalls.Describe(a_pass);
 		if (waterfall.kind != Waterfalls::Kind::None) {
-			permutation.ExtraShaderDescriptor |= waterfallFlag;
+			permutation.ExtraFeatureDescriptor |= waterfallFlag;
 			permutation.WaterfallData = { waterfall.lip, waterfall.kind == Waterfalls::Kind::Churn ? 1.0f : 0.0f, 0.0f, 0.0f };
 		}
 	}

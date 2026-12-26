@@ -1029,7 +1029,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 #	if defined(PHYSICAL_WATER)
 	// Rapids foam and water the flow simulation draws instead
-	[branch] if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::ShallowWaterMesh)
+	[branch] if (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::ShallowWaterMesh)
 		alpha *= 1.0 - PhysicalWater::GetMeshCover(input.WorldPosition.xyz);
 #	endif
 

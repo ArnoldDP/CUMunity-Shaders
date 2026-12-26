@@ -2463,7 +2463,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(PHYSICAL_WATER_FALLS)
 	// A waterfall shape: Physical Water draws its water, which the shape's texture only shapes
-	const bool isWaterfall = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::Waterfall;
+	const bool isWaterfall = Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::Waterfall;
 	PhysicalWater::Waterfall::Water waterfall = (PhysicalWater::Waterfall::Water)0;
 	[branch] if (isWaterfall)
 	{
@@ -2533,7 +2533,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif  // !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
 #		if defined(PHYSICAL_WATER)
 	// Rapids foam the flow simulation draws instead
-	[branch] if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::ShallowWaterMesh)
+	[branch] if (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::ShallowWaterMesh)
 		alpha *= 1.0 - PhysicalWater::GetMeshCover(input.WorldPosition.xyz);
 #		endif
 #		if defined(PHYSICAL_WATER_FALLS) && defined(DO_ALPHA_TEST)
@@ -5017,7 +5017,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif  // !(defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS))
 #			if defined(PHYSICAL_WATER)
 	// Rapids foam and water the flow simulation draws instead
-	[branch] if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::ShallowWaterMesh)
+	[branch] if (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::ShallowWaterMesh)
 	{
 		const float meshCover = PhysicalWater::GetMeshCover(input.WorldPosition.xyz);
 		alpha *= 1.0 - meshCover;

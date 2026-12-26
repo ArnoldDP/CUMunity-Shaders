@@ -317,8 +317,8 @@ struct PhysicalWater : Feature
 	CommonBufferData GetCommonBufferData() const;
 	/**
 	 * @brief Flags a Lighting or Effect draw that is a foam or water shape of a rapids mesh the flow simulation takes over,
-	 * so its shader fades it where the simulation covers the water (State::ExtraShaderDescriptors::ShallowWaterMesh), and a
-	 * Lighting draw of a waterfall shape, whose water the shader draws itself (State::ExtraShaderDescriptors::Waterfall,
+	 * so its shader fades it where the simulation covers the water (State::ExtraFeatureDescriptors::ShallowWaterMesh), and a
+	 * Lighting draw of a waterfall shape, whose water the shader draws itself (State::ExtraFeatureDescriptors::Waterfall,
 	 * with the falls' lip in PermutationCB::WaterfallData).
 	 * @param a_pass The draw
 	 * @param a_effectShader The draw uses the Effect shader rather than the Lighting shader

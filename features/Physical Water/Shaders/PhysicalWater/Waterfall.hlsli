@@ -1,7 +1,7 @@
 // Falling water drawn along the game's waterfall meshes (Lighting.hlsl, env-mapped permutations).
 //
 // A waterfall mesh only gives the path its water takes (PhysicalWater/Waterfalls.h flags its draws with
-// Permutation::ExtraFlags::Waterfall). Its look comes from the water's fall instead of its textures:
+// Permutation::ExtraFeatureFlags::Waterfall). Its look comes from the water's fall instead of its textures:
 //
 // - Water leaves the lip at kLipSpeed and gains speed with the height it has fallen, v = sqrt(v0^2 + 2 g h), up to
 //   kMaxSpeed, where the air holds a falling sheet back.

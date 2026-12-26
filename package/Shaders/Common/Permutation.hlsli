@@ -114,9 +114,7 @@ namespace Permutation
 		static const uint PlacedEffect = (1 << 26);
 		static const uint PlacedFire = (1 << 27);  // Shares bit 27 with NeuralObjectGroupHigh (Effect.hlsl only).
 		static const uint HairNormalFlow = (1 << 25);  // Shares bit 25 with IsGalaxyLayer (Lighting.hlsl only).
-		static const uint ShallowWaterMesh = (1 << 28);  // a rapids foam or water shape Physical Water's flow simulation takes over
 		static const uint SnowInactive = (1u << 29);
-		static const uint Waterfall = (1u << 30);  // a waterfall shape whose water Physical Water draws (PhysicalWater/Waterfall.hlsli)
 	}
 
 	namespace ExtraFeatureFlags
@@ -130,6 +128,8 @@ namespace Permutation
 		static const int THLandHasDisplacement = (1 << 9);
 		static const int TVMeshVariation = (1 << 10);
 		static const int TerrainNoBlend = (1 << 11);  // the mesh opts out of Terrain Blending
+		static const int ShallowWaterMesh = (1 << 12);  // a rapids foam or water shape Physical Water's flow simulation takes over
+		static const int Waterfall = (1 << 13);  // a waterfall shape whose water Physical Water draws (PhysicalWater/Waterfall.hlsli)
 	}
 
 	cbuffer PerShader : register(b4)
@@ -143,7 +143,7 @@ namespace Permutation
 		uint BaseTextureIsWorking;
 		uint RenderToUI;
 		float GrassCanopyHeight;  // Model-space height of the grass mesh being drawn
-		// Physical Water's falling water (ExtraFlags::Waterfall): x = absolute world height of the lip, game units;
+		// Physical Water's falling water (ExtraFeatureFlags::Waterfall): x = absolute world height of the lip, game units;
 		// y = 1 for the churn where a falls lands, 0 for falling water; zw unused
 		float4 WaterfallData;
 

@@ -490,9 +490,7 @@ public:
 		PlacedEffect = 1 << 26,
 		PlacedFire = 1 << 27,  // Shares bit 27 with NeuralObjectGroupHigh (Effect draws only).
 		HairNormalFlow = 1 << 25,  ///< Hair normal map holds normal xy in RG, flow xy in BA (HairSpecular). Shares bit 25 with IsGalaxyLayer (Lighting draws only).
-		ShallowWaterMesh = 1 << 28,
 		SnowInactive = 1 << 29,
-		Waterfall = 1 << 30,
 	};
 
 	/** @brief Bitflags describing extra feature-specific properties related to terrain displacement and material models. */
@@ -507,7 +505,9 @@ public:
 		ETMaterialModel = 0b111 << 6,
 		THLandHasDisplacement = 1 << 9,
 		TVMeshVariation = 1 << 10,
-		TerrainNoBlend = 1 << 11
+		TerrainNoBlend = 1 << 11,
+		ShallowWaterMesh = 1 << 12,
+		Waterfall = 1 << 13
 	};
 
 	bool inWorld = false;
