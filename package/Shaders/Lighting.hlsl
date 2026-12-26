@@ -291,7 +291,7 @@ VS_OUTPUT main(VS_INPUT input
 
 	float3x4 previousWorldMatrix =
 		Skinned::GetBoneTransformMatrix(PreviousBones, actualIndices, PreviousBonesPivot, input.BoneWeights);
-	precise float4 previousSkinPosition = inputPosition;
+	precise float4 previousSkinPosition = previousInputPosition;
 	{
 		uint prevSize;
 		SoftBodyPrevVertices.GetDimensions(prevSize);
@@ -299,7 +299,7 @@ VS_OUTPUT main(VS_INPUT input
 			const uint2 prevHead = SoftBodyPrevVertices.Load2(0);
 			const uint  prevAt = 16 + vertexID * prevHead.x;
 			if (prevHead.y == 1 && prevAt + 12 <= prevSize)
-				previousSkinPosition.xyz = asfloat(SoftBodyPrevVertices.Load3(prevAt)) + (inputPosition.xyz - input.Position.xyz);  // with what was added to this frame's (fur)
+				previousSkinPosition.xyz = asfloat(SoftBodyPrevVertices.Load3(prevAt)) + (previousInputPosition.xyz - input.Position.xyz);  // with what was added to last frame's (fur, tree sway)
 		}
 	}
 	precise float4 previousWorldPosition =

@@ -8,6 +8,7 @@ struct RadianceReflections : public Feature
 	virtual inline std::string GetName() override { return "Radiance Reflections"; }
 	virtual inline std::string GetShortName() override { return "RadianceReflections"; }
 	virtual inline std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
+	virtual bool IsDisabledByDefault() const override { return false; }
 	virtual inline std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
 		return {
@@ -44,7 +45,7 @@ struct RadianceReflections : public Feature
 
 	struct Settings
 	{
-		bool Enabled = false;          ///< Off by default while the feature is in beta.
+		bool Enabled = true;
 		float MaxDistance = 1500.0f;   ///< Longest reflection ray, game units.
 		int StepCount = 48;            ///< Most depth-pyramid steps per ray; the main cost control.
 		float Thickness = 20.0f;       ///< Assumed depth of surfaces seen on screen, game units.
