@@ -14,7 +14,7 @@ static const float kMaxStoredDepth = 65000.0;
 float4 LoadCurrent(int2 pixel)
 {
 	const float4 packed = BentNormalOcclusion[pixel];
-	return float4(FrameBuffer::ViewToWorld((packed.xyz * 2.0 - 1.0) * float3(1, 1, -1), false), packed.w);
+	return float4((packed.xyz * 2.0 - 1.0) * float3(1, 1, -1), packed.w);
 }
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
@@ -32,14 +32,14 @@ float4 LoadCurrent(int2 pixel)
 	float4 highest = current;
 	[unroll] for (int dy = -1; dy <= 1; ++dy)
 		[unroll] for (int dx = -1; dx <= 1; ++dx)
-		{
-			const int2 tap = (int2)dtid.xy + int2(dx, dy);
-			if (all((uint2)tap < FullSize) && Packed[tap] != 0u) {
-				const float4 neighbour = LoadCurrent(tap);
-				lowest = min(lowest, neighbour);
-				highest = max(highest, neighbour);
-			}
+	{
+		const int2 tap = (int2)dtid.xy + int2(dx, dy);
+		if (all((uint2)tap < FullSize) && Packed[tap] != 0u) {
+			const float4 neighbour = LoadCurrent(tap);
+			lowest = min(lowest, neighbour);
+			highest = max(highest, neighbour);
 		}
+	}
 
 	const float2 uv = (dtid.xy + 0.5) / (float2)FullSize;
 	const float2 prevUV = uv + MotionVectors[dtid.xy];
@@ -69,7 +69,10 @@ float4 LoadCurrent(int2 pixel)
 	}
 
 	float4 result = current;
-	if (confidence > 1e-3)
-		result = lerp(current, clamp(history / confidence, lowest, highest), DetailAOHistory * saturate(confidence * 2.0));
-	OutOcclusionDepthNormal[dtid.xy] = float4(result.w, min(viewZ, kMaxStoredDepth), GBuffer::EncodeNormal(normalize(result.xyz)));
+	if (confidence > 1e-3) {
+		const float4 previous = float4(FrameBuffer::WorldToView(history.xyz, false), history.w) / confidence;
+		result = lerp(current, clamp(previous, lowest, highest), DetailAOHistory * saturate(confidence * 2.0));
+	}
+	const float3 bentNormal = normalize(FrameBuffer::ViewToWorld(result.xyz, false));
+	OutOcclusionDepthNormal[dtid.xy] = float4(result.w, min(viewZ, kMaxStoredDepth), GBuffer::EncodeNormal(bentNormal));
 }

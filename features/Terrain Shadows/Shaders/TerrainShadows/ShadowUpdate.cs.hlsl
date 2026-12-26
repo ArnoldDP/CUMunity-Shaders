@@ -27,7 +27,7 @@ float2 GetInterpolatedHeightRW(float2 pxCoord, bool isVertical)
 	return lerp(heightA, heightB, frac((isVertical ? pxCoord.x : pxCoord.y) - .5));
 }
 
-// Highest terrain under one shadow texel, which covers a block of height texels when the shadow map is smaller.
+// Mean terrain under one shadow texel, which covers a block of height texels when the shadow map is smaller.
 float GetTerrainHeight(uint2 pxCoord, uint2 dims)
 {
 	uint2 heightDims;
@@ -37,9 +37,9 @@ float GetTerrainHeight(uint2 pxCoord, uint2 dims)
 	[loop] for (uint y = 0; y < scale.y; y++)
 	{
 		[loop] for (uint x = 0; x < scale.x; x++)
-			height = max(height, TexHeight[min(pxCoord * scale + uint2(x, y), heightDims - 1)]);
+			height += TexHeight[min(pxCoord * scale + uint2(x, y), heightDims - 1)];
 	}
-	return height;
+	return height / (scale.x * scale.y);
 }
 
 #define NTHREADS 128

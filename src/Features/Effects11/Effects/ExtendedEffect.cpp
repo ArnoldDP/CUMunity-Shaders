@@ -219,7 +219,7 @@ void ExtendedEffect::LoadWeatherData()
 		if (!std::filesystem::exists(filePath))
 			continue;
 
-		std::string filePathStr = filePath.string();
+		Effects11Util::Ini::SectionReader file(filePath.string());
 
 		WeatherValues values;
 		for (const auto& uiVar : uiVariables) {
@@ -237,16 +237,12 @@ void ExtendedEffect::LoadWeatherData()
 			const auto& alias = uiVar.hasRootAlias ? uiVar.displayName : uiVar.legacyKey;
 			auto readValue = [&](const std::string& suffix) {
 				const auto key = iniKey + suffix;
-				char buffer[1024];
-				auto read = [&](const std::string& address, const char* fallback) {
-					return GetPrivateProfileStringA(section.c_str(), address.c_str(), fallback, buffer, sizeof(buffer), filePathStr.c_str());
-				};
-				if (!read(key, "")) {
-					// Only a missing key returns the non-empty default. An empty override blocks the alias.
-					if (alias.empty() || !read(key, "1") || !read(alias + suffix, ""))
-						return;
-				}
-				values[key] = buffer;
+				const auto* value = file.Find(section, key);
+				// Only a missing key falls back to the alias. An empty override blocks it.
+				if (!value && !alias.empty())
+					value = file.Find(section, alias + suffix);
+				if (value && !value->empty())
+					values[key] = *value;
 			};
 			if (IsPerComponentVector(uiVar)) {
 				for (int c = 0; c < GetComponentCount(uiVar.type); ++c)
@@ -476,7 +472,7 @@ void ExtendedEffect::SyncWeatherVarFromUI(size_t index, uint32_t weatherID)
 	EnsureWeatherCaches();
 	const int slotIndex = index < weatherSlotOfVariable.size() ? weatherSlotOfVariable[index] : -1;
 
-	for (uint32_t linkedID : entry->weatherIDs) {
+	for (uint32_t linkedID : WeatherManager::GetSingleton().GetWeatherIDsSharingFile(*entry)) {
 		auto& values = weatherData[linkedID];
 		for (const auto& [key, value] : updates)
 			values[key] = value;

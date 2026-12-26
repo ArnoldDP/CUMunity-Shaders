@@ -11,8 +11,8 @@ struct EyeShading : Feature
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
-		return { T("feature.eye_shading.description", "Shades eyes as a glossy cornea over a recessed iris."),
-			{ T("feature.eye_shading.key_feature_1", "Sharp cornea highlights from the sun, lights and reflections"),
+		return { T("feature.eye_shading.description", "Shades human, elf and orc eyes as a glossy cornea over a recessed iris. Beast race and creature eyes keep the game's shading."),
+			{ T("feature.eye_shading.key_feature_1", "Sharp cornea highlights from the sun and lights"),
 				T("feature.eye_shading.key_feature_2", "Iris parallax that shifts with the viewing angle"),
 				T("feature.eye_shading.key_feature_3", "Lid occlusion darkens the sclera away from the iris"),
 				T("feature.eye_shading.key_feature_4", "Only eye draws use the extra shader code") } };
@@ -49,6 +49,6 @@ struct EyeShading : Feature
 	PerFrame GetCommonBufferData() const;
 	bool IsEligible(uint32_t a_descriptor) const;
 	bool ShouldPrecompile(uint32_t a_descriptor) const;
-	static bool IsEyePass(uint32_t a_descriptor);
+	static bool IsEyePass(uint32_t a_descriptor, const RE::BSRenderPass* a_pass);
 	static void Sanitize(Settings& a_settings);
 };

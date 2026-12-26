@@ -84,7 +84,6 @@ namespace
 		// Colors
 		{ Ids::kColors, "menu.settings.color_background", "Background" },
 		{ Ids::kColors, "menu.settings.color_text", "Text" },
-		{ Ids::kColors, "menu.settings.borders_and_separators", "Borders & Separators" },
 		{ Ids::kColors, "menu.settings.feature_headings", "Feature Headings" },
 		{ Ids::kColors, "menu.settings.status", "Status" },
 		{ Ids::kColors, "menu.settings.full_palette", "Full Palette" },
@@ -94,8 +93,8 @@ namespace
 		{ Ids::kStyling, "menu.settings.window_padding", "Window Padding" },
 		{ Ids::kStyling, "menu.settings.frame_padding", "Frame Padding" },
 		{ Ids::kStyling, "menu.settings.item_spacing", "Item Spacing" },
-		{ Ids::kStyling, "menu.settings.section_borders", "Borders" },
-		{ Ids::kStyling, "menu.settings.section_rounding", "Rounding" },
+		{ Ids::kStyling, "menu.settings.styling_tab_borders", "Borders" },
+		{ Ids::kStyling, "menu.settings.styling_tab_rounding", "Rounding" },
 		{ Ids::kStyling, "menu.settings.section_tables", "Tables" },
 		{ Ids::kStyling, "menu.settings.section_docking", "Docking" },
 		// Surfaces
@@ -112,9 +111,6 @@ namespace
 		{ Ids::kStyling, "menu.settings.surface_border_enabled", "Border" },
 		{ Ids::kStyling, "menu.settings.surface_shadow_enabled", "Shadow" },
 		// Header & Effects
-		{ Ids::kHeaderEffects, "menu.settings.use_monochrome_icons", "Use Monochrome Icons" },
-		{ Ids::kHeaderEffects, "menu.settings.use_monochrome_cs_logo", "Use Monochrome CS Logo" },
-		{ Ids::kHeaderEffects, "menu.settings.center_header_title", "Center Header Title" },
 		{ Ids::kHeaderEffects, "menu.settings.background_blur", "Background Blur" },
 		{ Ids::kHeaderEffects, "menu.settings.menu_fade", "Menu Fade" },
 		{ Ids::kHeaderEffects, "menu.settings.use_custom_cursor", "Use Custom Theme Cursor" },
@@ -931,11 +927,11 @@ void SettingsTabRenderer::RenderShadersSection()
 		Util::SectionCard card("##ShaderCacheStatus", MenuIcons::kShaders, T("menu.settings.card_shader_cache", "Shader Cache"));
 		const uint64_t failed = shaderCache->GetFailedTasks();
 		if (shaderCache->IsCompiling()) {
-			ImGui::TextColored(Util::Colors::GetInfo(), "%s",
-				i18n->Format("menu.status.compiling",
-						{ { "done", std::to_string(shaderCache->GetCompletedTasks()) }, { "total", std::to_string(shaderCache->GetTotalTasks()) } },
-						"Compiling shaders {done}/{total}")
-					.c_str());
+			const std::unordered_map<std::string, std::string> args{ { "done", std::to_string(shaderCache->GetCompletedTasks()) }, { "total", std::to_string(shaderCache->GetTotalTasks()) } };
+			const auto status = shaderCache->HasCompiledFromSource() ?
+			                        i18n->Format("menu.status.compiling", args, "Compiling shaders {done}/{total}") :
+			                        i18n->Format("menu.status.loading", args, "Loading shaders {done}/{total}");
+			ImGui::TextColored(Util::Colors::GetInfo(), "%s", status.c_str());
 		} else if (shaderCache->GetTotalTasks() == 0) {
 			Util::Text::Disabled("%s", T("menu.home.shaders_none", "No shaders compiled yet"));
 		} else {
@@ -1305,8 +1301,7 @@ void SettingsTabRenderer::RenderThemesSection()
 
 	ImGui::SameLine();
 	if (Util::LabeledButton("##OpenThemesFolder", Icons::TI(MenuIcons::kFolder), T("menu.settings.open_themes_folder", "Open Themes Folder"))) {
-		std::filesystem::path themesPath = Util::PathHelpers::GetThemesRealPath();
-		ShellExecuteA(NULL, "open", themesPath.string().c_str(), NULL, NULL, SW_SHOWNORMAL);
+		Util::FileHelpers::OpenWithShell(Util::PathHelpers::GetThemesRealPath());
 	}
 	Util::HoverTip(T("menu.settings.open_themes_folder_tooltip", "Opens the Themes folder where you can add custom theme files."));
 
@@ -1384,6 +1379,7 @@ void SettingsTabRenderer::RenderThemesSection()
 					showUpdateFeedback = true;
 					changedSettings.clear();
 				}
+				currentThemeInfo = themeManager->GetThemeInfo(currentThemePreset);
 			} else {
 				logger::warn("Cannot update theme '{}' - theme info not found", currentThemePreset);
 				updateSuccess = false;
@@ -1538,6 +1534,10 @@ void SettingsTabRenderer::RenderThemesSection()
 				// Use the existing SaveTheme method to serialize the theme settings
 				json currentThemeJson;
 				globals::menu->SaveTheme(currentThemeJson);
+				// The new theme has no folder of its own, so it keeps using the cursor images of the themes they came from
+				auto newTheme = globals::menu->GetSettings().Theme;
+				Util::CursorLoader::RecordSourceThemes(*globals::menu, newTheme);
+				currentThemeJson["Theme"] = Menu::ThemeToJson(newTheme);
 
 				std::string displayName = strlen(newThemeDisplayName) > 0 ? std::string(newThemeDisplayName) : std::string(newThemeName);
 				std::string description = strlen(newThemeDescription) > 0 ? std::string(newThemeDescription) : "";
@@ -1686,7 +1686,7 @@ void SettingsTabRenderer::RenderFontsSection()
 			}
 			ImGui::EndChild();
 			ImGui::PopStyleVar();
-			Util::SettingHint(Util::PathHelpers::ToUtf8(std::filesystem::path(roleSettings.File).filename()).c_str(), false);
+			Util::SettingHint(Util::PathHelpers::ToUtf8(Util::PathHelpers::FromUtf8(roleSettings.File).filename()).c_str(), false);
 
 			// Actions for this role
 			ImGui::Spacing();
@@ -2066,10 +2066,11 @@ void SettingsTabRenderer::RenderColorsSection()
 	DrawColorCard("##ColorsBase", MenuIcons::kPresets, T("menu.settings.colors_card_base", "Base"), baseColors);
 	DrawColorCard("##ColorsStatus", ICON_TI_ALERT_TRIANGLE, T("menu.settings.status", "Status"), statusColors);
 
-	const bool minimizedShown = pageState.filter.PassFilter("Minimized Transparency") && (!pageState.changedOnly || minimizedChanged);
+	const char* minimizedLabel = T("menu.settings.color_minimized_transparency", "Minimized Transparency");
+	const bool minimizedShown = pageState.filter.PassFilter(minimizedLabel) && (!pageState.changedOnly || minimizedChanged);
 	DrawColorCard("##ColorsHeadings", ICON_TI_LAYOUT_COLUMNS, T("menu.settings.feature_headings", "Feature Headings"), headingColors,
 		minimizedShown ? std::function<void()>([&] {
-			ImGui::SliderFloat(T("menu.settings.color_minimized_transparency", "Minimized Transparency"), &themeSettings.FeatureHeading.MinimizedFactor, 0.0f, 1.0f, "%.2f");
+			ImGui::SliderFloat(minimizedLabel, &themeSettings.FeatureHeading.MinimizedFactor, 0.0f, 1.0f, "%.2f");
 			if (minimizedChanged) {
 				ImGui::SameLine();
 				if (Util::IconButton("##ResetMinimized", Icons::TI(MenuIcons::kRestore), T("menu.settings.color_reset_tooltip", "Reset to the theme's colour")))

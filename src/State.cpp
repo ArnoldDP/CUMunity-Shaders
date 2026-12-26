@@ -9,6 +9,7 @@
 #include <pystring/pystring.h>
 
 #include "BaselineManager.h"
+#include "CSEditor/EditorWindow.h"
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
@@ -19,19 +20,21 @@
 #include "Features/CloudShadows.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
-#include "Features/EyeShading.h"
 #include "Features/ExtendedMaterials.h"
+#include "Features/EyeShading.h"
 #include "Features/HDRDisplay.h"
 #include "Features/HairSpecular.h"
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
+#include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 #include "Features/PhysicalWater.h"
 #include "Features/PostProcessing.h"
 #include "Features/PostProcessing/HistogramAutoExposure.h"
 #include "Features/ProceduralNightSky.h"
 #include "Features/RealRain.h"
 #include "Features/RemoteControl/NvPerf.h"
+#include "Features/ReverseZ.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
@@ -67,15 +70,44 @@ static thread_local std::vector<bool> s_perfEventEmitted;
 
 namespace
 {
-	bool ContainsEye(std::string_view a_name)
+	constexpr char FoldPathChar(char a_char)
 	{
-		constexpr std::string_view eye = "eye";
-		return std::search(
-				   a_name.begin(), a_name.end(),
-				   eye.begin(), eye.end(),
-				   [](char a_lhs, char a_rhs) {
-					   return static_cast<char>(std::tolower(static_cast<unsigned char>(a_lhs))) == a_rhs;
-				   }) != a_name.end();
+		if (a_char == '/')
+			return '\\';
+		return a_char >= 'A' && a_char <= 'Z' ? static_cast<char>(a_char + ('a' - 'A')) : a_char;
+	}
+
+	bool ContainsAny(std::string_view a_text, std::initializer_list<std::string_view> a_lowercaseWords)
+	{
+		return std::ranges::any_of(a_lowercaseWords, [&](std::string_view a_word) {
+			return !std::ranges::search(a_text, a_word, std::ranges::equal_to{}, FoldPathChar).empty();
+		});
+	}
+
+	// Lashes and brows count too: like the eyes they must stay as dark as the light that falls on them.
+	bool IsEyeShape(const RE::BSGeometry& a_geometry, const RE::BSLightingShaderMaterialBase& a_material)
+	{
+		using Feature = RE::BSShaderMaterial::Feature;
+		const auto skinned = [&] { return a_geometry.GetGeometryRuntimeData().skinInstance != nullptr; };
+		const auto named = [&](std::initializer_list<std::string_view> a_words) { return ContainsAny(a_geometry.name.c_str(), a_words); };
+		const auto textured = [&](std::initializer_list<std::string_view> a_words) {
+			return a_material.diffuseTexture && ContainsAny(a_material.diffuseTexture->name.c_str(), a_words);
+		};
+		switch (a_material.GetFeature()) {
+		case Feature::kEye:
+			return true;
+		case Feature::kEnvironmentMap:
+			// Overlays such as CVEO's EnvironmentScleraLayer only show by their texture folder that they are eyes.
+			return named({ "eye" }) || (skinned() && textured({ "\\eyes\\" }));
+		case Feature::kGlowMap:
+			return skinned() && (named({ "eye" }) || textured({ "\\eyes\\" }));
+		case Feature::kHairTint:
+			return named({ "lashes", "eyelash", "brows", "eyebrow" }) || textured({ "lashes", "eyelash", "brows", "eyebrow", "brow\\" });
+		case Feature::kDefault:
+			return skinned() && named({ "lashes", "eyelash" });
+		default:
+			return false;
+		}
 	}
 
 	bool IsEyePass(const RE::BSShader* a_shader, const RE::BSRenderPass* a_pass)
@@ -86,22 +118,14 @@ namespace
 				return true;
 		}
 
-		if (!a_pass || !a_pass->shaderProperty)
+		if (!a_pass || !a_pass->geometry || !a_pass->shaderProperty)
 			return false;
 
 		const auto* lightingProperty = a_pass->shaderProperty->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get() ?
 		                                   static_cast<const RE::BSLightingShaderProperty*>(a_pass->shaderProperty) :
 		                                   nullptr;
-		if (!lightingProperty || !lightingProperty->material)
-			return false;
-
-		const auto feature = lightingProperty->material->GetFeature();
-		if (feature == RE::BSShaderMaterial::Feature::kEye)
-			return true;
-
-		return feature == RE::BSShaderMaterial::Feature::kEnvironmentMap &&
-		       a_pass->geometry &&
-		       ContainsEye(a_pass->geometry->name.c_str());
+		return lightingProperty && lightingProperty->material &&
+		       IsEyeShape(*a_pass->geometry, *static_cast<const RE::BSLightingShaderMaterialBase*>(lightingProperty->material));
 	}
 
 	class LoadingMenuEvents final : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
@@ -212,7 +236,7 @@ void State::UpdateLightingVariant(RE::BSRenderPass* a_pass)
 		return;
 
 	ID3D11PixelShader* target = variant.full;
-	if (variant.eyeEligible && EyeShading::IsEyePass(variant.descriptor)) {
+	if (variant.eyeEligible && EyeShading::IsEyePass(variant.descriptor, a_pass)) {
 		if (!variant.eyeResolved) {
 			variant.eyeResolved = true;
 			auto* eye = shaderCache->GetPixelShader(*variant.shader, variant.descriptor | static_cast<uint>(SIE::ShaderCache::LightingShaderFlags::EyeShading));
@@ -298,6 +322,9 @@ void State::Draw(bool a_isCompute)
 	auto context = globals::d3d::context;
 	auto& volumetricShadows = globals::features::volumetricShadows;
 	auto& skylighting = globals::features::skylighting;
+
+	if (!a_isCompute && globals::features::reverseZ.IsActive())
+		globals::features::reverseZ.UpdateDecalOffset();
 
 	if (shaderCache->IsEnabled()) {
 		if (terrainBlending.loaded && terrainBlending.settings.Enabled) {
@@ -517,6 +544,12 @@ void State::SetPostProcessingFallback(bool fallback)
 	sharedDataCB->Update(sharedData);
 }
 
+void State::SetFirstPersonView(bool firstPersonView)
+{
+	sharedData.FirstPersonView = firstPersonView;
+	sharedDataCB->Update(sharedData);
+}
+
 bool State::HandlePostProcessing(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output)
 {
 	globals::features::effects11.ClearTonemappedImage();
@@ -592,6 +625,8 @@ void State::Reset()
 			logger::critical("[D3D11] The graphics device was lost: 0x{:08X} ({})", static_cast<uint32_t>(reason), name);
 		}
 	}
+
+	EditorWindow::GetSingleton()->ReturnPauseAfterSave();
 
 	// Cache menu open states once per frame to avoid repeated IsMenuOpen calls
 	// (each call constructs a BSFixedString, which is expensive at scale).
@@ -1248,6 +1283,7 @@ void State::Save()
 	json settings;
 	std::unordered_map<std::string, json> savedEdits;
 	try {
+		ABTestingManager::GetSingleton()->Stop();
 		SaveToJson(settings);
 		savedEdits = KeepOnlyUserEdits(settings);
 		// The catalog writes its own section whenever it changes; this keeps it from being dropped here.
@@ -1513,6 +1549,10 @@ void State::SetDefines(std::string a_defines)
 			continue;
 		}
 		std::string name = pystring::strip(token[0]);
+		if (name == "LLFDEBUG") {
+			logger::warn("Ignoring feature-owned shader define {}", name);
+			continue;
+		}
 		std::string definition = token.size() == 2 ? pystring::strip(token[1]) : std::string{};
 		definesString += pystring::strip(define) + ";";
 		parsedDefines.emplace_back(std::move(name), std::move(definition));
@@ -1970,6 +2010,8 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 					data.WaterData[waterTile] = Util::TryGetWaterData((float)i * 4096.0f, (float)k * 4096.0f);
 				}
 			}
+			const auto eyePosition = Util::GetEyePosition();
+			data.WorldEyePosition = { eyePosition.x, eyePosition.y, eyePosition.z };
 		}
 
 		float waterTop = -FLT_MAX;

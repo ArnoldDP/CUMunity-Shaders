@@ -122,7 +122,7 @@ bool PostProcessingPresets::WriteBaseline(const std::filesystem::path& packRoot)
 	return true;
 }
 
-bool PostProcessingPresets::MigrateLegacyLut(json& document)
+bool PostProcessingPresets::MigrateLegacyLut(json& document, bool enabledIfMissing)
 {
 	if (!document.is_object())
 		return false;
@@ -139,8 +139,9 @@ bool PostProcessingPresets::MigrateLegacyLut(json& document)
 	const auto pathIt = settings.find("LutPath");
 	std::string path = pathIt != settings.end() && pathIt->is_string() ? pathIt->get<std::string>() : std::string{};
 	const auto enabledIt = lut.find("enabled");
-	const bool enabled = enabledIt == lut.end() ||
-	                     (enabledIt->is_boolean() ? enabledIt->get<bool>() : enabledIt->is_number() && enabledIt->get<double>() != 0.0);
+	const bool enabled = enabledIt == lut.end()   ? enabledIfMissing :
+	                     enabledIt->is_boolean() ? enabledIt->get<bool>() :
+	                                               enabledIt->is_number() && enabledIt->get<double>() != 0.0;
 	// An enabled block without a path drew nothing; a disabled one still switches off a lower layer's LUT.
 	if (enabled && path.empty())
 		return true;

@@ -1028,7 +1028,7 @@ namespace Util
 	// Icon loading functions
 	// `device` must remain alive for the SRV lifetime. Caller owns *out_srv and must `Release()` it.
 	bool LoadTextureFromFile(ID3D11Device* device,
-		const char* filename,
+		const std::filesystem::path& path,
 		ID3D11ShaderResourceView** out_srv,
 		ImVec2& out_size);
 

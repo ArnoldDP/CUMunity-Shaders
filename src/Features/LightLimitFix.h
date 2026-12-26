@@ -70,6 +70,7 @@ public:
 	};
 
 	bool HasShaderDefine(RE::BSShader::Type) override { return true; };
+	virtual std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
 
 	/** @brief Flags describing light properties for clustered rendering. */
 	enum class LightFlags : std::uint32_t

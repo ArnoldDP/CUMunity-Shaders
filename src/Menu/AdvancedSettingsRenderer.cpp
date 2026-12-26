@@ -13,6 +13,7 @@
 #include "Feature.h"
 #include "FeatureIssues.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
+#include "Features/ReverseZ.h"
 #include "Fonts.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
@@ -57,8 +58,8 @@ namespace
 		{ Ids::kShaderDebug, "menu.advanced.replace_original_shaders", "Replace Original Shaders" },
 		{ Ids::kShaderDebug, "menu.advanced.enable_shader_blocking", "Enable Shader Blocking" },
 		{ Ids::kActiveShaders, "menu.advanced.active_shaders", "Active Shaders" },
-		// Testing (the A/B testing label is not translated)
-		{ Ids::kTesting, nullptr, "A/B Test Interval" },
+		// Testing
+		{ Ids::kTesting, "feature.perf_overlay.ab_test_interval", "A/B Test Interval" },
 		{ Ids::kTesting, "menu.advanced.test_conditions", "Test Conditions" },
 		// Disable at Boot
 		{ Ids::kDisableAtBoot, "menu.settings.disabled_only", "Disabled only" },
@@ -277,7 +278,7 @@ void AdvancedSettingsRenderer::RenderLoggingSection()
 	if (const auto logPath = Util::PathHelpers::GetLogPath(); !logPath.empty()) {
 		ImGui::SameLine();
 		if (Util::LabeledButton("##OpenLogs", Icons::TI(MenuIcons::kLogs), T("menu.advanced.open_logs", "Open Logs")))
-			ShellExecuteA(NULL, "open", logPath.string().c_str(), NULL, NULL, SW_SHOWNORMAL);
+			Util::FileHelpers::OpenWithShell(logPath);
 	}
 }
 
@@ -295,8 +296,12 @@ void AdvancedSettingsRenderer::RenderShaderDebugSection()
 				ImGui::BeginDisabled();
 				ImGui::Checkbox(std::format("{}", magic_enum::enum_name(type)).c_str(), &state->enabledClasses[classIndex]);
 				ImGui::EndDisabled();
-			} else
+			} else {
+				const bool readsDepth = type == RE::BSShader::Type::ImageSpace || type == RE::BSShader::Type::Utility || type == RE::BSShader::Type::Water ||
+				                        type == RE::BSShader::Type::Effect || type == RE::BSShader::Type::Sky;
+				auto _disabled = Util::DisableGuard(readsDepth && globals::features::reverseZ.IsActive() && state->enabledClasses[classIndex]);
 				ImGui::Checkbox(std::format("{}", magic_enum::enum_name(type)).c_str(), &state->enabledClasses[classIndex]);
+			}
 		});
 		ImGui::EndTable();
 	}

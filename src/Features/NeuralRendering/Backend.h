@@ -72,8 +72,7 @@ public:
 		/// proxy and the edit is read back at the frame's resolution.
 		float resolutionScaleX = 1.0f;
 		float resolutionScaleY = 1.0f;
-		/// How @c colorIn is encoded: 0 = linear open-ended HDR scene colour, 1 = finished
-		/// gamma-2.2 display-referred frame (NeuralRendering::ColorDomain).
+		/// How @c colorIn is encoded (NeuralRendering::ColorDomain).
 		std::uint32_t colorDomain = 0;
 		/// How the scene-linear placements build the proxy (NeuralRendering::ProxyCurve);
 		/// ignored in the display-gamma domain.
@@ -174,6 +173,9 @@ public:
 	 * @return True after a successful Execute; false while latched, uninitialised, or torn down.
 	 */
 	bool IsFeatureAvailable() const;
+
+	/** @brief Reports whether an evaluation failed; stays set until the resources are released. */
+	bool HasFailed() const;
 
 	/**
 	 * @brief Delayed resolve diagnostics, updated only while measurement is enabled.

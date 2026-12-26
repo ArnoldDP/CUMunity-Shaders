@@ -4,6 +4,7 @@
 #include "Common/BRDF.hlsli"
 #include "Common/ColorManagement.hlsli"
 #include "Common/LightingCommon.hlsli"
+#include "Common/Permutation.hlsli"
 
 namespace HairBacklighting
 {
@@ -49,7 +50,8 @@ namespace HairBacklighting
 	 */
 	void AddDirectLight(inout DirectLightingOutput lightingOutput, DirectContext context, float3 geometricNormal, float3 baseColor)
 	{
-		if (SharedData::hairBacklightingSettings.Enable == 0)
+		// Lashes and brows (IsEye) stand off the face, so GetThinness takes them for the outline of the head behind them.
+		if (SharedData::hairBacklightingSettings.Enable == 0 || (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0)
 			return;
 
 		const float3 V = normalize(context.viewDir);

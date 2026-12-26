@@ -1,5 +1,6 @@
 #include "Common/DummyVSTexCoord.hlsl"
 #include "Common/FrameBuffer.hlsli"
+#include "Common/InteriorVolumetricSlices.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 
@@ -38,9 +39,27 @@ PS_OUTPUT main(PS_INPUT input)
 	static const float kVLThresholdBias = 1.0 / 128.0;
 
 	float2 screenPosition = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(input.TexCoord);
-	float depth = FrameBuffer::ToStandardDepth(DepthTex.Sample(DepthSampler, screenPosition).x);
+	float nativeDepth = DepthTex.Sample(DepthSampler, screenPosition).x;
+	float depth = FrameBuffer::ToStandardDepth(nativeDepth);
 
-	float repartition = clamp(RepartitionTex.SampleLevel(RepartitionSampler, depth, 0).x, 0, 0.9999);
+	float repartition;
+	// Mirrors VolumetricLighting::GetOrCreateGenerateCS: Interior Sun cells have their own volume.
+	[branch] if (SharedData::InInterior && SharedData::HasDirectionalShadows)
+	{
+		float3 dimensions;
+		VLTex.GetDimensions(dimensions.x, dimensions.y, dimensions.z);
+		repartition = InteriorVolumetricSlices::Coordinate(SharedData::GetScreenDepth(nativeDepth), dimensions.z);
+	}
+	else
+	{
+#	if defined(REVERSE_Z)
+		// The game's depth tables are built for a near plane of 15, whatever the camera uses
+		float tableDepth = saturate(1 - (1 - depth) * max(15.0 / SharedData::CameraData.y, 1));
+#	else
+		float tableDepth = depth;
+#	endif
+		repartition = clamp(RepartitionTex.SampleLevel(RepartitionSampler, tableDepth, 0).x, 0, 0.9999);
+	}
 	float vl = g_IntensityX_TemporalY.x * VLTex.SampleLevel(VLSampler, float3(input.TexCoord, repartition), 0).x;
 
 	const bool dither = !SharedData::enbSettings.Enable || !SharedData::enbSettings.GameVolumetricRaysDisableDithering;

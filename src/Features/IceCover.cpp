@@ -343,7 +343,6 @@ void IceCover::PostPostLoad()
 void IceCover::DataLoaded()
 {
 	texturesLoaded = LoadTextures();
-	texturesFailed = !texturesLoaded;
 }
 
 void IceCover::SetupResources()
@@ -372,32 +371,6 @@ void IceCover::SetupResources()
 	breakMap = std::make_unique<Texture2D>(texDesc, "IceCover::BreakMap");
 	breakMap->CreateSRV(srvDesc);
 	breakMap->CreateUAV(uavDesc);
-
-	D3D11_TEXTURE2D_DESC detailDesc{};
-	detailDesc.Width = DETAIL_SIZE;
-	detailDesc.Height = DETAIL_SIZE;
-	detailDesc.MipLevels = 0;
-	detailDesc.ArraySize = 4;
-	detailDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-	detailDesc.SampleDesc.Count = 1;
-	detailDesc.Usage = D3D11_USAGE_DEFAULT;
-	detailDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET;
-	detailDesc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-
-	D3D11_SHADER_RESOURCE_VIEW_DESC detailSrvDesc{};
-	detailSrvDesc.Format = detailDesc.Format;
-	detailSrvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-	detailSrvDesc.Texture2DArray.MipLevels = static_cast<UINT>(-1);
-	detailSrvDesc.Texture2DArray.ArraySize = detailDesc.ArraySize;
-
-	D3D11_UNORDERED_ACCESS_VIEW_DESC detailUavDesc{};
-	detailUavDesc.Format = detailDesc.Format;
-	detailUavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
-	detailUavDesc.Texture2DArray.ArraySize = detailDesc.ArraySize;
-
-	detailMap = std::make_unique<Texture2D>(detailDesc, "IceCover::DetailMap");
-	detailMap->CreateSRV(detailSrvDesc);
-	detailMap->CreateUAV(detailUavDesc);
 
 	probeParams = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ProbeParams>(), "IceCover::ProbeParams");
 
@@ -521,6 +494,34 @@ bool IceCover::LoadTextures()
 
 void IceCover::StartBake()
 {
+	if (!detailMap) {
+		D3D11_TEXTURE2D_DESC detailDesc{};
+		detailDesc.Width = DETAIL_SIZE;
+		detailDesc.Height = DETAIL_SIZE;
+		detailDesc.MipLevels = 0;
+		detailDesc.ArraySize = 4;
+		detailDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		detailDesc.SampleDesc.Count = 1;
+		detailDesc.Usage = D3D11_USAGE_DEFAULT;
+		detailDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET;
+		detailDesc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+
+		D3D11_SHADER_RESOURCE_VIEW_DESC detailSrvDesc{};
+		detailSrvDesc.Format = detailDesc.Format;
+		detailSrvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+		detailSrvDesc.Texture2DArray.MipLevels = static_cast<UINT>(-1);
+		detailSrvDesc.Texture2DArray.ArraySize = detailDesc.ArraySize;
+
+		D3D11_UNORDERED_ACCESS_VIEW_DESC detailUavDesc{};
+		detailUavDesc.Format = detailDesc.Format;
+		detailUavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
+		detailUavDesc.Texture2DArray.ArraySize = detailDesc.ArraySize;
+
+		detailMap = std::make_unique<Texture2D>(detailDesc, "IceCover::DetailMap");
+		detailMap->CreateSRV(detailSrvDesc);
+		detailMap->CreateUAV(detailUavDesc);
+	}
+
 	D3D11_TEXTURE2D_DESC texDesc{};
 	texDesc.Width = DETAIL_SIZE;
 	texDesc.Height = DETAIL_SIZE;
@@ -842,6 +843,7 @@ void IceCover::UpdateFrame()
 		if (active && worldSpace != lastWorldSpace) {
 			lastWorldSpace = worldSpace;
 			clearBreakMap = true;
+			brokenCells.clear();
 		}
 		const auto anchor = player->GetPosition();
 		// placed water is gathered even when nothing freezes, snow fades under it
@@ -1440,7 +1442,7 @@ RE::NiPoint3 IceCover::GetFireHit(const Fire& a_fire) const
 	auto hit = a_fire.position;
 	const Lake* crossed = nullptr;
 	for (const auto& lake : lakes) {
-		if (a_fire.velocity.z == 0.0f || a_fire.position.z >= lake.height) {
+		if (a_fire.velocity.z >= 0.0f || a_fire.position.z >= lake.height) {
 			continue;
 		}
 		if (crossed && lake.height >= crossed->height) {
@@ -1540,6 +1542,9 @@ void IceCover::AddStamp(float a_x, float a_y, float a_radius, float a_strength)
 // a sound only where the ice was still whole, so standing in a hole stays quiet
 void IceCover::Crack(const RE::NiPoint3& a_position)
 {
+	if (!baked) {
+		return;
+	}
 	const float hours = globals::game::calendar->GetHoursPassed();
 	const auto key = (static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int32_t>(std::floor(a_position.x / CrackCellSize)))) << 32) | static_cast<uint32_t>(static_cast<int32_t>(std::floor(a_position.y / CrackCellSize)));
 	const auto [cell, inserted] = brokenCells.try_emplace(key, hours);

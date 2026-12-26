@@ -1,10 +1,9 @@
 // Radiance Cascades' outdoor far layer for forward passes, which the deferred composite never reaches.
 // The texture sits in pixel-shader slot t104, bound only around the draws that read it (see
-// WaterCustomization's water shader hooks); SharedData::radianceCascadesSettings.ProbeFlags says
-// whether it is bound this frame.
+// WaterCustomization's water shader hooks); SharedData::radianceCascadesSettings.FarDims is zero
+// while it is not there to read.
 //
-// Mirrors FarProbeLight in RadianceReflections/Probes.hlsli and FarLightMS in
-// RadianceCascades/FarLayer.hlsli; keep them in step.
+// Mirrors FarProbeLight in RadianceReflections/Probes.hlsli; keep them in step.
 
 #ifndef RC_FORWARD_PROBES_HLSLI
 #define RC_FORWARD_PROBES_HLSLI
@@ -15,8 +14,6 @@ namespace ForwardProbes
 {
 	Texture3D<float3> FarRadiance : register(t104);  // outdoor far layer: six ambient-cube faces stacked along z
 
-	static const uint kForwardProbeFar = 1;  // Mirrors RadianceCascades::kForwardProbeFar.
-
 	static const float3 kSkyVolumeSize = 10000.0 * float3(1, 1, 0.5);  // Mirrors Skylighting::ARRAY_SIZE.
 	static const float kFarFadeMargin = 0.05;                          // Mirrors Skylighting::FADE_MARGIN.
 	static const uint3 kSkyDims = uint3(256, 256, 128);                // Mirrors Skylighting::ARRAY_DIM.
@@ -24,7 +21,7 @@ namespace ForwardProbes
 	/// Whether the outdoor far layer is bound this frame.
 	bool FarAvailable()
 	{
-		return (SharedData::radianceCascadesSettings.ProbeFlags & kForwardProbeFar) != 0;
+		return SharedData::radianceCascadesSettings.FarDims.x != 0;
 	}
 
 	float3 FarFace(float3 uvw, uint face, SamplerState linearSampler)

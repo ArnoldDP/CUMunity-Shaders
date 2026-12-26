@@ -556,6 +556,7 @@ bool EffectManager::ExecuteEffects(RE::BSGraphics::RenderTargetData& a_input, RE
 
 	auto& textureManager = TextureManager::GetSingleton();
 
+	UpdateLightParameters();
 	if (!prePassBeforeUpscaling)
 		ExecuteEffect(enbEffectPrePass, ids.usePrepass);
 	ExecuteEffect(enbDepthOfField, ids.useDepthOfField);
@@ -619,6 +620,7 @@ void EffectManager::ExecutePrePassBeforeUpscaling()
 	context->IASetInputLayout(inputLayout.get());
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 
+	UpdateLightParameters();
 	globals::profiler->BeginPass("Effects11::PrePass Before Upscaling");
 	if (enbEffectPrePass.BeginRenderResolution(renderWidth, renderHeight)) {
 		ExecuteEffect(enbEffectPrePass, ids.usePrepass);
@@ -1152,7 +1154,6 @@ void EffectManager::UpdateCommonData()
 		commonData.fieldOfView = camera->GetRuntimeData2().worldFOV;
 
 	UpdateCursorData();
-	UpdateLightParameters();
 }
 
 void EffectManager::UpdateCursorData()
@@ -1203,7 +1204,7 @@ void EffectManager::UpdateLightParameters()
 		return;
 
 	const auto sunDirection = globals::features::skySync.GetCelestialDirection(sky, SkySync::Caster::Sun);
-	const auto viewProj = globals::game::frameBufferCached.GetCameraViewProjUnjittered().Transpose();
+	const auto viewProj = globals::game::GetWorldFrameBuffer().GetCameraViewProjUnjittered().Transpose();
 	const auto clip = DirectX::SimpleMath::Vector4::Transform(DirectX::SimpleMath::Vector4(sunDirection.x, sunDirection.y, sunDirection.z, 0.0f), viewProj);
 	if (clip.w <= 0.0f)
 		return;

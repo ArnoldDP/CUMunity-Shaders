@@ -66,11 +66,18 @@ namespace
 	bool skipVanillaBloom = false;
 	std::optional<bool> savedVanillaLensFlare;
 
+	bool IsCameraUnderwater()
+	{
+		const auto* water = RE::TESWaterSystem::GetSingleton();
+		return water && (water->playerUnderwater || water->partiallyUnderwater);
+	}
+
 	struct VanillaDoF_IsActive
 	{
 		static bool thunk(RE::ImageSpaceEffectDepthOfField* effect)
 		{
-			return (!skipVanillaDoF || globals::state->permutationData.RenderToUI) && func(effect);
+			// The vanilla pass also draws the underwater fog
+			return (!skipVanillaDoF || globals::state->permutationData.RenderToUI || IsCameraUnderwater()) && func(effect);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -366,7 +373,8 @@ void PostProcessing::ProcessSettings(json& o_json)
 	// Scene blends reload every frame, so no info-level log and no per-load SetupResources:
 	// settings-dependent resources are reconciled in Draw.
 	logger::debug("Loading post processing settings...");
-	PostProcessingPresets::MigrateLegacyLut(o_json);
+	// User settings leave out what equals the default, and the old LUT effect was off by default
+	PostProcessingPresets::MigrateLegacyLut(o_json, false);
 
 	for (auto& feat : pipeline) {
 		if (feat && o_json.contains(feat->GetType())) {

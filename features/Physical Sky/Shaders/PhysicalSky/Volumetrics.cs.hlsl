@@ -1758,7 +1758,11 @@ static const float SHADOW_HISTORY_WEIGHT = 0.1;
 	float3 offset = frac(0.5 + rayStep * increment) - 0.5;
 	offset = float3(axis == 0u ? 0.0 : offset.x, axis == 1u ? 0.0 : offset.y, axis == 2u ? 0.0 : offset.z);
 	const float current = TexShadowVolume.SampleLevel(TransmittanceSampler, (float3(pixel) + 0.5 - offset) / float3(dims), 0);
-	RWShadowVolume[pixel] = info.historyValid != 0u ? lerp(TexShadowVolumeHistory[pixel], current, SHADOW_HISTORY_WEIGHT) : current;
+	const float2 moved = CloudShadowVolume::GridCenter(FrameBuffer::CameraPosAdjust.xy, info.shadowVolumeRange, dims.xy) -
+	                     CloudShadowVolume::GridCenter(info.previousCamera.xy, info.shadowVolumeRange, dims.xy);
+	const int3 previousPixel = int3(pixel) + int3(round(moved * float2(dims.xy) / info.shadowVolumeRange), 0);
+	const bool hasHistory = info.historyValid != 0u && all(previousPixel.xy >= 0) && all(previousPixel.xy < int2(dims.xy));
+	RWShadowVolume[pixel] = hasHistory ? lerp(TexShadowVolumeHistory[previousPixel], current, SHADOW_HISTORY_WEIGHT) : current;
 }
 
 RWTexture2D<float4> RWCloudShadowMean : register(u0);

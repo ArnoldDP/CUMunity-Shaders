@@ -21,6 +21,12 @@ namespace LightLimitFix
 		Light StrictLights[15];
 	};
 
+	// The first-person pass moves CameraPosAdjust near the world origin.
+	float3 GetWorldEyePosition()
+	{
+		return FirstPerson ? WorldEyePosition.xyz : FrameBuffer::CameraPosAdjust.xyz;
+	}
+
 	StructuredBuffer<Light> lights : register(t35);
 	StructuredBuffer<uint> lightList : register(t36);       //MAX_CLUSTER_LIGHTS * 16^3
 	StructuredBuffer<LightGrid> lightGrid : register(t37);  //16^3
@@ -203,9 +209,11 @@ namespace LightLimitFix
 			SharedData::lightLimitFixSettings.LocalShadowTexelSize, SharedData::lightLimitFixSettings.LocalShadowSamples, SharedData::lightLimitFixSettings.LocalShadowFilterRadius, backHalfShadow);
 	}
 
-	// The first-person viewmodel renders in a compressed depth range below this linearized
-	// value; occluders there are not part of the world.
-	static const float CONTACT_SHADOW_FIRST_PERSON_MAX_DEPTH = 16.5;
+	/** @brief Linearized depth below which the first-person viewmodel is drawn, in its compressed depth range; occluders there are not part of the world. */
+	float GetFirstPersonMaxDepth()
+	{
+		return SharedData::CameraData.y * 1.1;
+	}
 
 	static const float CONTACT_SHADOW_REFERENCE_DEPTH = 100.0;
 
@@ -343,7 +351,7 @@ namespace LightLimitFix
 						const float stepDepth = abs(rayDepth - previousRayDepth);
 						previousRayDepth = rayDepth;
 
-						[branch] if (sceneDepths.y > CONTACT_SHADOW_FIRST_PERSON_MAX_DEPTH && rayDepth > sceneDepths.x * (1.0 + sceneDepths.x * depthBias))
+						[branch] if (sceneDepths.y > GetFirstPersonMaxDepth() && rayDepth > sceneDepths.x * (1.0 + sceneDepths.x * depthBias))
 						{
 							if (rayDepth - sceneDepths.y < max(thickness, stepDepth)) {
 								occlusionSum += saturate((1.0 - t) * CONTACT_SHADOW_RAY_END_FADE);
@@ -362,7 +370,7 @@ namespace LightLimitFix
 
 	float3 GetVisibleSurfacePositionFromDepth(float3 viewPosition, float visibleDepth)
 	{
-		[flatten] if (visibleDepth > CONTACT_SHADOW_FIRST_PERSON_MAX_DEPTH && visibleDepth < viewPosition.z)
+		[flatten] if (visibleDepth > GetFirstPersonMaxDepth() && visibleDepth < viewPosition.z)
 			viewPosition *= visibleDepth / viewPosition.z;
 		return viewPosition;
 	}

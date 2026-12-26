@@ -62,7 +62,8 @@ namespace NeuralRenderingNGX
 	public:
 		/** @brief Access the process-wide runtime singleton. */
 		static Runtime& Instance();
-		~Runtime();
+		// Runs at process exit only, after Windows has unloaded NGX, so nothing may call into it any more
+		~Runtime() = default;
 		Runtime(const Runtime&) = delete;
 		Runtime& operator=(const Runtime&) = delete;
 

@@ -107,6 +107,11 @@ float4 main(Rainbows::Interpolants input) :
 	bow = lerp(bow, Color::RGBToLuminance(bow), night * NightDesaturation);
 
 	// The LUT is linear light, so the light's color must be too (a no-op under Linear Lighting).
-	float3 light = ColorManagement::SceneToLinear(Color::DirectionalLight(SharedData::DirLightColor.xyz)) * Color::BRDFScale;
+	float3 light = Color::DirectionalLight(SharedData::DirLightColor.xyz);
+#if defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled)
+		light *= PhysSky::SampleDirLightTr(LinearSampler);
+#endif
+	light = ColorManagement::SceneToLinear(light) * Color::BRDFScale;
 	return float4(PreExposure::Encode(bow * light * transmittance * amount), 0.0);
 }

@@ -1,12 +1,10 @@
 // Terrain RVT bake of LOD land: blends the LAND layers (C++: LodTerrain) into a page's scratch tile, encoded
 // as loaded land bakes it (TerrainVT::EncodeAlbedo). Albedo alpha is coverage: 0 where no LAND data is loaded.
 // LodTerrainData: ExtendedMaterialsLodTerrain.hlsli. LodTerrainPalette (t28): slice 2p diffuse, 2p + 1 normal (gloss in alpha) of palette entry p.
-// Texel rows grow with world y. Targets as TerrainVTBakePS: a texel with a TruePBR layer (LodTerrainPbr) is encoded as
-// TruePBR land bakes, else as legacy land with RMAOS defaults.
+// Texel rows grow with world y. Targets as TerrainVTBakePS; a legacy quad is encoded with RMAOS defaults.
 
-#define EM_LOD_TERRAIN_TILE_UNITS 128.0
 // Palette texels per layer UV tile.
-#define EM_LOD_TERRAIN_PALETTE_TEXELS 256.0
+#define EM_LOD_TERRAIN_PALETTE_TEXELS 512.0
 #define EM_VT_BAKE_TILE 144.0
 
 #include "Common/ColorManagement.hlsli"
@@ -17,8 +15,6 @@
 
 #if defined(TERRAIN_VARIATION)
 #	include "TerrainVariation/TerrainVariation.hlsli"
-// Lattice cells per layer UV tile: the loaded landscape's WORLD_SCALE over its 96 UV tiles per lattice unit.
-#	define EM_LOD_TERRAIN_VARIATION_SCALE (WORLD_SCALE / 96.0)
 #endif
 
 Texture2DArray<float4> LodTerrainPalette : register(t28);
@@ -37,11 +33,16 @@ VSOut FullscreenVS(uint id : SV_VertexID)
 	return o;
 }
 
-void Accumulate(uint4 texel, float f, inout float4 w03, inout float2 w45, inout float3 color)
+float4 UnpackBytes(uint bytes)
 {
-	w03 += f * float4(texel.x & 0xFF, (texel.x >> 8) & 0xFF, (texel.x >> 16) & 0xFF, texel.x >> 24);
-	w45 += f * float2(texel.y & 0xFF, (texel.y >> 8) & 0xFF);
-	color += f / 255.0 * float3(texel.w & 0xFF, (texel.w >> 8) & 0xFF, (texel.w >> 16) & 0xFF);
+	return float4(bytes & 0xFF, (bytes >> 8) & 0xFF, (bytes >> 16) & 0xFF, bytes >> 24) / 255.0;
+}
+
+void Accumulate(uint4 texel, float f, inout float4 w1, inout float4 w2, inout float3 color)
+{
+	w1 += f * UnpackBytes(texel.x);
+	w2 += f * UnpackBytes(texel.y);
+	color += f * UnpackBytes(texel.w).xyz;
 }
 
 struct PSOut
@@ -53,10 +54,10 @@ struct PSOut
 };
 
 /// A palette entry's diffuse as its texture samples on loaded land: the palette holds a TruePBR diffuse display-encoded.
-float4 SamplePaletteDiffuse(float2 uv, uint slice, float lod, bool pbr)
+float4 SamplePaletteDiffuse(float2 uv, uint slice, float lod, bool pbrLayer)
 {
 	const float4 texel = LodTerrainPalette.SampleLevel(BakeSampler, float3(uv, slice * 2), lod);
-	return pbr ? float4(TerrainVT::DecodeAlbedo(texel.rgb), texel.a) : texel;
+	return pbrLayer ? float4(TransferFunctions::Gamma22ToLinear(texel.rgb), texel.a) : texel;
 }
 
 PSOut TerrainVTLodBakePS(VSOut input)
@@ -69,14 +70,12 @@ PSOut TerrainVTLodBakePS(VSOut input)
 
 	const float2 worldXY = LodBakeRect.xy + input.position.xy / EM_VT_BAKE_TILE * LodBakeRect.zw;
 	const float2 local = worldXY - LodTerrainWindow.xy;
-	// Absolute: the window corner is a whole number of UV tiles, so the wrap is the same.
-	const float2 uv = float2(worldXY.x, -worldXY.y) / EM_LOD_TERRAIN_TILE_UNITS;
 #if defined(TERRAIN_VARIATION)
 	// Quad reads: taken before the per-texel branch.
-	const StochasticOffsets variation = ComputeStochasticOffsetsScaled(uv, EM_LOD_TERRAIN_VARIATION_SCALE, input.position.xy);
+	const StochasticOffsets variation = ComputeStochasticOffsets(worldXY, input.position.xy);
 #endif
-	// Bake texel against the palette texel (units per palette texel = tile units / palette texels).
-	const float lod = log2(max(LodBakeRect.z / EM_VT_BAKE_TILE / (EM_LOD_TERRAIN_TILE_UNITS / EM_LOD_TERRAIN_PALETTE_TEXELS), 1.0));
+	// Bake texel against the palette texel (palette texels across a quad = its UV tiles * EM_LOD_TERRAIN_PALETTE_TEXELS).
+	const float lod = log2(max(LodBakeRect.z / EM_VT_BAKE_TILE * LodTerrainWindow.w * EM_LOD_TERRAIN_PALETTE_TEXELS / EM_LOD_TERRAIN_QUAD_UNITS, 1.0));
 
 	const float2 cellF = local / EM_LOD_TERRAIN_CELL_UNITS;
 	const int2 cell = (int2)floor(cellF);
@@ -86,98 +85,105 @@ PSOut TerrainVTLodBakePS(VSOut input)
 	const uint2 q = min((uint2)inCell, 1u);
 	const uint2 quadTexel = uint2((slot.x * 2 + q.x) * 2, EM_LOD_TERRAIN_CELLS * 34 + slot.y * 2 + q.y);
 	const uint key = (uint(absCell.x) & 0xFFFF) | (uint(absCell.y) << 16);
-	[branch] if (LodTerrainWindow.z != 0.0 && all(cell >= 0) && all(cell < EM_LOD_TERRAIN_CELLS) && LodTerrainData.Load(int3(quadTexel + uint2(1, 0), 0)).x == key)
+	const uint4 quadInfo = LodTerrainData.Load(int3(quadTexel + uint2(1, 0), 0));
+	[branch] if (LodTerrainWindow.z != 0.0 && all(cell >= 0) && all(cell < EM_LOD_TERRAIN_CELLS) && quadInfo.x == key)
 	{
-		const uint2 slices = LodTerrainData.Load(int3(quadTexel, 0)).xy;
+		const uint4 quadLayers = LodTerrainData.Load(int3(quadTexel, 0));
+		const bool pbr = (quadInfo.w & EM_LOD_TERRAIN_QUAD_PBR) != 0;
+		// As the engine's land mesh: from 0 at the quad's south-west corner, v northward.
+		const float2 uv = (inCell - q) * LodTerrainWindow.w;
 
 		const float2 grid = (inCell - q) * 16.0;
 		const uint2 v0 = min((uint2)grid, 15u);
 		const float2 f = grid - v0;
 		const int2 base = int2(slot * 34 + q * 17 + v0);
-		float4 w03 = 0;
-		float2 w45 = 0;
+		float4 w1 = 0;
+		float4 w2 = 0;
 		float3 vertexColor = 0;
-		Accumulate(LodTerrainData.Load(int3(base, 0)), (1 - f.x) * (1 - f.y), w03, w45, vertexColor);
-		Accumulate(LodTerrainData.Load(int3(base + int2(1, 0), 0)), f.x * (1 - f.y), w03, w45, vertexColor);
-		Accumulate(LodTerrainData.Load(int3(base + int2(0, 1), 0)), (1 - f.x) * f.y, w03, w45, vertexColor);
-		Accumulate(LodTerrainData.Load(int3(base + int2(1, 1), 0)), f.x * f.y, w03, w45, vertexColor);
+		Accumulate(LodTerrainData.Load(int3(base, 0)), (1 - f.x) * (1 - f.y), w1, w2, vertexColor);
+		Accumulate(LodTerrainData.Load(int3(base + int2(1, 0), 0)), f.x * (1 - f.y), w1, w2, vertexColor);
+		Accumulate(LodTerrainData.Load(int3(base + int2(0, 1), 0)), (1 - f.x) * f.y, w1, w2, vertexColor);
+		Accumulate(LodTerrainData.Load(int3(base + int2(1, 1), 0)), f.x * f.y, w1, w2, vertexColor);
 
-		// As loaded terrain's height blend (LandscapeHeightWeights, SharpenTerrainWeights): broken-up, smoothstepped
-		// weights sharpened by each layer's height, the diffuse alpha (its legacy height source).
-		const bool heightBlend = LodTerrainWindow.w != 0.0;
+		const float weightSum = max(dot(w1, 1.0) + dot(w2, 1.0), 1e-6);
+		w1 /= weightSum;
+		w2 /= weightSum;
+		// Loaded land blends by height only where its parallax is on (LANDSCAPE_PARALLAX_ENABLED).
+		const bool parallax = SharedData::extendedMaterialSettings.EnableParallax && (quadInfo.w & (EM_LOD_TERRAIN_QUAD_PBR | EM_LOD_TERRAIN_QUAD_DISPLACED)) != 0;
+		const bool heightBlend = SharedData::extendedMaterialSettings.EnableHeightBlending && (parallax || (!pbr && SharedData::extendedMaterialSettings.EnableTerrainParallax));
 		[branch] if (heightBlend)
-		{
-			const float sum = dot(w03, 1.0) + w45.x + w45.y;
-			w03 /= max(sum, 1e-6);
-			w45 /= max(sum, 1e-6);
-			BreakUpTerrainWeights(worldXY, w03, w45);
-			w03 = smoothstep(0, 1, w03);
-			w45 = smoothstep(0, 1, w45);
-		}
-		float weights[6] = { w03.x, w03.y, w03.z, w03.w, w45.x, w45.y };
-		float4 diffuse[6], normals[6], rmaosLayers[6];
-		float specPowers[6];
-		bool pbrLayers[6];
-		float logMax = -1e30;
-		[unroll] for (uint layer = 0; layer < 6; layer++)
+			ShapeTerrainWeights(worldXY, uint4(quadLayers.zw, quadInfo.yz), w1, w2);
+
+		float4 diffuse[EM_TERRAIN_LAYERS], normals[EM_TERRAIN_LAYERS], rmaosLayers[EM_TERRAIN_LAYERS];
+		float specPowers[EM_TERRAIN_LAYERS], heights[EM_TERRAIN_LAYERS];
+		[unroll] for (uint layer = 0; layer < EM_TERRAIN_LAYERS; layer++)
 		{
 			diffuse[layer] = 0;
 			normals[layer] = 0;
 			rmaosLayers[layer] = 0;
 			specPowers[layer] = 0;
-			pbrLayers[layer] = false;
-			const uint slice = ((layer < 4 ? slices.x : slices.y) >> ((layer & 3) * 8)) & 0xFF;
-			[branch] if (weights[layer] > (heightBlend ? 1e-3 : 0.5) && slice != 0xFF)
+			heights[layer] = 0;
+			const uint slice = (quadLayers[layer >> 2] >> ((layer & 3) * 8)) & 0xFF;
+			[branch] if ((layer < 4 ? w1[layer & 3] : w2[layer & 3]) > 0.0 && slice != 0xFF)
 			{
 				// As loaded TruePBR land: a TruePBR set's RMAOS, two-channel normal; a legacy set beside one gets
 				// roughness 1 - gloss and no specular.
 				rmaosLayers[layer] = LodTerrainPbr[slice];
-				pbrLayers[layer] = any(rmaosLayers[layer] != 0.0);
+				const bool pbrLayer = any(rmaosLayers[layer] != 0.0);
 				// Each tap converts to working space before the blend, as loaded land's do.
 #if defined(TERRAIN_VARIATION)
-				const float2 uv1 = frac(uv + variation.offset1);
-				const float2 uv2 = frac(uv + variation.offset2);
-				diffuse[layer] = StochasticBlendColorTaps(SamplePaletteDiffuse(uv1, slice, lod, pbrLayers[layer]), SamplePaletteDiffuse(uv2, slice, lod, pbrLayers[layer]), variation, true, pbrLayers[layer]);
+				const float2 uv1 = uv + variation.offset1;
+				const float2 uv2 = uv + variation.offset2;
+				diffuse[layer] = StochasticBlendColorTaps(SamplePaletteDiffuse(uv1, slice, lod, pbrLayer), SamplePaletteDiffuse(uv2, slice, lod, pbrLayer), variation, true, pbrLayer);
 				normals[layer] = StochasticBlendColorTaps(LodTerrainPalette.SampleLevel(BakeSampler, float3(uv1, slice * 2 + 1), lod), LodTerrainPalette.SampleLevel(BakeSampler, float3(uv2, slice * 2 + 1), lod), variation);
 #else
-				diffuse[layer] = ColorManagement::DiffuseToWorking(SamplePaletteDiffuse(frac(uv), slice, lod, pbrLayers[layer]), pbrLayers[layer]);
-				normals[layer] = LodTerrainPalette.SampleLevel(BakeSampler, float3(frac(uv), slice * 2 + 1), lod);
+				diffuse[layer] = ColorManagement::DiffuseToWorking(SamplePaletteDiffuse(uv, slice, lod, pbrLayer), pbrLayer);
+				normals[layer] = LodTerrainPalette.SampleLevel(BakeSampler, float3(uv, slice * 2 + 1), lod);
+#endif
+#if !defined(ENABLE_LL)
+				if (pbr && !pbrLayer)
+					diffuse[layer].rgb = TransferFunctions::Gamma22ToLinear(diffuse[layer].rgb / Color::PBRLightingScale);
 #endif
 				specPowers[layer] = LodTerrainSpecPower[slice >> 2][slice & 3];
-				if (pbrLayers[layer]) {
+				if (pbrLayer) {
 					const float2 xy = normals[layer].xy * 2.0 - 1.0;
 					normals[layer].z = sqrt(saturate(1.0 - dot(xy, xy))) * 0.5 + 0.5;
 				} else {
 					rmaosLayers[layer] = float4(1.0 - normals[layer].w, 0.0, 1.0, 0.0);
 				}
-				if (heightBlend) {
-					// log2 of pow(w * hb^(HEIGHT_MULT * h), hb), hb = 1 + HEIGHT_POWER
-					weights[layer] = (1 + HEIGHT_POWER) * (log2(weights[layer]) + HEIGHT_MULT * diffuse[layer].a * log2(1 + HEIGHT_POWER));
-					logMax = max(logMax, weights[layer]);
-				}
+				// As SampleTerrainHeights: the weight floor, and no height for a legacy set on TruePBR land.
+				if ((layer < 4 ? w1[layer & 3] : w2[layer & 3]) > 0.01 && (pbrLayer || !pbr))
+					heights[layer] = diffuse[layer].a - 0.5;
+			}
+			else if (layer < 4)
+			{
+				w1[layer & 3] = 0;
 			}
 			else
 			{
-				weights[layer] = heightBlend ? -1e30 : 0.0;
+				w2[layer & 3] = 0;
 			}
 		}
+		// The layers' heights at HeightScale 1, as the loaded bake stores them (BlendLandscapeHeights).
+		float height;
+		[branch] if (heightBlend)
+			height = SharpenTerrainLayers(heights, w1, w2);
+		else height = dot(w1, float4(heights[0], heights[1], heights[2], heights[3])) + dot(w2, float4(heights[4], heights[5], heights[6], heights[7]));
+
 		float3 blended = 0;
 		float4 normalGloss = 0;
 		float specPower = 0;
 		float4 rmaos = 0;
-		bool pbr = false;
-		float height = 0;
 		float total = 0;
-		[unroll] for (uint k = 0; k < 6; k++)
+		[unroll] for (uint k = 0; k < EM_TERRAIN_LAYERS; k++)
 		{
-			// A rejected layer (-1e30) stays out even when every layer is rejected and logMax is -1e30 too.
-			const float w = heightBlend ? (weights[k] > -1e29 ? exp2(weights[k] - logMax) : 0.0) : weights[k];
-			blended += diffuse[k].rgb * w;
-			normalGloss += normals[k] * w;
+			const float w = k < 4 ? w1[k & 3] : w2[k & 3];
+			// The weight floor of the loaded land's layer blend.
+			const float drawn = w > 0.01 ? w : 0.0;
+			blended += diffuse[k].rgb * drawn;
+			normalGloss += normals[k] * drawn;
+			rmaos += rmaosLayers[k] * drawn;
 			specPower += specPowers[k] * w;
-			rmaos += rmaosLayers[k] * w;
-			pbr = pbr || (pbrLayers[k] && w > 0.0);
-			height += (diffuse[k].a - 0.5) * w;
 			total += w;
 		}
 		[branch] if (total > 0.0)
@@ -187,8 +193,12 @@ PSOut TerrainVTLodBakePS(VSOut input)
 			if (!SharedData::lodBlendingSettings.DisableTerrainVertexColors)
 				albedo *= ColorManagement::SRGBToWorking(vertexColor / max(max(max(vertexColor.x, vertexColor.y), vertexColor.z), 1e-6));
 			o.albedo = float4(TerrainVT::EncodeAlbedo(albedo), 1);
-			// The layers' heights at HeightScale 1, as the loaded bake stores them (LandscapeHeightWeights).
-			o.height = TerrainVT::EncodeHeight(height / total);
+#if !defined(ENABLE_LL)
+			// EncodeAlbedo under TRUE_PBR.
+			if (pbr)
+				o.albedo.rgb = TransferFunctions::LinearToGamma22(saturate(albedo));
+#endif
+			o.height = TerrainVT::EncodeHeight(height);
 			// Toksvig, as TerrainVTBakePS: the averaged normal's shortening widens the highlight.
 			normalGloss /= total;
 			specPower /= total;

@@ -74,6 +74,16 @@ namespace
 		}
 		result.footprint = RealRainTexture::GetFootprint({ source->pixels, source->slicePitch }, source->width, source->height, source->rowPitch);
 
+		// D3D11 rejects a block-compressed texture whose size isn't a multiple of 4
+		const auto& size = image.GetMetadata();
+		if (size.width % 4 != 0 || size.height % 4 != 0) {
+			DirectX::ScratchImage resized;
+			hr = DirectX::Resize(image.GetImages(), image.GetImageCount(), size, (size.width + 3) & ~size_t{ 3 }, (size.height + 3) & ~size_t{ 3 }, DirectX::TEX_FILTER_DEFAULT, resized);
+			if (FAILED(hr))
+				return fail(std::format("Failed to resize texture (HRESULT 0x{:08X})", static_cast<uint32_t>(hr)));
+			image = std::move(resized);
+		}
+
 		DirectX::ScratchImage mipImage;
 		hr = DirectX::GenerateMipMaps(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DirectX::TEX_FILTER_DEFAULT, 0, mipImage);
 		if (FAILED(hr))
@@ -677,6 +687,19 @@ RealRain::PerFrame RealRain::GetCommonBufferData()
 	return data;
 }
 
+namespace
+{
+	/** @brief Share of a cloud layer the weather shows, 0-1, blended through the transition. Needs a current weather. */
+	float GetCloudLayerShare(const RE::Sky* a_sky, int a_layer)
+	{
+		const auto shown = [a_layer](const RE::TESWeather* a_weather) {
+			return a_weather->cloudLayerDisabledBits & (1u << a_layer) ? 0.0f : 1.0f;
+		};
+		const float current = shown(a_sky->currentWeather);
+		return a_sky->lastWeather ? std::lerp(shown(a_sky->lastWeather), current, std::clamp(a_sky->currentWeatherPct, 0.0f, 1.0f)) : current;
+	}
+}
+
 void RealRain::SetSkyColors(PerFrame& a_data)
 {
 	a_data.SkyUpper = {};
@@ -693,14 +716,15 @@ void RealRain::SetSkyColors(PerFrame& a_data)
 
 	// The cloud layers the vanilla sky draws: colours averaged by layer opacity, and the sky share they cover together
 	const auto* clouds = sky->clouds;
-	if (!clouds)
+	if (!clouds || !sky->currentWeather)
 		return;
 	RE::NiColor sum{};
 	float weight = 0.0f;
 	float clear = 1.0f;
 	const int layers = std::min<int>(clouds->numLayers, RE::Clouds::kTotalLayers);
 	for (int i = 0; i < layers; ++i) {
-		const float alpha = std::clamp(clouds->alphas[i], 0.0f, 1.0f);
+		// Layers the weather disables are only hidden: they keep their geometry, colour and alpha
+		const float alpha = std::clamp(clouds->alphas[i], 0.0f, 1.0f) * GetCloudLayerShare(sky, i);
 		if (!clouds->clouds[i] || alpha <= 0.0f)
 			continue;
 		sum.red += clouds->colors[i].red * alpha;
@@ -923,6 +947,17 @@ void RealRain::UpdateMotionHistory()
 	}
 }
 
+RE::BSParticleShaderCubeEmitter* RealRain::GetRainEmitter(const RE::BSRenderPass* a_pass)
+{
+	const auto* property = a_pass ? netimmerse_cast<RE::BSParticleShaderProperty*>(a_pass->shaderProperty) : nullptr;
+	auto* emitter = property ? property->particleEmitter : nullptr;
+	// Only the engine's rain emitter, whose BSParticleShaderCubeEmitter layout we read
+	static const std::uintptr_t rainVtable = RE::VTABLE_BSParticleShaderRainEmitter[0].address();
+	if (!emitter || *reinterpret_cast<const std::uintptr_t*>(emitter) != rainVtable)
+		return nullptr;
+	return static_cast<RE::BSParticleShaderCubeEmitter*>(emitter);
+}
+
 void RealRain::MeasureDropVelocity(RE::BSRenderPass* a_pass)
 {
 	if (!dropVelocityChecker.IsNewFrame())
@@ -933,20 +968,17 @@ void RealRain::MeasureDropVelocity(RE::BSRenderPass* a_pass)
 	hasRainCameraPosition = true;
 	const uint32_t frame = globals::state->frameCount;
 	rainCameraFrame = frame;
-	const auto* property = a_pass ? netimmerse_cast<RE::BSParticleShaderProperty*>(a_pass->shaderProperty) : nullptr;
-	auto* emitter = property ? property->particleEmitter : nullptr;
-	// Only the engine's rain emitter, whose BSParticleShaderCubeEmitter layout we read
-	static const std::uintptr_t rainVtable = RE::VTABLE_BSParticleShaderRainEmitter[0].address();
-	// Velocity is measured only between consecutive rain draws: across a gap the offset's change belongs to many frames
-	if (lastDriftFrame + 1u != frame)
+	const auto* cube = GetRainEmitter(a_pass);
+	// Velocity is measured only between consecutive draws of one emitter: across a gap the offset's change belongs to
+	// many frames, and in a weather change each weather's emitter has its own offset
+	if (lastDriftFrame + 1u != frame || lastDriftEmitter != cube)
 		hasLastDriftOffset = false;
 	lastDriftFrame = frame;
-	if (!emitter || *reinterpret_cast<const std::uintptr_t*>(emitter) != rainVtable) {
-		hasLastDriftOffset = false;
+	lastDriftEmitter = cube;
+	if (!cube) {
 		dropVelocity = {};
 		return;
 	}
-	const auto* cube = static_cast<const RE::BSParticleShaderCubeEmitter*>(emitter);
 	// Wind drift only. compositeOffsetVector also includes the camera offset that holds the rain still in the world,
 	// which would count the player's movement as wind
 	const RE::NiPoint3 offset = cube->offsetVector;

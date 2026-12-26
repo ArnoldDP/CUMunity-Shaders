@@ -312,6 +312,8 @@ private:
 	Editor editor;
 	uint64_t revision = 1;
 	uint64_t characterRevision = 0;
+	std::array<SkinData, 2> defaultData{};  ///< Body and head.
+	uint64_t defaultDataRevision = 0;
 	bool texturesDirty = false;
 	uint32_t lastPrune = 0;
 
@@ -328,6 +330,8 @@ private:
 	SkinMaterials::Material Compose(const std::string& a_key, const SkinCharacters::Customization* a_customization, Layer a_upTo);
 	void Prepare(GeometryEntry& a_entry, const SkinCharacters::State& a_state);
 	SkinData MakeData(const SkinMaterials::Material& a_material, bool a_head) const;
+	/** @brief Common settings as shader data, rebuilt when `revision` moves on. */
+	const SkinData& GetDefaultData(bool a_head);
 	GeometryEntry& Observe(RE::BSGeometry* a_geometry, RE::BSShaderProperty* a_property);
 
 	// Editor

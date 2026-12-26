@@ -198,14 +198,14 @@ namespace NeuralRenderingNGX
 		return true;
 	}
 
-	bool D3D12Interop::WaitForFence(std::uint64_t value, std::uint32_t timeoutMs)
+	bool D3D12Interop::WaitForFence(std::uint64_t value)
 	{
 		if (!value || fence12_->GetCompletedValue() >= value)
 			return true;
 		const HRESULT result = fence12_->SetEventOnCompletion(value, fenceEvent_);
 		if (FAILED(result)) return RecordFailure(result);
 		// An earlier wait that timed out can still signal the event, so check the fence after each wake.
-		const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+		const ULONGLONG deadline = GetTickCount64() + kFenceTimeoutMs;
 		do {
 			const ULONGLONG now = GetTickCount64();
 			const DWORD waitResult = WaitForSingleObject(fenceEvent_, now < deadline ? static_cast<DWORD>(deadline - now) : 0);
@@ -224,8 +224,6 @@ namespace NeuralRenderingNGX
 		std::uint64_t lastSubmittedValue = 0;
 		for (const auto& commandContext : commandContexts_)
 			lastSubmittedValue = std::max(lastSubmittedValue, commandContext.fenceValue);
-		// A rebuild-fencing idle can outlast a frame; don't give up after the
-		// per-frame backpressure budget.
-		return WaitForFence(lastSubmittedValue, 2000);
+		return WaitForFence(lastSubmittedValue);
 	}
 }

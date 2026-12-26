@@ -326,7 +326,7 @@ PS_OUTPUT main(PS_INPUT input)
 	psout.Normal.zw = 0;
 
 	psout.Albedo = float4(baseColor.xyz, 1);
-	psout.Masks = float4(0, 0, 1, 0);
+	psout.Masks = float4(0, 0, Color::RGBToYCoCg(directionalAmbientColor * baseColor.xyz).x, 0);
 	psout.Masks2 = float4(0, 0, 0, 1);
 #		else
 	float cloudScatter;

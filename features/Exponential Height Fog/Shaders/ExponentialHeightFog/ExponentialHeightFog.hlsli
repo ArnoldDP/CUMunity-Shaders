@@ -163,7 +163,7 @@ namespace ExponentialHeightFog
 			fogDensity *= SharedData::exponentialHeightFogSettings.volumetricFogExtinctionScale;
 			fogDensity2 *= SharedData::exponentialHeightFogSettings.volumetricFogExtinctionScale;
 		}
-		bool hasHeightFog = fogDensity > 0.0f || fogDensity2 > 0.0f;
+		bool hasHeightFog = fogDensity > 0.0f || fogDensity2 > 0.0f || SharedData::exponentialHeightFogSettings.valleyMistDensity > 0.0f;
 		if (!hasHeightFog && SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity <= 0.0f)
 			return 0.0f.xxxx;
 		float3 viewToPos = positionWS;

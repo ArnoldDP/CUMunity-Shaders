@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/TexturePreview.h"
 
 class ViewAtmosphere : public Feature
@@ -67,6 +68,8 @@ public:
 	/** @brief Invalidates shared medium shaders and history. */
 	void ClearShaderCache() override;
 	bool IsPrepared() const { return prepared; }
+	/** @brief True while the shaders that decide whether the shared volume can take over are compiling. */
+	bool IsCompiling() const { return shaders.Pending(); }
 	bool IsReady() const { return ready; }
 	ID3D11ShaderResourceView* Luminance() const { return integratedLum ? integratedLum->srv.get() : nullptr; }
 	ID3D11ShaderResourceView* Transmittance() const { return integratedTr ? integratedTr->srv.get() : nullptr; }
@@ -100,6 +103,8 @@ private:
 	};
 	STATIC_ASSERT_ALIGNAS_16(DispatchParameters);
 	TexturePreview preview;
+	Util::AsyncShaderSet shaders;
+	uint32_t shadersPublishedFrame = UINT32_MAX;
 	Parameters data{};
 	std::unique_ptr<StructuredBuffer> parameters;
 	std::unique_ptr<ConstantBuffer> dispatchCB;
@@ -122,6 +127,7 @@ private:
 	bool reflectionShadersRequested = false;
 	uint32_t mediumCompositeFrame = UINT32_MAX;
 	bool mediumShaderRequested = false;
+	bool scatteringShadersRequested = false;
 	bool prepared = false;
 	bool ready = false;
 	uint32_t lastFrame = UINT32_MAX;

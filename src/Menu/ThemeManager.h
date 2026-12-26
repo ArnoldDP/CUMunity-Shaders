@@ -42,7 +42,8 @@ using json = nlohmann::json;
  *       "Scale": 1.0,
  *       "Types": {
  *         "Arrow": { "File": "cursor.png", "HotspotX": 0, "HotspotY": 0 },
- *         "TextInput": { "File": "cursor_text.png", "HotspotX": 8, "HotspotY": 12 }
+ *         // SourceTheme (optional): theme folder to take the image from when this theme's own folder lacks it
+ *         "TextInput": { "File": "cursor_text.png", "HotspotX": 8, "HotspotY": 12, "SourceTheme": "DragonBlood" }
  *       }
  *     },
  *
@@ -131,12 +132,12 @@ class ThemeManager
 public:
 	struct ThemeInfo
 	{
-		std::string name;         // Filename without extension
-		std::string displayName;  // Human-readable name from JSON
-		std::string description;  // Theme description from JSON
-		std::string filePath;     // Full path to theme file
-		json themeData;           // Complete theme settings
-		bool isValid = false;     // Whether theme loaded successfully
+		std::string name;                // Filename without extension
+		std::string displayName;         // Human-readable name from JSON
+		std::string description;         // Theme description from JSON
+		std::filesystem::path filePath;  // Full path to theme file
+		json themeData;                  // Complete theme settings
+		bool isValid = false;            // Whether theme loaded successfully
 
 		// Metadata
 		std::string version;

@@ -123,7 +123,7 @@ namespace CommunityShadersCompat
 			return fallback;
 		}
 
-		/// Screen Space GI's look settings on Radiance Cascades: GI on/off and strength, AO strength, and AO radius relative to each default.
+		/// Screen Space GI's look settings on Radiance Cascades: on/off, AO strength, and AO radius relative to each default.
 		json TranslateScreenSpaceGI(const json& values)
 		{
 			constexpr float kGIDefaultAORadius = 256.0f;
@@ -131,8 +131,6 @@ namespace CommunityShadersCompat
 			json result = json::object();
 			if (values.contains("Enabled"))
 				result["Enabled"] = ReadBool(values, "Enabled", true);
-			if (values.contains("EnableGI") || values.contains("GIStrength"))
-				result["Strength"] = ReadBool(values, "EnableGI", true) ? std::clamp(ReadFloat(values, "GIStrength", 1.0f), 0.0f, 10.0f) : 0.0f;
 			if (values.contains("AOPower"))
 				result["AOPower"] = std::clamp(ReadFloat(values, "AOPower", 1.0f), 0.0f, 6.0f);
 			if (values.contains("AORadius"))
@@ -175,11 +173,6 @@ namespace CommunityShadersCompat
 			json result = json::object();
 			if (values.contains("Enabled"))
 				result["Enabled"] = ReadBool(values, "Enabled", true);
-			if (values.contains("Strength")) {
-				const float strength = ReadFloat(values, "Strength", 1.0f);
-				result["EnableGI"] = strength > 0.0f;
-				result["GIStrength"] = std::clamp(strength, 0.0f, 6.0f);
-			}
 			if (values.contains("AOPower"))
 				result["AOPower"] = std::clamp(ReadFloat(values, "AOPower", 1.0f), 0.0f, 6.0f);
 			if (values.contains("AORadius"))

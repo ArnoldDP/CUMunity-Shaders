@@ -498,9 +498,16 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 
 	if (compiling) {
 		const std::unordered_map<std::string, std::string> statsArg{ { "stats", shaderCache->GetShaderStatsString(!state->IsDeveloperMode()) } };
-		const auto progressTitle = shaderCache->backgroundCompilation ?
-		                               I18n::GetSingleton()->Format("overlay.compiling_shaders_background", statsArg, "Background Compiling Shaders: {stats}") :
-		                               I18n::GetSingleton()->Format("overlay.compiling_shaders", statsArg, "Compiling Shaders: {stats}");
+		std::string progressTitle;
+		if (shaderCache->HasCompiledFromSource()) {
+			progressTitle = shaderCache->backgroundCompilation ?
+			                    I18n::GetSingleton()->Format("overlay.compiling_shaders_background", statsArg, "Background Compiling Shaders: {stats}") :
+			                    I18n::GetSingleton()->Format("overlay.compiling_shaders", statsArg, "Compiling Shaders: {stats}");
+		} else {
+			progressTitle = shaderCache->backgroundCompilation ?
+			                    I18n::GetSingleton()->Format("overlay.loading_shaders_background", statsArg, "Background Loading Shaders: {stats}") :
+			                    I18n::GetSingleton()->Format("overlay.loading_shaders", statsArg, "Loading Shaders: {stats}");
+		}
 		ImGui::TextUnformatted(progressTitle.c_str());
 		DrawCompileProgressBar(compiledShaders, totalShaders);
 		if (state->IsDeveloperMode()) {
@@ -530,7 +537,9 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 	}
 
 	if (s_featureShadersPending) {
-		ImGui::TextUnformatted(T("overlay.compiling_feature_shaders", "Compiling Feature Shaders"));
+		ImGui::TextUnformatted(shaderCache->HasStandaloneCompiledFromSource() ?
+								   T("overlay.compiling_feature_shaders", "Compiling Feature Shaders") :
+								   T("overlay.loading_feature_shaders", "Loading Feature Shaders"));
 		DrawCompileProgressBar(s_featureShaderBatchSize - s_featureShadersPending, s_featureShaderBatchSize);
 		ImGui::TextUnformatted(T("overlay.feature_shaders_pending", "Some effects (e.g. Physical Sky) stay inactive until this finishes."));
 	}

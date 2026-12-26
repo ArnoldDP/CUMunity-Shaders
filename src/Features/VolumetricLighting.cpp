@@ -600,9 +600,14 @@ RE::BSImagespaceShader* VolumetricLighting::CreateShader(const std::string_view&
 RE::BSImagespaceShader* VolumetricLighting::GetOrCreateGenerateCS(RE::BSComputeShader* computeShader)
 {
 	// Not named after the game's shader: files or cached bytecode of a per-slice version must never run as a one-pass dispatch
-	if (generateCS == nullptr)
+	if (generateCS == nullptr) {
 		generateCS = CreateShader("BSImagespaceShaderVolumetricLightingGenerateCS", "ISVolumetricLightingAccumulateCS", computeShader);
-	return generateCS;
+		interiorCS = CreateShader("BSImagespaceShaderVolumetricLightingInteriorCS", "ISVolumetricLightingInteriorCS", computeShader);
+	}
+	const bool interior = globals::features::interiorSun.IsActiveInteriorSun();
+	// Compiles the other variant ahead of a cell change, so the previous cell's volume is never shown.
+	globals::shaderCache->GetComputeShader(interior ? *generateCS : *interiorCS, 0);
+	return interior ? interiorCS : generateCS;
 }
 
 RE::BSImagespaceShader* VolumetricLighting::GetOrCreateRaymarchCS(RE::BSComputeShader* computeShader)
@@ -651,10 +656,11 @@ void VolumetricLighting::SetGenerateResources(const bool bind) const
 	context->CSSetShaderResources(CloudShadowMeanSlot, 1, &shadowMean);
 }
 
-void VolumetricLighting::OnGenerateDispatch(const bool isReplaced, uint32_t& threadGroupCountZ)
+void VolumetricLighting::OnGenerateDispatch(const RE::BSImagespaceShader* replacement, uint32_t& threadGroupCountZ)
 {
-	volumeAccumulated = isReplaced;
-	if (isReplaced)
+	volumeReplaced = replacement != nullptr;
+	volumeAccumulated = volumeReplaced && replacement != interiorCS;
+	if (volumeAccumulated)
 		threadGroupCountZ = 1;
 }
 

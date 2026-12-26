@@ -4,6 +4,7 @@
 #include "CameraFX/CombatLens.h"
 #include "CameraFX/Modifiers.h"
 #include "CameraFX/WeatherLens.h"
+#include "Utils/AsyncShaderSet.h"
 
 struct CameraFX : Feature
 {
@@ -145,6 +146,9 @@ struct CameraFX : Feature
 	/** @brief The scene the interface draws over: HDR scene, frame generation buffer or framebuffer; empty if unusable. */
 	SceneTarget GetSceneTarget() const;
 
+	/** @brief How that scene is encoded: 0 gamma, 1 linear BT.709, 2 linear BT.2020. */
+	float GetSceneEncoding(bool a_hdrTarget) const;
+
 private:
 	struct LensPass
 	{
@@ -161,14 +165,7 @@ private:
 	float UpdateLowHealth(float a_presence, float a_step);
 	void ResetGameState();
 
-	ID3D11VertexShader* GetVS();
-	ID3D11PixelShader* GetScenePS();
-	ID3D11PixelShader* GetLensPS();
-	ID3D11PixelShader* GetCombatLensPS();
-	ID3D11ComputeShader* GetVisibilityCS();
-	ID3D11ComputeShader* GetBakeCS(bool a_frost);
 	bool EnsurePipeline();
-	float GetSceneEncoding(bool a_hdrTarget) const;
 
 	std::array<bool, CameraFXModifiers::kThemeCount> GetEnabledThemes() const;
 	static bool IsMenuSceneOpen();
@@ -237,13 +234,8 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> visibilityShader;
 	winrt::com_ptr<ID3D11ComputeShader> dirtBakeShader;
 	winrt::com_ptr<ID3D11ComputeShader> frostBakeShader;
-	bool vertexShaderFailed = false;
-	bool sceneShaderFailed = false;
-	bool lensShaderFailed = false;
-	bool combatLensShaderFailed = false;
-	bool visibilityShaderFailed = false;
-	bool dirtBakeShaderFailed = false;
-	bool frostBakeShaderFailed = false;
+	Util::AsyncShaderSet shaders;
+	bool shadersQueued = false;
 	bool dirtBakeFailed = false;
 	bool frostBakeFailed = false;
 	bool pipelineReady = false;

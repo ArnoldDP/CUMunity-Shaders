@@ -184,6 +184,7 @@ namespace ENBExtender
 			return false;
 
 		std::string inner = line.substr(openParen + 1, closeParen - openParen - 1);
+		Trim(inner, " \t\r");
 
 		size_t typeEnd = inner.find_first_of(" \t");
 		if (typeEnd == std::string::npos)
@@ -293,12 +294,49 @@ namespace ENBExtender
 		"#define ENB_EXT_WVP_MAT_AVAILABLE 1\n"
 		"#define ENB_EXT_INV_WVP_MAT_AVAILABLE 1\n";
 
+	static size_t SkipLiteralOrComment(std::string_view source, size_t pos)
+	{
+		const auto rest = source.substr(pos);
+		if (rest.starts_with('\'')) {
+			const size_t close = rest.substr(1).starts_with('\\') ? 3 : 2;
+			return close < rest.size() && rest[close] == '\'' ? pos + close + 1 : pos + 1;
+		}
+		if (rest.starts_with('"')) {
+			for (size_t end = pos + 1; end < source.size() && source[end] != '\n'; ++end) {
+				if (source[end] == '\\')
+					++end;
+				else if (source[end] == '"')
+					return end + 1;
+			}
+			return pos + 1;
+		}
+		if (rest.starts_with("//"))
+			return std::min(source.find('\n', pos), source.size());
+		if (rest.starts_with("/*")) {
+			const auto end = source.find("*/", pos + 2);
+			return end == std::string_view::npos ? source.size() : end + 2;
+		}
+		return pos + 1;
+	}
+
+	/** @brief Blanks the text of comments so a pragma in one stays inert; comment marks and line breaks keep their place. */
+	static std::string BlankComments(std::string source)
+	{
+		for (size_t pos = 0; pos < source.size();) {
+			const auto end = SkipLiteralOrComment(source, pos);
+			if (source[pos] == '/' && end > pos + 1)
+				std::replace_if(source.begin() + pos, source.begin() + end, [](char c) { return !std::string_view("/*\\\r\n").contains(c); }, ' ');
+			pos = end;
+		}
+		return source;
+	}
+
 	void ConvertExtenderSyntax(std::string& content, const std::filesystem::path& enbseriesPath, std::vector<Effect::UIDefineInfo>& uiDefines, const std::string& iniPath, const std::string& iniSection)
 	{
 		std::string result;
 		result.reserve(content.size() + extenderDefines.size());
 		result += extenderDefines;
-		std::istringstream stream(content);
+		std::istringstream stream(BlankComments(content));
 		std::string line;
 
 		while (std::getline(stream, line)) {

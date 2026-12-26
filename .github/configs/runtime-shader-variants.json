@@ -20,10 +20,10 @@
             { "profile": "ps_5_0", "entry": "main", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "SHELL_FIELDS"] }
         ],
         "GrassOptimizations/GrassCullingCS.hlsl": [
-            { "entry": "CullGrassV2", "defines": [] },
-            { "entry": "CullGrassV2", "defines": ["GRASS_COLLISION"] },
+            { "entry": "CullGrassV3", "defines": [] },
+            { "entry": "CullGrassV3", "defines": ["GRASS_COLLISION"] },
             {
-                "entry": "CullGrassV2",
+                "entry": "CullGrassV3",
                 "defines": [
                     "GRASS_COLLISION",
                     "GRASS_LIGHTING",
@@ -35,7 +35,7 @@
                 ]
             },
             {
-                "entry": "CullGrassV2",
+                "entry": "CullGrassV3",
                 "defines": [
                     "SKYLIGHTING",
                     "PHYSICAL_SKY",
@@ -60,6 +60,7 @@
         "ParticleSim/ParticlePS.hlsl": [
             { "profile": "ps_5_0", "entry": "main", "defines": [] },
             { "profile": "ps_5_0", "entry": "main", "defines": ["MOUNTAIN_CLOUD"] },
+            { "profile": "ps_5_0", "entry": "main", "defines": ["MOUNTAIN_CLOUD", "SMOKE_LIGHT"] },
             {
                 "profile": "ps_5_0",
                 "entry": "main",
@@ -69,7 +70,20 @@
                 "profile": "ps_5_0",
                 "entry": "main",
                 "defines": ["SKYLIGHTING", "TERRAIN_BLENDING", "EFFECTS11", "IBL", "EXP_HEIGHT_FOG", "LIGHT_LIMIT_FIX", "TERRAIN_SHADOWS", "CLOUD_SHADOWS", "PHYSICAL_SKY", "VOLUMETRIC_SHADOWS", "MOUNTAIN_CLOUD"]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": ["SKYLIGHTING", "TERRAIN_BLENDING", "EFFECTS11", "IBL", "EXP_HEIGHT_FOG", "LIGHT_LIMIT_FIX", "TERRAIN_SHADOWS", "CLOUD_SHADOWS", "PHYSICAL_SKY", "VOLUMETRIC_SHADOWS", "MOUNTAIN_CLOUD", "SMOKE_LIGHT"]
             }
+        ],
+        "CameraFX/LensPS.hlsl": [
+            { "profile": "ps_5_0", "entry": "main", "defines": [] },
+            { "profile": "ps_5_0", "entry": "main", "defines": ["COMBAT_PASS"] }
+        ],
+        "CameraFX/LensBakeCS.hlsl": [
+            { "profile": "cs_5_0", "entry": "main", "defines": ["BAKE_DIRT"] },
+            { "profile": "cs_5_0", "entry": "main", "defines": ["BAKE_FROST"] }
         ],
         "ParticleSim/WBOITComposite.hlsl": [
             { "profile": "vs_5_0", "entry": "VSMain", "defines": [] },
@@ -413,6 +427,7 @@
                 "defines": ["TERRAIN_BLENDING", "PHYSICAL_SKY", "EXP_HEIGHT_FOG"]
             }
         ],
+        "ViewAtmosphere/Integrate.cs.hlsl": [{ "defines": ["PHYSICAL_SKY"] }],
         "ViewAtmosphere/Reflection.cs.hlsl": [
             { "defines": ["PHYSICAL_SKY"] },
             { "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "TERRAIN_SHADOWS", "CLOUD_SHADOWS"] },
@@ -512,6 +527,48 @@
             {
                 "defines": ["AURORA_EVALUATE", "TERRAIN_BLENDING"]
             }
+        ],
+        "RadianceCascades/PrepCS.hlsl": [
+            { "entry": "main", "defines": [] },
+            { "entry": "main", "defines": ["SKYLIGHTING", "IBL", "PHYSICAL_SKY"] }
+        ],
+        "RadianceCascades/FarUpdateCS.hlsl": [
+            { "entry": "main", "defines": [] },
+            { "entry": "main", "defines": ["SKYLIGHTING", "IBL", "PHYSICAL_SKY"] }
+        ],
+        "RadianceCascades/CascadeCS.hlsl": [
+            { "entry": "main", "defines": [] },
+            { "entry": "main", "defines": ["CASCADE0"] },
+            { "entry": "main", "defines": ["CASCADE_TOP"] },
+            { "entry": "main", "defines": ["SKYLIGHTING", "IBL", "PHYSICAL_SKY", "CASCADE0"] },
+            { "entry": "main", "defines": ["SKYLIGHTING", "IBL", "PHYSICAL_SKY", "CASCADE_TOP"] }
+        ],
+        "RadianceCascades/InteriorVisibilityCS.hlsl": [
+            { "entry": "main", "defines": [] },
+            { "entry": "sun", "defines": [] }
+        ],
+        "RadianceCascades/CORTAO/MainCS.hlsl": [
+            { "entry": "main", "defines": ["CORTAO_SAMPLE_COUNT=8"] },
+            { "entry": "main", "defines": ["CORTAO_SAMPLE_COUNT=12"] },
+            { "entry": "main", "defines": ["CORTAO_SAMPLE_COUNT=16"] },
+            { "entry": "main", "defines": ["CORTAO_SAMPLE_COUNT=24"] }
+        ],
+        "IceCover/IceCoverProbeCS.hlsl": [{ "entry": "main", "defines": ["SNOW_COVER"] }],
+        "SnowDeformation/SnowDeformationUpdateCS.hlsl": [
+            { "entry": "main", "defines": ["SNOW_COVER"] },
+            { "entry": "main", "defines": ["SNOW_COVER", "SKYLIGHTING"] }
+        ],
+        "SnowDeformation/SnowDeformationBlanketCS.hlsl": [
+            { "entry": "main", "defines": ["SNOW_COVER"] },
+            { "entry": "main", "defines": ["SNOW_COVER", "SKYLIGHTING"] }
+        ],
+        "SnowDeformation/SnowDeformationHS.hlsl": [
+            { "entry": "main", "defines": [] },
+            { "entry": "main", "defines": ["DEPTH_ONLY"] }
+        ],
+        "SnowDeformation/SnowDeformationDS.hlsl": [
+            { "entry": "main", "defines": [] },
+            { "entry": "main", "defines": ["DEPTH_ONLY"] }
         ]
     }
 }

@@ -135,9 +135,9 @@ VS_OUTPUT main(VS_INPUT input)
 	if (SharedData::realRainSettings.Enable && IsDropCopy)
 		dropOffset = ((Random::pcg3d(uint3(input.InstanceID + 1, 0x5241u, 0x494Eu)) >> 8) / 16777216.0) * fVars2.x;
 	const Raindrop::Variant variant = Raindrop::GetVariant(input.Position.xyz + dropOffset);
-	// Each drop falls at its own terminal velocity: replace the engine's vertical offset with this drop's share of the fall phase
+	// Each drop falls at its own terminal velocity: BSParticleShader_SetupGeometry leaves the engine's fall out of fVars0
 	if (SharedData::realRainSettings.Enable) {
-		dropOffset.z += variant.speedScale * SharedData::realRainSettings.FallPhase - fVars0.z;
+		dropOffset.z += variant.speedScale * SharedData::realRainSettings.FallPhase;
 		// Wind drift beyond the engine's, plus gust push
 		dropOffset.xy += SharedData::realRainSettings.GustPush.xy;
 	}

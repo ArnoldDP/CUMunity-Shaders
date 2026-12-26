@@ -68,9 +68,10 @@ WaterEffects::PerFrame WaterEffects::GetCommonBufferData() const
 	data.ShaftIntensity = settings.ShaftIntensity;
 	data.ShaftLength = settings.ShaftLength;
 	data.ShaftSteps = settings.ShaftSteps;
-	if (auto player = RE::PlayerCharacter::GetSingleton(); player && player->loadedData) {
-		const float height = player->GetWaterHeight();
-		if (std::isfinite(height) && height > -RE::NI_INFINITY)
+	// The height the engine picks its underwater pass from. The player's own water height is cleared between physics steps while swimming.
+	if (const auto* water = RE::TESWaterSystem::GetSingleton()) {
+		const float height = water->underwaterHeight;
+		if (std::isfinite(height) && std::abs(height) < RE::NI_INFINITY)
 			data.SurfaceHeight = height;
 	}
 	return data;

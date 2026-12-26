@@ -1681,6 +1681,7 @@ namespace SIE
 					return diskBlob;
 				}
 			}
+			cache.MarkCompiledFromSource();
 			logger::debug("Compiling {} {}:{}:{:X} to {}", pathString, magic_enum::enum_name(type), magic_enum::enum_name(shaderClass), descriptor, MergeDefinesString(defines));
 
 			// Track includes
@@ -2010,6 +2011,7 @@ namespace SIE
 				{ "BSImagespaceShaderISTemporalAA", RE::ImageSpaceManager::GetCurrentIndex(ISTemporalAA) },
 				{ "BSImagespaceShaderVolumetricLightingRaymarchCS", 256 },
 				{ "BSImagespaceShaderVolumetricLightingGenerateCS", 257 },
+				{ "BSImagespaceShaderVolumetricLightingInteriorCS", 258 },
 				{ "BSImagespaceShaderVolumetricLightingBlurHCS", RE::ImageSpaceManager::GetCurrentIndex(ISVolumetricLightingBlurHCS) },
 				{ "BSImagespaceShaderVolumetricLightingBlurVCS", RE::ImageSpaceManager::GetCurrentIndex(ISVolumetricLightingBlurVCS) },
 
@@ -2443,13 +2445,13 @@ namespace SIE
 		// Building the descriptor string costs more than the log call, so only do it when debug logging is on.
 		if (spdlog::should_log(spdlog::level::debug))
 			logger::debug("Adding {} shader to map: {}", magic_enum::enum_name(status), SIE::SShaderCache::GetShaderString(shaderClass, shader, descriptor, false));
-		// The map's blob is shared across threads; the caller's d3dcompiler blob stays with the caller.
+		// Only code that isn't on disk is kept, in a blob shared across threads: all of it would be hundreds of MB.
 		winrt::com_ptr<ID3DBlob> shared;
-		if (a_blob)
+		if (a_blob && diskPath.empty())
 			shared.attach(new SharedBlob(*a_blob));
 		{
 			std::unique_lock lockM{ mapMutex };
-			shaderMap.insert_or_assign(key, ShaderCacheResult{ std::move(shared), status, system_clock::now(), fromDisk, std::move(diskPath) });
+			shaderMap.insert_or_assign(key, ShaderCacheResult{ std::move(shared), status, fromDisk, std::move(diskPath) });
 		}
 		mapCV.notify_all();  // wake threads waiting on a Pending→Completed/Failed transition
 		const std::wstring path = SIE::SShaderCache::GetShaderPath(
@@ -2501,7 +2503,7 @@ namespace SIE
 						logger::debug("Shader already compiled; using cache: {}", key);
 						return { ClaimResult::CacheHit, entry.blob };
 					}
-					break;  // Completed with nullptr blob — re-compile
+					break;  // Completed without a blob: the claimer reads it back from disk
 				}
 				if (entry.status == ShaderCompilationTask::Status::Failed) {
 					return { ClaimResult::Failed, nullptr };
@@ -2515,7 +2517,7 @@ namespace SIE
 		}
 
 		// Claim the slot as Pending before releasing the lock
-		shaderMap.insert_or_assign(key, ShaderCacheResult{ nullptr, ShaderCompilationTask::Status::Pending, system_clock::now() });
+		shaderMap.insert_or_assign(key, ShaderCacheResult{ nullptr, ShaderCompilationTask::Status::Pending });
 		return { ClaimResult::Claimed, nullptr };
 	}
 
@@ -2526,46 +2528,13 @@ namespace SIE
 			std::unique_lock lockM{ mapMutex };
 			auto it = shaderMap.find(key);
 			if (it != shaderMap.end() && it->second.status == ShaderCompilationTask::Status::Pending) {
-				it->second = ShaderCacheResult{ nullptr, ShaderCompilationTask::Status::Failed, system_clock::now() };
+				it->second = ShaderCacheResult{ nullptr, ShaderCompilationTask::Status::Failed };
 				changed = true;
 			}
 		}
 		if (changed) {
 			mapCV.notify_all();
 		}
-	}
-
-	winrt::com_ptr<ID3DBlob> ShaderCache::GetCompletedShader(const std::string& a_key)
-	{
-		std::string type = SIE::SShaderCache::GetTypeFromShaderString(a_key);
-		UpdateShaderModifiedTime(type);
-		std::scoped_lock lockM{ mapMutex };
-		if (!shaderMap.empty() && shaderMap.contains(a_key)) {
-			if (ShaderModifiedSince(type, shaderMap.at(a_key).compileTime)) {
-				logger::debug("Shader {} compiled {} before changes at {}",
-					a_key,
-					std::format("{:%H:%M:%S}", shaderMap.at(a_key).compileTime),
-					std::format("{:%H:%M:%S}", GetModifiedShaderMapTime(type)));
-				return nullptr;
-			}
-			auto status = shaderMap.at(a_key).status;
-			if (status != ShaderCompilationTask::Status::Pending)
-				return shaderMap.at(a_key).blob;
-		}
-		return nullptr;
-	}
-
-	winrt::com_ptr<ID3DBlob> ShaderCache::GetCompletedShader(ShaderClass shaderClass, const RE::BSShader& shader,
-		uint32_t descriptor)
-	{
-		auto key = SIE::SShaderCache::GetShaderString(shaderClass, shader, descriptor, true);
-		return GetCompletedShader(key);
-	}
-
-	winrt::com_ptr<ID3DBlob> ShaderCache::GetCompletedShader(const ShaderCompilationTask& a_task)
-	{
-		auto key = a_task.GetString();
-		return GetCompletedShader(key);
 	}
 
 	std::wstring ShaderCache::GetShaderDiskPath(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor)
@@ -2705,7 +2674,8 @@ namespace SIE
 					defines.emplace_back(name.data(), value.empty() ? nullptr : value.data());
 			}
 		}
-		standalonePending.fetch_add(1, std::memory_order_relaxed);
+		if (standalonePending.fetch_add(1, std::memory_order_relaxed) == 0)
+			standaloneSourceCompiled.store(false, std::memory_order_relaxed);
 		compilationSet.EnqueueAux(
 			[this, sourcePath = std::move(sourcePath), entryPoint = std::move(entryPoint),
 				defines = std::move(defines), shaderClass, onReady = std::move(onReady)]() mutable {
@@ -2857,6 +2827,7 @@ namespace SIE
 				}
 
 				if (!shader) {
+					standaloneSourceCompiled.store(true, std::memory_order_relaxed);
 					Util::CustomInclude include;
 
 					winrt::com_ptr<ID3DBlob> shaderBlob;
@@ -3130,60 +3101,10 @@ namespace SIE
 		}
 	}
 
-	bool ShaderCache::UpdateShaderModifiedTime(const std::string& a_type, boolean a_forceUpdate)
-	{
-		if (!UseFileWatcher())
-			return false;
-		// Validate the shader type
-		if (a_type.empty() || !magic_enum::enum_cast<RE::BSShader::Type>(a_type, magic_enum::case_insensitive).has_value()) {
-			return false;  // Invalid type
-		}
-
-		std::lock_guard lockGuard(modifiedMapMutex);
-
-		// Check for force update
-		if (a_forceUpdate) {
-			// Set an artificial timestamp far in the future (100 years)
-			auto futureTime = std::chrono::system_clock::now() + std::chrono::hours(24 * 365 * 100);
-			modifiedShaderMap.insert_or_assign(a_type, futureTime);
-			return true;
-		}
-
-		// Otherwise, update with the actual file time
-		std::filesystem::path filePath{ SIE::SShaderCache::GetShaderPath(a_type) };
-		std::error_code ec;
-		const auto writeTime = std::filesystem::last_write_time(filePath, ec);
-		if (!ec) {
-			auto fileTime = std::chrono::clock_cast<std::chrono::system_clock>(writeTime);
-
-			// Update only if timestamp has changed
-			if (!modifiedShaderMap.contains(a_type) || modifiedShaderMap.at(a_type) != fileTime) {
-				modifiedShaderMap.insert_or_assign(a_type, fileTime);
-				return true;
-			}
-		}
-		return false;
-	}
-
-	bool ShaderCache::ShaderModifiedSince(const std::string& a_type, std::chrono::system_clock::time_point a_current)
-	{
-		if (!UseFileWatcher())
-			return false;
-		// Validate the shader type
-		if (a_type.empty() || !magic_enum::enum_cast<RE::BSShader::Type>(a_type, magic_enum::case_insensitive).has_value()) {
-			return false;  // Invalid type
-		}
-
-		std::lock_guard lockGuard(modifiedMapMutex);
-
-		// Check if the shader type exists in the map and if its modification time is newer than a_current
-		return !modifiedShaderMap.empty() && modifiedShaderMap.contains(a_type) && modifiedShaderMap.at(a_type) > a_current;
-	}
-
 	bool ShaderCache::IsStaleCompile(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, uint32_t generation, const std::string& compiledKey) const
 	{
 		// After a clear, a compile is stale only if its defines changed: one with unchanged defines is the shader the
-		// next request would build, and its published blob already stops CompilationSet::Add from queueing another.
+		// next request would build.
 		return clearGenerations[static_cast<size_t>(shader.shaderType.get())] != generation &&
 		       compiledKey != SIE::SShaderCache::GetShaderString(shaderClass, shader, descriptor, true);
 	}
@@ -3463,18 +3384,6 @@ namespace SIE
 				++it;
 			}
 		}
-	}
-
-	void ShaderCache::InsertModifiedShaderMap(const std::string& a_shader, std::chrono::time_point<std::chrono::system_clock> a_time)
-	{
-		std::lock_guard lockGuard(modifiedMapMutex);
-		modifiedShaderMap.insert_or_assign(a_shader, a_time);
-	}
-
-	std::chrono::time_point<std::chrono::system_clock> ShaderCache::GetModifiedShaderMapTime(const std::string& a_shader)
-	{
-		std::lock_guard lockGuard(modifiedMapMutex);
-		return modifiedShaderMap.at(a_shader);
 	}
 
 	void ShaderCache::ToggleErrorMessages()
@@ -3886,6 +3795,15 @@ namespace SIE
 			// Shaders the game is already drawing with go first, or they stay black behind the heavy tail.
 			auto& queue = demandedTasks.empty() ? availableTasks : demandedTasks;
 			auto bestIt = std::prev(queue.end());
+			// The game's own versions of these misread reversed depth, so they can't stand in for long
+			if (&queue == &demandedTasks && globals::features::reverseZ.IsActive()) {
+				const auto depthReader = std::ranges::find_if(queue, [](const ShaderCompilationTask& a_task) {
+					const auto type = a_task.GetShaderType();
+					return type == RE::BSShader::Type::ImageSpace || type == RE::BSShader::Type::Sky || type == RE::BSShader::Type::Utility;
+				});
+				if (depthReader != queue.end())
+					bestIt = depthReader;
+			}
 			ShaderCompilationTask task = *bestIt;
 			queue.erase(bestIt);
 
@@ -3934,7 +3852,8 @@ namespace SIE
 			return;
 		auto inProgressIt = tasksInProgress.find(task);
 		auto processedIt = processedTasks.find(task);
-		if (inProgressIt == tasksInProgress.end() && processedIt == processedTasks.end() && !demandedTasks.contains(task) && !globals::shaderCache->GetCompletedShader(task)) {
+		// Descriptors with equal defines share one key and its bytecode, but each needs its own shader object.
+		if (inProgressIt == tasksInProgress.end() && processedIt == processedTasks.end() && !demandedTasks.contains(task)) {
 			LARGE_INTEGER now;
 			QueryPerformanceCounter(&now);
 			auto queuedTask = task;
@@ -3972,6 +3891,7 @@ namespace SIE
 				// shader requests had been submitted), restart the session clock so that
 				// the elapsed time is accurate for the new batch of work.
 				if (doneTasks >= prevTotal) {
+					sourceCompiled.store(false, std::memory_order_relaxed);
 					QueryPerformanceCounter(&lastReset);
 					lastCalculation = lastReset;
 				}
@@ -4006,7 +3926,8 @@ namespace SIE
 	{
 		auto& cache = ShaderCache::Instance();
 		auto key = task.GetString();
-		auto shaderBlob = cache.GetCompletedShader(key);
+		// Not the blob, which is missing for code that is on disk; Pending means another descriptor is reading it back.
+		const bool succeeded = cache.GetShaderStatus(key) != ShaderCompilationTask::Status::Failed;
 
 		bool shouldLogCompletion = false;
 		double completionTimeMs = 0.0;
@@ -4027,7 +3948,7 @@ namespace SIE
 			std::scoped_lock lock(compilationMutex);
 
 			// Update task counters
-			if (shaderBlob) {
+			if (succeeded) {
 				logger::debug("Compiling Task succeeded: {}", key);
 				completedTasks++;
 			} else {
@@ -4111,6 +4032,7 @@ namespace SIE
 		failedTasks = 0;
 		cacheHitTasks = 0;
 		diskHitTasks = 0;
+		sourceCompiled = false;
 		slowTasks = 0;
 		verySlowTasks = 0;
 		heavyTasksInFlight = 0;
@@ -4192,13 +4114,9 @@ namespace SIE
 		// Extract file components
 		const std::string extension = filePath.extension().string();
 		const std::string shaderTypeString = filePath.stem().string();
-		std::chrono::time_point<std::chrono::system_clock> modifiedTime{};
 		auto shaderType = magic_enum::enum_cast<RE::BSShader::Type>(shaderTypeString, magic_enum::case_insensitive);
-		// Check if the file exists and get its modified time
-		const auto writeTime = std::filesystem::last_write_time(filePath, fsError);
-		if (fsError)
+		if (!std::filesystem::exists(filePath, fsError))
 			return;
-		modifiedTime = std::chrono::clock_cast<std::chrono::system_clock>(writeTime);
 
 		// Ensure the file is not a directory and is a valid shader file (.hlsl)
 		std::string lowerExtension = extension;
@@ -4211,9 +4129,6 @@ namespace SIE
 		}
 		if (lowerExtension == ".hlsl") {
 			ShaderDDC::InvalidateSources();
-			// Update cache with the modified shader
-			cache->InsertModifiedShaderMap(shaderTypeString, modifiedTime);
-
 			// Attempt to mark the shader for recompilation
 			bool foundPath = cache->Clear(filePath.string());
 

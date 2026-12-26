@@ -128,7 +128,7 @@ private:
 	void QueryGame(bool a_actorVision);
 	bool PrepareShaders();
 	bool PrepareInput(ID3D11Texture2D* a_output, ID3D11RenderTargetView* a_view);
-	void RenderPostProcess(ID3D11Texture2D* a_texture, ID3D11RenderTargetView* a_view);
+	void RenderPostProcess(ID3D11Texture2D* a_texture, ID3D11RenderTargetView* a_view, float a_encoding);
 	void LoadEyeshineMaskTable();
 	void LoadEyeshineMaskTextures();
 	bool IsEyeGeometry(RE::BSRenderPass* a_pass);

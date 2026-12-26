@@ -122,7 +122,6 @@ private:
 	bool packedReady = false;
 	winrt::com_ptr<ID3D11SamplerState> pointSampler = nullptr;
 	winrt::com_ptr<ID3D11SamplerState> linearSampler = nullptr;
-	winrt::com_ptr<ID3D11SamplerState> wrapSampler = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> prepCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> traceCS = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> resolveCS = nullptr;

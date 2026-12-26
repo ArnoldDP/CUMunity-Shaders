@@ -57,7 +57,10 @@ struct ReverseZ : Feature
 	[[nodiscard]] bool IsActive() const { return activeThisBoot; }
 	[[nodiscard]] float GetViewportBiasScale() const;
 	[[nodiscard]] float GetNearPlaneRatio() const;
+	/** @brief Records whether the current pass draws a skinned mesh, for UpdateDecalOffset. */
 	void SetSkinnedGeometry(bool a_skinned);
+	/** @brief Moves the game's viewport depth offset for the draw being committed to where it does no harm: raster bias on skinned meshes, a capped offset in our vertex shader for other decals. */
+	void UpdateDecalOffset();
 	void ApplyNearPlane(const RE::NiCamera* a_camera);
 	void ClearSkyDepthBias();
 
@@ -76,6 +79,7 @@ private:
 	bool bootLatched = false;
 	bool activeThisBoot = false;
 	bool depthTargetsConverted = false;
+	bool conversionFailed = false;
 	bool runtimeHooksInstalled = false;
 	bool nearPlaneOverridden = false;
 	float engineNearPlane = 0.0f;

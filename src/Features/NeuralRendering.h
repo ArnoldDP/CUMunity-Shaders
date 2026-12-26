@@ -460,6 +460,9 @@ struct NeuralRendering : Feature
 	 */
 	bool IsFeatureAvailable() const;
 
+	/** @brief Whether Raw Model Output applies: only Finished Image shows it, and the setting outlives a placement change. */
+	bool ShowsRawModelOutput() const;
+
 	/**
 	 * @brief Delayed resolve diagnostics, updated only while measurement is enabled.
 	 */

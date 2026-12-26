@@ -394,9 +394,10 @@ void HeatHaze::SelectPlumes()
 
 float HeatHaze::GetNearestFireDistance() const
 {
-	if (!loaded || !settings.Enabled || fires.empty())
+	const auto* camera = RE::Main::WorldRootCamera();
+	if (!loaded || !settings.Enabled || fires.empty() || !camera)
 		return std::numeric_limits<float>::max();
-	const RE::NiPoint3 eye = Util::GetEyePosition();
+	const RE::NiPoint3 eye = camera->world.translate;
 	float nearest = std::numeric_limits<float>::max();
 	for (const auto& fire : fires)
 		nearest = std::min(nearest, eye.GetDistance(fire.center) - fire.radius);

@@ -229,7 +229,6 @@ void LightLimitFix::DrawDebugSection()
 	}
 	currentEnableLightsVisualisation = settings.EnableLightsVisualisation;
 	if (previousEnableLightsVisualisation != currentEnableLightsVisualisation) {
-		globals::state->SetDefines(settings.EnableLightsVisualisation ? "LLFDEBUG" : "");
 		shaderCache->Clear(RE::BSShader::Type::Lighting);
 		previousEnableLightsVisualisation = currentEnableLightsVisualisation;
 	}
@@ -244,6 +243,13 @@ void LightLimitFix::DrawOverlay()
 	ImGui::Begin("##LLFDebug", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
 	Util::Text::Error("%s", T(TKEY("debug_feature_enabled"), "DEBUG FEATURE - LIGHT LIMIT VISUALISATION ENABLED"));
 	ImGui::End();
+}
+
+std::vector<std::pair<std::string_view, std::string_view>> LightLimitFix::GetShaderDefineOptions()
+{
+	if (settings.EnableLightsVisualisation)
+		return { { "LLFDEBUG", "" } };
+	return {};
 }
 
 bool LightLimitFix::AreContactShadowsCompiled()
@@ -735,8 +741,7 @@ void LightLimitFix::UpdateLights()
 	{
 		auto eyePosition = globals::game::frameBufferCached.GetCameraPosAdjust();
 		eyePositionCached = { eyePosition.x, eyePosition.y, eyePosition.z };
-		if (IsLocalShadowsEnabled())
-			strictLightDataTemp.WorldEyePosition = { eyePosition.x, eyePosition.y, eyePosition.z, 0.0f };
+		strictLightDataTemp.WorldEyePosition = { eyePosition.x, eyePosition.y, eyePosition.z, 0.0f };
 	}
 
 	static eastl::vector<LightData> lightsData;
@@ -1059,7 +1064,20 @@ void LightLimitFix::ParticleLightConfigStore::Load()
 	if (std::filesystem::exists("Data\\ParticleLights")) {
 		logger::info("[LLF] Loading particle lights configs");
 
-		auto iniFiles = clib_util::distribution::get_configs("Data\\ParticleLights", "", ".ini");
+		std::vector<std::string> iniFiles;
+		std::error_code ec;
+		for (std::filesystem::directory_iterator it("Data\\ParticleLights", ec), end; !ec && it != end; it.increment(ec)) {
+			const auto& path = it->path();
+			if (path.extension() != ".ini")
+				continue;
+			try {
+				iniFiles.push_back(path.string());
+			} catch (const std::exception&) {
+				logger::warn("[LLF] Skipping a particle light config whose name is outside the system code page");
+			}
+		}
+		if (ec)
+			logger::error("[LLF] Could not list Data\\ParticleLights: {}", ec.message());
 		std::sort(iniFiles.begin(), iniFiles.end());
 
 		if (iniFiles.empty()) {
@@ -2189,7 +2207,7 @@ void LightLimitFix::Hooks::CalculateActiveShadowCasterLights::thunk()
 void LightLimitFix::Hooks::Main_RenderFirstPersonView::thunk(bool a1, bool a2)
 {
 	auto& lightLimitFix = globals::features::lightLimitFix;
-	lightLimitFix.localShadowFirstPersonPass = lightLimitFix.IsLocalShadowCacheActive();
+	lightLimitFix.localShadowFirstPersonPass = true;
 	func(a1, a2);
 	lightLimitFix.localShadowFirstPersonPass = false;
 }
@@ -2236,6 +2254,7 @@ void LightLimitFix::Hooks::Install()
 	stl::write_thunk_call<ValidLight3>(REL::RelocationID(101296, 108283).address() + REL::Relocate(0xB7, 0x7E));
 
 	stl::detour_thunk<BSGeometry_Destroy>(REL::RelocationID(69535, 70936));
+	stl::detour_thunk<Main_RenderFirstPersonView>(REL::RelocationID(100411, 107129));
 
 	logger::info("[LLF] Installed hooks");
 }
@@ -2245,7 +2264,6 @@ void LightLimitFix::Hooks::InstallLocalShadows()
 	stl::detour_thunk<CalculateActiveShadowCasterLights>(REL::RelocationID(100419, 107137));
 	stl::write_vfunc<0x10, BSShadowParabolicLight_UpdateCamera>(RE::VTABLE_BSShadowParabolicLight[0]);
 	stl::write_vfunc<0x10, BSShadowFrustumLight_UpdateCamera>(RE::VTABLE_BSShadowFrustumLight[0]);
-	stl::detour_thunk<Main_RenderFirstPersonView>(REL::RelocationID(100411, 107129));
 
 	const auto enableLightCall = REL::RelocationID(100419, 107137).address() + Util::VersionedRelocation::Select(0x259, 0x259, 0x239);
 	if (Util::VersionedRelocation::IsCallHookedByPlugin(enableLightCall) || Util::VersionedRelocation::IsCallTo(enableLightCall, REL::RelocationID(99708, 106342).address())) {

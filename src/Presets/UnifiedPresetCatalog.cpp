@@ -24,6 +24,7 @@
 #include "Utils/Notifications.h"
 #include "Utils/UI.h"
 
+#include <DirectXTex.h>
 #include <algorithm>
 #include <array>
 #include <format>
@@ -192,7 +193,10 @@ namespace
 			}
 			if (!result.empty()) {
 				if (result.size() > kMaxDescriptionLength) {
-					result.resize(kMaxDescriptionLength - kTruncationSuffix.size());
+					size_t length = kMaxDescriptionLength - kTruncationSuffix.size();
+					while (length > 0 && (static_cast<unsigned char>(result[length]) & 0xC0) == 0x80)
+						--length;
+					result.resize(length);
 					result += kTruncationSuffix;
 				}
 				return result;
@@ -820,11 +824,25 @@ bool UnifiedPresetCatalog::LoadTextureSRV(const std::filesystem::path& path, win
 	}
 
 	ID3D11ShaderResourceView* srv = nullptr;
-	ImVec2 size{};
 	const auto ext = ToLower(Util::PathHelpers::ToUtf8(path.extension()));
 	bool ok = false;
 	if (ext == ".dds") {
-		ok = Util::LoadDDSTextureFromFile(globals::d3d::device, Util::PathHelpers::ToUtf8(path).c_str(), &srv, size);
+		DirectX::ScratchImage image;
+		HRESULT hr = DirectX::LoadFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, nullptr, image);
+		const auto& metadata = image.GetMetadata();
+		if (SUCCEEDED(hr) && (metadata.dimension != DirectX::TEX_DIMENSION_TEXTURE2D || metadata.arraySize != 1))
+			hr = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+		if (SUCCEEDED(hr))
+			hr = DirectX::CreateShaderResourceView(globals::d3d::device, image.GetImages(), image.GetImageCount(), metadata, &srv);
+		if (FAILED(hr) || !srv) {
+			logger::warn("[Presets] Could not load DDS artwork '{}' ({:x})", Util::PathHelpers::ToUtf8(path), static_cast<unsigned>(hr));
+			return false;
+		}
+		winrt::com_ptr<ID3D11Resource> texture;
+		srv->GetResource(texture.put());
+		Util::SetResourceName(texture.get(), "UnifiedPresetCatalog::Artwork");
+		Util::SetResourceName(srv, "UnifiedPresetCatalog::Artwork SRV");
+		ok = true;
 	} else {
 		int width = 0, height = 0;
 		unsigned char* pixels = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, nullptr, kRgbaChannels);
@@ -866,7 +884,6 @@ bool UnifiedPresetCatalog::LoadTextureSRV(const std::filesystem::path& path, win
 			return false;
 		}
 		Util::SetResourceName(srv, "UnifiedPresetCatalog::Artwork SRV");
-		size = ImVec2(static_cast<float>(width), static_cast<float>(height));
 		ok = true;
 	}
 	if (!ok || !srv)
@@ -1386,8 +1403,15 @@ bool UnifiedPresetCatalog::EnsureBaselineManifest(const std::filesystem::path& p
 {
 	const auto manifestPath = GetPackManifestPath(packRoot);
 	std::error_code ec;
-	if (std::filesystem::exists(manifestPath, ec))
+	if (std::filesystem::exists(manifestPath, ec)) {
+		// Our own settings in the pack would otherwise make a Community Shaders pack count as ours.
+		if (auto manifest = ReadPackManifest(packRoot); !manifest.empty() && !CommunityShadersCompat::ReadHost(manifest)) {
+			const bool ours = CommunityShadersCompat::ResolvePackHost(Util::PathHelpers::ToUtf8(packRoot.filename())) == CommunityShadersCompat::Host::BottledShaders;
+			manifest[CommunityShadersCompat::kHostKey] = ours ? CommunityShadersCompat::kBottledShadersHost : CommunityShadersCompat::kCommunityShadersHost;
+			Util::FileHelpers::WriteJsonAtomically(manifestPath, manifest, 4, "preset pack manifest");
+		}
 		return true;
+	}
 
 	json manifest{ { PackManifest::kNameKey, displayName }, { kPresetTypeKey, GetPresetTypeName(PresetType::Baseline) } };
 	PackManifest{ .version = PackManifest::kDefaultVersion, .csVersion = PresetCompatibility::CurrentCsVersionString() }.WriteDetails(manifest);

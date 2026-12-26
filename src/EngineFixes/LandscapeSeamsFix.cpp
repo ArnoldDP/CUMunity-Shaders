@@ -1,11 +1,13 @@
 #include "LandscapeSeamsFix.h"
 
+#include "Features/TerrainHelper.h"
 #include "Globals.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "TruePBR.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
+#include "Utils/Hash.h"
 
 namespace
 {
@@ -13,16 +15,17 @@ namespace
 
 	constexpr uint32_t FlagPbr = 1u << 0;
 	constexpr uint32_t FlagGlint = 1u << 8;
+	constexpr uint32_t FlagDisplacement = 1u << 16;
 	constexpr uint32_t FlagValid = 1u << 31;
 
 	constexpr int GridMax = static_cast<int>(LandscapeSeamsFix::GridSize) - 1;
 	constexpr float QuadSize = 2048.0f;
-	constexpr float MinDelta = 6.0f / 255.0f;
+	constexpr float MinDelta = 1.0f / 255.0f;
 	constexpr float MinLayerWeight = 4.0f / 255.0f;
-	constexpr size_t MaxFieldTextures = 56;
 
 	constexpr auto DiffuseTexture = static_cast<RE::BSTextureSet::Texture>(0);
 	constexpr auto NormalTexture = static_cast<RE::BSTextureSet::Texture>(1);
+	constexpr auto DisplacementTexture = static_cast<RE::BSTextureSet::Texture>(3);
 	constexpr auto RmaosTexture = static_cast<RE::BSTextureSet::Texture>(5);
 
 	constexpr int PerimeterIndex(int a_x, int a_y)
@@ -41,6 +44,16 @@ namespace
 		return a_y * static_cast<int>(LandscapeSeamsFix::GridSize) + a_x;
 	}
 
+	template <class Visit>
+	void ForEachBorderVertex(Visit&& a_visit)
+	{
+		for (int y = 0; y <= GridMax; ++y) {
+			const int step = y == 0 || y == GridMax ? 1 : GridMax;
+			for (int x = 0; x <= GridMax; x += step)
+				a_visit(x, y);
+		}
+	}
+
 	RE::BSGeometry* GetQuadGeometry(RE::TESObjectLAND* a_land, uint32_t a_quad)
 	{
 		auto* node = a_land->loadedData->mesh[a_quad];
@@ -56,58 +69,101 @@ namespace
 
 		auto* base = data.defQuadTextures[a_quad];
 		a_out.slots[0] = base != nullptr ? base : GetDefaultLandTexture();
+		a_out.grid = std::make_unique<LandscapeSeamsFix::WeightGrid>();
 		for (uint32_t layer = 0; layer + 1 < LandscapeSeamsFix::EngineLayers; ++layer) {
 			a_out.slots[layer + 1] = data.quadTextures[a_quad][layer];
+			for (uint32_t vertex = 0; vertex < LandscapeSeamsFix::GridVertices; ++vertex)
+				(*a_out.grid)[layer + 1][vertex] = static_cast<uint8_t>(data.percents[a_quad][vertex][layer]);
+		}
+		a_out.FinishRead();
+	}
+
+	/// Mean share of each texture at one border vertex, over the registered quads that meet there.
+	struct BorderMean
+	{
+		struct Entry
+		{
+			RE::TESLandTexture* texture;
+			float share;
+		};
+
+		std::array<Entry, 4 * LandscapeSeamsFix::EngineLayers> entries;  // four quads meet at a corner
+		size_t count = 0;
+		uint32_t quads = 0;  // a bit per neighbourhood index of the quads that meet here
+
+		void Add(RE::TESLandTexture* a_texture, float a_share)
+		{
+			for (auto& entry : Entries()) {
+				if (entry.texture == a_texture) {
+					entry.share += a_share;
+					return;
+				}
+			}
+			entries[count++] = { a_texture, a_share };
 		}
 
-		a_out.grid = std::make_unique<LandscapeSeamsFix::WeightGrid>();
-		auto& grid = *a_out.grid;
-		for (uint32_t vertex = 0; vertex < LandscapeSeamsFix::GridVertices; ++vertex) {
-			int total = 0;
-			for (uint32_t layer = 0; layer < LandscapeSeamsFix::EngineLayers; ++layer) {
-				total += static_cast<uint8_t>(data.percents[a_quad][vertex][layer]);
-			}
-			grid[0][vertex] = static_cast<uint8_t>(std::clamp(255 - total, 0, 255));
-			for (uint32_t layer = 0; layer + 1 < LandscapeSeamsFix::EngineLayers; ++layer) {
-				grid[layer + 1][vertex] = a_out.slots[layer + 1] != nullptr ? static_cast<uint8_t>(data.percents[a_quad][vertex][layer]) : uint8_t{ 0 };
-			}
-		}
+		std::span<Entry> Entries() { return { entries.data(), count }; }
+	};
 
-		for (int y = 0; y <= GridMax; ++y) {
-			for (int x = 0; x <= GridMax; ++x) {
-				if (x != 0 && x != GridMax && y != 0 && y != GridMax)
+	/// Sums in the same order from every quad at the vertex, so all of them get the same mean to the bit.
+	BorderMean GetBorderMean(const std::array<const LandscapeSeamsFix::Quad*, 9>& a_around, int a_x, int a_y)
+	{
+		BorderMean mean;
+		for (int dy = a_y == 0 ? -1 : 0; dy <= (a_y == GridMax ? 1 : 0); ++dy) {
+			for (int dx = a_x == 0 ? -1 : 0; dx <= (a_x == GridMax ? 1 : 0); ++dx) {
+				const int index = (dy + 1) * 3 + dx + 1;
+				const auto* quad = a_around[index];
+				if (quad == nullptr)
 					continue;
-				for (uint32_t layer = 0; layer < LandscapeSeamsFix::EngineLayers; ++layer) {
-					a_out.border[layer][PerimeterIndex(x, y)] = grid[layer][VertexIndex(x, y)];
+
+				const int perimeter = PerimeterIndex(dx < 0 ? GridMax : (dx > 0 ? 0 : a_x), dy < 0 ? GridMax : (dy > 0 ? 0 : a_y));
+				uint32_t total = 0;
+				for (const auto& layer : quad->border)
+					total += layer[perimeter];
+				if (total == 0)
+					continue;
+
+				mean.quads |= 1u << index;
+				for (uint32_t slot = 0; slot < LandscapeSeamsFix::EngineLayers; ++slot) {
+					if (const auto weight = quad->border[slot][perimeter]; weight != 0)
+						mean.Add(quad->slots[slot], static_cast<float>(weight) / static_cast<float>(total));
 				}
 			}
 		}
+		for (auto& entry : mean.Entries())
+			entry.share /= static_cast<float>(std::popcount(mean.quads));
+		return mean;
 	}
 
-	struct FieldTexture
+	ID3D11ShaderResourceView* GetView(const RE::NiSourceTexturePtr& a_texture)
 	{
-		RE::TESLandTexture* texture = nullptr;
-		int slot = -1;
-		std::array<float, LandscapeSeamsFix::PerimeterVertices> delta{};
-	};
+		return a_texture != nullptr && a_texture->rendererTexture != nullptr ? REX::W32::AsReal(a_texture->rendererTexture->resourceView) : nullptr;
+	}
+}
 
-	struct FieldTextures
-	{
-		std::array<FieldTexture, MaxFieldTextures> entries;
-		size_t count = 0;
+uint16_t LandscapeSeamsFix::LayerId(const RE::TESLandTexture* a_texture)
+{
+	return a_texture != nullptr ? static_cast<uint16_t>((a_texture->GetFormID() * 0x9E3779B1u) >> 16) : uint16_t{ 0 };
+}
 
-		int FindOrAdd(RE::TESLandTexture* a_texture)
-		{
-			for (size_t i = 0; i < count; ++i) {
-				if (entries[i].texture == a_texture)
-					return static_cast<int>(i);
-			}
-			if (count == MaxFieldTextures)
-				return -1;
-			entries[count].texture = a_texture;
-			return static_cast<int>(count++);
+void LandscapeSeamsFix::Quad::FinishRead()
+{
+	auto& weights = *grid;
+	for (uint32_t vertex = 0; vertex < GridVertices; ++vertex) {
+		uint32_t total = 0;
+		for (uint32_t layer = 1; layer < EngineLayers; ++layer)
+			total += weights[layer][vertex];
+		weights[0][vertex] = static_cast<uint8_t>(total < 255 ? 255 - total : 0);
+		for (uint32_t layer = 0; layer < EngineLayers; ++layer) {
+			if (slots[layer] == nullptr)
+				weights[layer][vertex] = 0;
 		}
-	};
+	}
+	ForEachBorderVertex([&](int x, int y) {
+		for (uint32_t layer = 0; layer < EngineLayers; ++layer)
+			border[layer][PerimeterIndex(x, y)] = weights[layer][VertexIndex(x, y)];
+	});
+	std::ranges::transform(slots, layerIds.begin(), LayerId);
 }
 
 bool LandscapeSeamsFix::IsBlended(RE::BSGeometry* a_geometry)
@@ -120,138 +176,187 @@ bool LandscapeSeamsFix::IsBlended(RE::BSGeometry* a_geometry)
 	return quadIt != quads.end() && quadIt->second.resources;
 }
 
-void LandscapeSeamsFix::Bind(RE::BSGeometry* a_geometry)
+void LandscapeSeamsFix::Bind(RE::BSGeometry* a_geometry, bool a_blended)
 {
 	std::shared_ptr<Resources> resources;
+	boundLayerIds = { 0, 1, 2, 3, 4, 5, 6, 7 };
 	{
 		const std::shared_lock lock(mutex);
 		if (const auto loadedIt = loadedQuads.find(a_geometry); loadedIt != loadedQuads.end()) {
-			if (const auto quadIt = quads.find(loadedIt->second); quadIt != quads.end())
-				resources = quadIt->second.resources;
+			if (const auto quadIt = quads.find(loadedIt->second); quadIt != quads.end()) {
+				if (a_blended)
+					resources = quadIt->second.resources;
+				boundLayerIds = resources ? resources->layerIds : quadIt->second.layerIds;
+			}
 		}
 	}
+	bound = std::move(resources);
+	if (!a_blended)
+		return;
 
 	std::array<ID3D11ShaderResourceView*, NumPSTextures> views{};
-	if (resources) {
-		views[0] = resources->weights.get();
-		views[1] = resources->data.get();
+	if (bound) {
+		views[0] = bound->weights.get();
+		views[1] = bound->data.get();
 		for (uint32_t extra = 0; extra < MaxExtraLayers; ++extra) {
-			for (uint32_t texture = 0; texture < TexturesPerExtra; ++texture) {
-				const auto& source = resources->extras[extra][texture];
-				if (source != nullptr && source->rendererTexture != nullptr)
-					views[2 + extra * TexturesPerExtra + texture] = REX::W32::AsReal(source->rendererTexture->resourceView);
-			}
+			for (uint32_t texture = 0; texture < TexturesPerExtra; ++texture)
+				views[2 + extra * TexturesPerExtra + texture] = GetView(bound->extras[extra][texture]);
 		}
 	}
 
 	globals::d3d::context->PSSetShaderResources(FirstPSTexture, NumPSTextures, views.data());
 }
 
-void LandscapeSeamsFix::Heal(const QuadKey& a_key, const Quad& a_quad, Healed& a_out) const
+void LandscapeSeamsFix::BindDisplacements(ID3D11DeviceContext* a_context, uint32_t a_slot) const
 {
-	a_out.active = false;
-	a_out.extraCount = 0;
+	std::array<ID3D11ShaderResourceView*, MaxExtraLayers> views{};
+	if (bound)
+		std::ranges::transform(bound->displacements, views.begin(), GetView);
+	a_context->PSSetShaderResources(a_slot, MaxExtraLayers, views.data());
+}
 
-	const auto& grid = *a_quad.grid;
+LandscapeSeamsFix::Neighbourhood LandscapeSeamsFix::FindNeighbours(const QuadKey& a_key) const
+{
+	Neighbourhood around{};
+	for (int i = 0; i < static_cast<int>(around.size()); ++i) {
+		if (const auto it = quads.find({ a_key.worldSpace, a_key.x + i % 3 - 1, a_key.y + i / 3 - 1 }); it != quads.end())
+			around[i] = &it->second;
+	}
+	return around;
+}
 
-	FieldTextures textures;
-	std::array<int, EngineLayers> slotTexture{};
-	for (uint32_t slot = 0; slot < EngineLayers; ++slot) {
-		slotTexture[slot] = -1;
-		if (a_quad.slots[slot] == nullptr)
+LandscapeSeamsFix::Extras LandscapeSeamsFix::PickExtras(const Neighbourhood& a_around)
+{
+	struct Candidate
+	{
+		RE::TESLandTexture* texture;
+		float total;
+		float peak;
+	};
+	const auto& own = *a_around[4];
+	std::vector<Candidate> candidates;
+	ForEachBorderVertex([&](int x, int y) {
+		auto mean = GetBorderMean(a_around, x, y);
+		for (const auto& entry : mean.Entries()) {
+			if (std::ranges::contains(own.slots, entry.texture))
+				continue;
+			auto it = std::ranges::find(candidates, entry.texture, &Candidate::texture);
+			if (it == candidates.end())
+				it = candidates.insert(it, { entry.texture, 0.0f, 0.0f });
+			it->total += entry.share;
+			it->peak = std::max(it->peak, entry.share);
+		}
+	});
+	std::erase_if(candidates, [&](const Candidate& a_candidate) {
+		auto* textureSet = a_candidate.texture->textureSet;
+		// The vanilla terrain shader would read a PBR base color as an sRGB diffuse.
+		return a_candidate.peak < MinLayerWeight || textureSet == nullptr || (!own.pbr && globals::features::truePBR.IsPBRTextureSet(Util::ResolveSeasonalSwap(textureSet)));
+	});
+	std::ranges::sort(candidates, [](const Candidate& a_left, const Candidate& a_right) {
+		return a_left.total != a_right.total ? a_left.total > a_right.total : a_left.texture->GetFormID() < a_right.texture->GetFormID();
+	});
+
+	Extras extras{};
+	std::ranges::transform(candidates | std::views::take(MaxExtraLayers), extras.begin(), &Candidate::texture);
+	return extras;
+}
+
+LandscapeSeamsFix::Healed LandscapeSeamsFix::Heal(const QuadKey& a_key, const Quad& a_quad, ExtrasCache& a_cache) const
+{
+	const auto around = FindNeighbours(a_key);
+	std::array<Extras, 9> extras{};
+	for (int i = 0; i < static_cast<int>(around.size()); ++i) {
+		if (around[i] == nullptr)
 			continue;
-		const int index = textures.FindOrAdd(a_quad.slots[slot]);
-		slotTexture[slot] = index;
-		if (index >= 0 && textures.entries[index].slot < 0)
-			textures.entries[index].slot = static_cast<int>(slot);
+		const QuadKey key{ a_key.worldSpace, a_key.x + i % 3 - 1, a_key.y + i / 3 - 1 };
+		const auto [it, added] = a_cache.try_emplace(key);
+		if (added)
+			it->second = PickExtras(i == 4 ? around : FindNeighbours(key));
+		extras[i] = it->second;
 	}
 
-	float maxDelta = 0.0f;
-	for (int y = 0; y <= GridMax; ++y) {
-		for (int x = 0; x <= GridMax; ++x) {
-			if (x != 0 && x != GridMax && y != 0 && y != GridMax)
-				continue;
+	Healed healed;
+	healed.pbr = a_quad.pbr;
+	std::ranges::copy(a_quad.slots, healed.layers.begin());
+	std::ranges::copy(extras[4], healed.layers.begin() + EngineLayers);
+	std::ranges::transform(healed.layers, healed.layerIds.begin(), LayerId);
+	// MaxLayers for a texture the quad does not draw; one in two slots draws as the first.
+	const auto layerOf = [&](const RE::TESLandTexture* a_texture) { return static_cast<size_t>(std::ranges::find(healed.layers, a_texture) - healed.layers.begin()); };
 
-			const int perimeter = PerimeterIndex(x, y);
-			const int vertex = VertexIndex(x, y);
-
-			std::array<float, MaxFieldTextures> own{};
-			std::array<float, MaxFieldTextures> sum{};
-
-			float ownTotal = 0.0f;
-			for (uint32_t slot = 0; slot < EngineLayers; ++slot) {
-				if (slotTexture[slot] >= 0)
-					ownTotal += grid[slot][vertex];
-			}
-			if (ownTotal <= 0.0f)
-				continue;
-			for (uint32_t slot = 0; slot < EngineLayers; ++slot) {
-				if (slotTexture[slot] >= 0)
-					own[slotTexture[slot]] += grid[slot][vertex] / ownTotal;
-			}
-			sum = own;
-
-			int sharing = 1;
-			const int dxMin = x == 0 ? -1 : 0;
-			const int dxMax = x == GridMax ? 1 : 0;
-			const int dyMin = y == 0 ? -1 : 0;
-			const int dyMax = y == GridMax ? 1 : 0;
-			for (int dy = dyMin; dy <= dyMax; ++dy) {
-				for (int dx = dxMin; dx <= dxMax; ++dx) {
-					if (dx == 0 && dy == 0)
-						continue;
-
-					const auto neighbourIt = quads.find(QuadKey{ a_key.worldSpace, a_key.x + dx, a_key.y + dy });
-					if (neighbourIt == quads.end())
-						continue;
-					const auto& neighbour = neighbourIt->second;
-
-					const int neighbourX = dx < 0 ? GridMax : (dx > 0 ? 0 : x);
-					const int neighbourY = dy < 0 ? GridMax : (dy > 0 ? 0 : y);
-					const int neighbourPerimeter = PerimeterIndex(neighbourX, neighbourY);
-
-					float neighbourTotal = 0.0f;
-					for (uint32_t slot = 0; slot < EngineLayers; ++slot) {
-						if (neighbour.slots[slot] != nullptr)
-							neighbourTotal += neighbour.border[slot][neighbourPerimeter];
-					}
-					if (neighbourTotal <= 0.0f)
-						continue;
-
-					bool complete = true;
-					std::array<float, MaxFieldTextures> contribution{};
-					for (uint32_t slot = 0; slot < EngineLayers; ++slot) {
-						const auto weight = neighbour.border[slot][neighbourPerimeter];
-						if (neighbour.slots[slot] == nullptr || weight == 0)
-							continue;
-						const int index = textures.FindOrAdd(neighbour.slots[slot]);
-						if (index < 0) {
-							complete = false;
-							break;
-						}
-						contribution[index] += weight / neighbourTotal;
-					}
-					if (!complete)
-						continue;
-
-					for (size_t i = 0; i < textures.count; ++i) {
-						sum[i] += contribution[i];
-					}
-					++sharing;
-				}
-			}
-
-			const float inverse = 1.0f / static_cast<float>(sharing);
-			for (size_t i = 0; i < textures.count; ++i) {
-				const float delta = sum[i] * inverse - own[i];
-				textures.entries[i].delta[perimeter] = delta;
-				maxDelta = std::max(maxDelta, std::abs(delta));
-			}
+	std::array<std::array<float, MaxLayers>, GridVertices> own{};
+	for (uint32_t vertex = 0; vertex < GridVertices; ++vertex) {
+		uint32_t total = 0;
+		for (const auto& layer : *a_quad.grid)
+			total += layer[vertex];
+		for (uint32_t slot = 0; slot < EngineLayers; ++slot) {
+			if (const auto weight = (*a_quad.grid)[slot][vertex]; weight != 0)
+				own[vertex][layerOf(a_quad.slots[slot])] += static_cast<float>(weight) / static_cast<float>(total);
 		}
 	}
 
+	std::array<std::array<float, PerimeterVertices>, MaxLayers> delta{};
+	float maxDelta = 0.0f;
+	ForEachBorderVertex([&](int x, int y) {
+		auto mean = GetBorderMean(around, x, y);
+		if (mean.quads == 0)
+			return;
+
+		const auto everyQuadDraws = [&](const RE::TESLandTexture* a_texture) {
+			for (size_t i = 0; i < around.size(); ++i) {
+				if ((mean.quads & (1u << i)) != 0 && !std::ranges::contains(around[i]->slots, a_texture) && !std::ranges::contains(extras[i], a_texture))
+					return false;
+			}
+			return true;
+		};
+		float common = 0.0f;
+		std::array<bool, std::tuple_size_v<decltype(mean.entries)>> isCommon{};
+		for (size_t i = 0; i < mean.count; ++i) {
+			isCommon[i] = everyQuadDraws(mean.entries[i].texture);
+			if (isCommon[i])
+				common += mean.entries[i].share;
+		}
+		// A texture some quad here cannot draw leaves the border; where that takes over half, the shared one covering most of their borders fills in.
+		const float limited = std::min(1.0f, 2.0f * common);
+		RE::TESLandTexture* fill = nullptr;
+		if (limited < 1.0f) {
+			uint32_t most = 0;
+			for (auto* texture : healed.layers) {
+				if (texture == nullptr || !everyQuadDraws(texture))
+					continue;
+				uint32_t total = 0;
+				for (size_t i = 0; i < around.size(); ++i) {
+					for (uint32_t slot = 0; (mean.quads & (1u << i)) != 0 && slot < EngineLayers; ++slot) {
+						if (around[i]->slots[slot] == texture)
+							total = std::accumulate(around[i]->border[slot].begin(), around[i]->border[slot].end(), total);
+					}
+				}
+				if (fill == nullptr || total > most || (total == most && texture->GetFormID() < fill->GetFormID())) {
+					fill = texture;
+					most = total;
+				}
+			}
+		}
+		std::array<float, MaxLayers> target{};
+		for (size_t i = 0; i < mean.count; ++i) {
+			const auto& entry = mean.entries[i];
+			if (const size_t layer = layerOf(entry.texture); layer < MaxLayers)
+				target[layer] += isCommon[i] ? entry.share / common * limited : (fill != nullptr ? 0.0f : entry.share * (1.0f - limited));
+		}
+		if (fill != nullptr)
+			target[layerOf(fill)] += 1.0f - limited;
+		for (uint32_t layer = 0; layer < MaxLayers; ++layer) {
+			const float change = target[layer] - own[VertexIndex(x, y)][layer];
+			delta[layer][PerimeterIndex(x, y)] = change;
+			maxDelta = std::max(maxDelta, std::abs(change));
+		}
+	});
+	// A texture in two slots draws as one: the height blend would weigh its halves apart from a whole.
+	bool repeated = false;
+	for (uint32_t slot = 1; slot < EngineLayers; ++slot)
+		repeated |= a_quad.slots[slot] != nullptr && layerOf(a_quad.slots[slot]) != slot;
+	healed.active = maxDelta >= MinDelta || repeated;
 	if (maxDelta < MinDelta)
-		return;
+		delta = {};
 
 	std::array<float, GridSize> falloff{};
 	for (int distance = 0; distance <= GridMax; ++distance) {
@@ -259,124 +364,73 @@ void LandscapeSeamsFix::Heal(const QuadKey& a_key, const Quad& a_quad, Healed& a
 		falloff[distance] = 1.0f - t * t * (3.0f - 2.0f * t);
 	}
 
-	std::vector<std::array<float, GridVertices>> fields(textures.count);
-	std::array<float, MaxFieldTextures> fieldSum{};
-	std::array<float, MaxFieldTextures> fieldMax{};
+	for (int y = 0; y <= GridMax; ++y) {
+		const float fy0 = falloff[y];
+		const float fy1 = falloff[GridMax - y];
+		for (int x = 0; x <= GridMax; ++x) {
+			const float fx0 = falloff[x];
+			const float fx1 = falloff[GridMax - x];
+			const int vertex = VertexIndex(x, y);
 
-	for (size_t i = 0; i < textures.count; ++i) {
-		const auto& delta = textures.entries[i].delta;
-		const float corner00 = delta[PerimeterIndex(0, 0)];
-		const float corner10 = delta[PerimeterIndex(GridMax, 0)];
-		const float corner01 = delta[PerimeterIndex(0, GridMax)];
-		const float corner11 = delta[PerimeterIndex(GridMax, GridMax)];
-
-		auto& field = fields[i];
-		for (int y = 0; y <= GridMax; ++y) {
-			const float fy0 = falloff[y];
-			const float fy1 = falloff[GridMax - y];
-			const float west = delta[PerimeterIndex(0, y)];
-			const float east = delta[PerimeterIndex(GridMax, y)];
-			for (int x = 0; x <= GridMax; ++x) {
-				const float fx0 = falloff[x];
-				const float fx1 = falloff[GridMax - x];
-				const int vertex = VertexIndex(x, y);
-
-				float raw = 0.0f;
-				float rawTotal = 0.0f;
-				for (uint32_t slot = 0; slot < EngineLayers; ++slot) {
-					if (slotTexture[slot] < 0)
-						continue;
-					rawTotal += grid[slot][vertex];
-					if (slotTexture[slot] == static_cast<int>(i))
-						raw += grid[slot][vertex];
-				}
-				raw = rawTotal > 0.0f ? raw / rawTotal : 0.0f;
-
-				float value = fx0 * west + fx1 * east + fy0 * delta[PerimeterIndex(x, 0)] + fy1 * delta[PerimeterIndex(x, GridMax)];
-				value -= fx0 * fy0 * corner00 + fx1 * fy0 * corner10 + fx0 * fy1 * corner01 + fx1 * fy1 * corner11;
-				value = std::max(0.0f, raw + value);
-
-				field[vertex] = value;
-				fieldSum[i] += value;
-				fieldMax[i] = std::max(fieldMax[i], value);
+			std::array<float, MaxLayers> field{};
+			float total = 0.0f;
+			for (uint32_t layer = 0; layer < MaxLayers; ++layer) {
+				const auto& change = delta[layer];
+				float value = fx0 * change[PerimeterIndex(0, y)] + fx1 * change[PerimeterIndex(GridMax, y)] + fy0 * change[PerimeterIndex(x, 0)] + fy1 * change[PerimeterIndex(x, GridMax)];
+				value -= fx0 * fy0 * change[PerimeterIndex(0, 0)] + fx1 * fy0 * change[PerimeterIndex(GridMax, 0)] + fx0 * fy1 * change[PerimeterIndex(0, GridMax)] + fx1 * fy1 * change[PerimeterIndex(GridMax, GridMax)];
+				field[layer] = std::max(0.0f, own[vertex][layer] + value);
+				total += field[layer];
 			}
-		}
-	}
-
-	std::array<int, MaxFieldTextures> layerOf{};
-	layerOf.fill(-1);
-
-	std::array<int, MaxFieldTextures> candidates{};
-	size_t candidateCount = 0;
-	for (size_t i = 0; i < textures.count; ++i) {
-		const auto& entry = textures.entries[i];
-		if (entry.slot >= 0) {
-			layerOf[i] = entry.slot;
-		} else if (fieldMax[i] >= MinLayerWeight && entry.texture->textureSet != nullptr) {
-			// The vanilla terrain shader would read a PBR base color as an sRGB diffuse.
-			if (!a_out.pbr && globals::features::truePBR.IsPBRTextureSet(Util::GetSeasonalSwap(entry.texture->textureSet)))
+			if (total <= 0.0f) {
+				healed.weights[0][vertex] = 255;
 				continue;
-			candidates[candidateCount++] = static_cast<int>(i);
-		}
-	}
-	std::sort(candidates.begin(), candidates.begin() + candidateCount, [&](int a_left, int a_right) { return fieldSum[a_left] > fieldSum[a_right]; });
-
-	for (size_t i = 0; i < candidateCount && a_out.extraCount < MaxExtraLayers; ++i) {
-		layerOf[candidates[i]] = static_cast<int>(EngineLayers + a_out.extraCount);
-		a_out.extras[a_out.extraCount++] = textures.entries[candidates[i]].texture;
-	}
-
-	for (auto& layer : a_out.weights) {
-		layer.fill(0);
-	}
-
-	for (uint32_t vertex = 0; vertex < GridVertices; ++vertex) {
-		float total = 0.0f;
-		for (size_t i = 0; i < textures.count; ++i) {
-			if (layerOf[i] >= 0)
-				total += fields[i][vertex];
-		}
-		if (total <= 0.0f) {
-			a_out.weights[0][vertex] = 255;
-			continue;
-		}
-		for (size_t i = 0; i < textures.count; ++i) {
-			if (layerOf[i] >= 0)
-				a_out.weights[layerOf[i]][vertex] = static_cast<uint8_t>(std::lround(fields[i][vertex] / total * 255.0f));
+			}
+			for (uint32_t layer = 0; layer < MaxLayers; ++layer)
+				healed.weights[layer][vertex] = static_cast<uint8_t>(std::lround(field[layer] / total * 255.0f));
 		}
 	}
 
-	a_out.active = true;
+	healed.hash = 2;
+	if (healed.active) {
+		size_t hash = std::hash<std::string_view>{}({ reinterpret_cast<const char*>(healed.weights.data()), sizeof(healed.weights) });
+		Util::CombineHash(hash, healed.pbr);
+		for (const auto* layer : healed.layers)
+			Util::CombineHash(hash, reinterpret_cast<size_t>(layer != nullptr ? Util::ResolveSeasonalSwap(layer->textureSet) : nullptr));
+		healed.hash = hash | 1;
+	}
+	return healed;
 }
 
-std::shared_ptr<LandscapeSeamsFix::Resources> LandscapeSeamsFix::CreateResources(const Healed& a_healed) const
+std::shared_ptr<LandscapeSeamsFix::Resources> LandscapeSeamsFix::CreateResources(const QuadKey& a_key, const Healed& a_healed)
 {
 	auto resources = std::make_shared<Resources>();
 	const auto& defaults = globals::game::graphicsState->GetRuntimeData();
 	auto& truePBR = globals::features::truePBR;
 
+	resources->layerIds = a_healed.layerIds;
+
 	QuadData data{};
-	data.Origin = { static_cast<float>(a_healed.key.x) * QuadSize, static_cast<float>(a_healed.key.y) * QuadSize };
+	data.Origin = { static_cast<float>(a_key.x) * QuadSize, static_cast<float>(a_key.y) * QuadSize };
 	data.Flags = FlagValid;
-	data.ExtraCount = a_healed.extraCount;
 
 	for (uint32_t extra = 0; extra < MaxExtraLayers; ++extra) {
 		data.PBRParams[extra] = { 1.0f, 1.0f, 0.04f, 0.0f };
-	}
 
-	for (uint32_t extra = 0; extra < a_healed.extraCount; ++extra) {
-		auto* landTexture = a_healed.extras[extra];
-		auto* textureSet = Util::GetSeasonalSwap(landTexture->textureSet);
+		auto* landTexture = a_healed.layers[EngineLayers + extra];
+		auto* textureSet = landTexture != nullptr ? Util::ResolveSeasonalSwap(landTexture->textureSet) : nullptr;
 		if (textureSet == nullptr)
 			continue;
+		data.ExtraCount = extra + 1;
 
 		auto& layer = resources->extras[extra];
+		auto& displacement = resources->displacements[extra];
 		textureSet->SetTexture(DiffuseTexture, layer[0]);
 		textureSet->SetTexture(NormalTexture, layer[1]);
 
 		if (a_healed.pbr) {
 			if (const auto* pbrData = truePBR.GetPBRTextureSetData(textureSet)) {
 				textureSet->SetTexture(RmaosTexture, layer[2]);
+				textureSet->SetTexture(DisplacementTexture, displacement);
 
 				data.Flags |= FlagPbr << extra;
 				if (pbrData->glintParameters.enabled)
@@ -395,8 +449,15 @@ std::shared_ptr<LandscapeSeamsFix::Resources> LandscapeSeamsFix::CreateResources
 			static_assert(MaxExtraLayers == 2, "IsSnow and SpecPower hold one component per borrowed layer");
 			(extra == 0 ? data.IsSnow.x : data.IsSnow.y) = landTexture->shaderTextureIndex != 0 ? 1.0f : 0.0f;
 			(extra == 0 ? data.SpecPower.x : data.SpecPower.y) = static_cast<float>(static_cast<uint8_t>(landTexture->specularExponent));
+			if (auto* displacementSet = globals::features::terrainHelper.GetDisplacementSet(landTexture))
+				displacementSet->SetTexture(DisplacementTexture, displacement);
 		}
 
+		// The engine's stand-ins for a missing map.
+		if (displacement == defaults.defaultTextureBlack || displacement == defaults.defaultTextureNormalMap)
+			displacement = nullptr;
+		if (displacement != nullptr)
+			data.Flags |= FlagDisplacement << extra;
 		if (layer[0] == nullptr)
 			layer[0] = defaults.defaultTextureBlack;
 		if (layer[1] == nullptr)
@@ -474,7 +535,15 @@ std::shared_ptr<LandscapeSeamsFix::Resources> LandscapeSeamsFix::CreateResources
 
 void LandscapeSeamsFix::Rebuild(const std::vector<QuadKey>& a_keys)
 {
-	std::vector<Healed> pending;
+	struct Pending
+	{
+		QuadKey key;
+		uint64_t generation = 0;
+		bool unchanged = false;
+		Healed healed;
+		std::shared_ptr<Resources> resources;
+	};
+	std::vector<Pending> pending;
 	pending.reserve(a_keys.size());
 	{
 		const std::unique_lock lock(mutex);
@@ -483,35 +552,60 @@ void LandscapeSeamsFix::Rebuild(const std::vector<QuadKey>& a_keys)
 			if (it == quads.end() || !it->second.grid || !it->second.geometry)
 				continue;
 
-			auto& quad = it->second;
-			auto& healed = pending.emplace_back();
-			healed.key = key;
-			healed.generation = ++quad.generation;
-			healed.pbr = quad.pbr;
+			auto& entry = pending.emplace_back();
+			entry.key = key;
+			entry.generation = ++it->second.generation;
 		}
 	}
 
 	{
 		const std::shared_lock lock(mutex);
-		for (auto& healed : pending) {
-			const auto it = quads.find(healed.key);
-			if (it != quads.end() && it->second.grid && it->second.generation == healed.generation)
-				Heal(healed.key, it->second, healed);
+		ExtrasCache cache;
+		for (auto& entry : pending) {
+			const auto it = quads.find(entry.key);
+			if (it == quads.end() || !it->second.grid || it->second.generation != entry.generation)
+				continue;
+			entry.healed = Heal(entry.key, it->second, cache);
+			entry.unchanged = entry.healed.hash == it->second.blendHash && (it->second.resources != nullptr || !entry.healed.active);
 		}
 	}
 
-	std::vector<std::shared_ptr<Resources>> built(pending.size());
-	for (size_t i = 0; i < pending.size(); ++i) {
-		if (pending[i].active)
-			built[i] = CreateResources(pending[i]);
+	for (auto& entry : pending) {
+		if (entry.healed.active && !entry.unchanged)
+			entry.resources = CreateResources(entry.key, entry.healed);
 	}
 
 	{
 		const std::unique_lock lock(mutex);
-		for (size_t i = 0; i < pending.size(); ++i) {
-			const auto it = quads.find(pending[i].key);
-			if (it != quads.end() && it->second.generation == pending[i].generation)
-				std::swap(it->second.resources, built[i]);
+		for (auto& entry : pending) {
+			const auto it = quads.find(entry.key);
+			if (entry.unchanged || it == quads.end() || it->second.generation != entry.generation)
+				continue;
+			auto& quad = it->second;
+			if (quad.blendHash != 0 && quad.blendHash != entry.healed.hash)
+				changedQuads.push_back(entry.key);
+			quad.blendHash = entry.healed.hash;
+			std::swap(quad.resources, entry.resources);
+		}
+	}
+}
+
+void LandscapeSeamsFix::EnterWorldSpace(uint32_t a_worldSpace)
+{
+	if (a_worldSpace == currentWorldSpace)
+		return;
+	currentWorldSpace = a_worldSpace;
+	std::erase_if(quads, [&](const auto& a_entry) { return a_entry.first.worldSpace != a_worldSpace && a_entry.second.geometry == nullptr; });
+}
+
+template <class Visit>
+void LandscapeSeamsFix::ForEachInfluenced(const QuadKey& a_key, Visit&& a_visit) const
+{
+	for (int32_t dy = -InfluenceRadius; dy <= InfluenceRadius; ++dy) {
+		for (int32_t dx = -InfluenceRadius; dx <= InfluenceRadius; ++dx) {
+			const QuadKey key{ a_key.worldSpace, a_key.x + dx, a_key.y + dy };
+			if (const auto it = quads.find(key); it != quads.end() && it->second.grid && it->second.geometry)
+				a_visit(key);
 		}
 	}
 }
@@ -526,7 +620,7 @@ void LandscapeSeamsFix::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land)
 		return;
 
 	const auto* coordinates = cell->GetCoordinates();
-	const auto* worldSpace = cell->GetRuntimeData().worldSpace;
+	const auto* worldSpace = Util::GetLandDataWorldspace(cell->GetRuntimeData().worldSpace);
 	if (coordinates == nullptr || worldSpace == nullptr)
 		return;
 
@@ -561,19 +655,15 @@ void LandscapeSeamsFix::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land)
 		return;
 
 	std::vector<QuadKey> keys;
-	keys.reserve(16);
+	keys.reserve(4 + (2 * InfluenceRadius + 2) * (2 * InfluenceRadius + 2));
 	std::vector<std::shared_ptr<Resources>> staleResources;
 	{
 		const std::unique_lock lock(mutex);
 
-		// Unloaded quads stay cached so new neighbours can still blend against their borders.
-		// Drop the unloaded ones of other worldspaces so the cache holds at most one worldspace.
-		const uint32_t worldSpaceID = worldSpace->GetFormID();
-		if (worldSpaceID != currentWorldSpace) {
-			currentWorldSpace = worldSpaceID;
-			std::erase_if(quads, [&](const auto& a_entry) { return a_entry.first.worldSpace != worldSpaceID && a_entry.second.geometry == nullptr; });
-		}
+		// Unloaded quads stay registered so their neighbours still blend against their borders.
+		EnterWorldSpace(worldSpace->GetFormID());
 
+		std::vector<QuadKey> differing;
 		for (auto& entry : loadedNow) {
 			auto& quad = quads[entry.key];
 			if (quad.geometry != nullptr) {
@@ -582,9 +672,12 @@ void LandscapeSeamsFix::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land)
 			}
 			loadedQuads[entry.quad.geometry] = entry.key;
 
+			if (quad.slots != entry.quad.slots || quad.border != entry.quad.border || quad.pbr != entry.quad.pbr)
+				differing.push_back(entry.key);
 			quad.slots = entry.quad.slots;
 			quad.border = entry.quad.border;
 			quad.grid = std::move(entry.quad.grid);
+			quad.layerIds = entry.quad.layerIds;
 			quad.geometry = entry.quad.geometry;
 			quad.pbr = entry.quad.pbr;
 			// Healed from the previous data, so they must not be bound until Rebuild replaces them.
@@ -593,29 +686,74 @@ void LandscapeSeamsFix::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land)
 			keys.push_back(entry.key);
 		}
 
-		for (const auto& entry : loadedNow) {
-			for (int dy = -1; dy <= 1; ++dy) {
-				for (int dx = -1; dx <= 1; ++dx) {
-					if (dx == 0 && dy == 0)
-						continue;
-					const QuadKey neighbourKey{ entry.key.worldSpace, entry.key.x + dx, entry.key.y + dy };
-					if (std::find(keys.begin(), keys.end(), neighbourKey) != keys.end())
-						continue;
-					const auto it = quads.find(neighbourKey);
-					if (it != quads.end() && it->second.grid && it->second.geometry)
-						keys.push_back(neighbourKey);
-				}
-			}
+		for (const auto& changedKey : differing) {
+			ForEachInfluenced(changedKey, [&](const QuadKey& a_key) {
+				if (!std::ranges::contains(keys, a_key))
+					keys.push_back(a_key);
+			});
 		}
 	}
 
 	Rebuild(keys);
 }
 
+bool LandscapeSeamsFix::HasCell(uint32_t a_worldSpace, int32_t a_cellX, int32_t a_cellY)
+{
+	const std::shared_lock lock(mutex);
+	for (int32_t quad = 0; quad < 4; ++quad) {
+		if (!quads.contains({ a_worldSpace, a_cellX * 2 + (quad & 1), a_cellY * 2 + (quad >> 1) }))
+			return false;
+	}
+	return true;
+}
+
+void LandscapeSeamsFix::AddDistantCell(uint32_t a_worldSpace, int32_t a_cellX, int32_t a_cellY, const std::array<Quad, 4>& a_quads)
+{
+	const std::unique_lock lock(mutex);
+	EnterWorldSpace(a_worldSpace);
+	if (quads.size() > pruneAt) {
+		std::erase_if(quads, [&](const auto& a_entry) {
+			return a_entry.second.geometry == nullptr && std::max(std::abs(a_entry.first.x - a_cellX * 2), std::abs(a_entry.first.y - a_cellY * 2)) > KeptRadius;
+		});
+		pruneAt = quads.size() + MaxQuads;
+	}
+	for (int32_t i = 0; i < 4; ++i) {
+		const QuadKey key{ a_worldSpace, a_cellX * 2 + (i & 1), a_cellY * 2 + (i >> 1) };
+		const auto [it, added] = quads.try_emplace(key);
+		if (!added)
+			continue;
+		it->second.slots = a_quads[i].slots;
+		it->second.border = a_quads[i].border;
+		it->second.layerIds = a_quads[i].layerIds;
+		it->second.pbr = a_quads[i].pbr;
+		ForEachInfluenced(key, [&](const QuadKey& a_key) { pendingQuads.insert(a_key); });
+	}
+}
+
+void LandscapeSeamsFix::ForgetDistant()
+{
+	const std::unique_lock lock(mutex);
+	std::erase_if(quads, [](const auto& a_entry) { return a_entry.second.geometry == nullptr; });
+}
+
+LandscapeSeamsFix::Healed LandscapeSeamsFix::HealDistant(const QuadKey& a_key, const Quad& a_quad)
+{
+	const std::shared_lock lock(mutex);
+	ExtrasCache cache;
+	return Heal(a_key, a_quad, cache);
+}
+
+std::vector<LandscapeSeamsFix::QuadKey> LandscapeSeamsFix::TakeChangedQuads()
+{
+	const std::unique_lock lock(mutex);
+	return std::exchange(changedQuads, {});
+}
+
 void LandscapeSeamsFix::Reset()
 {
 	std::vector<RE::BSGeometry*> released;
 	std::vector<std::shared_ptr<Resources>> releasedResources;
+	std::vector<QuadKey> rebuild;
 	{
 		const std::unique_lock lock(mutex, std::try_to_lock);
 		if (!lock.owns_lock())
@@ -640,6 +778,7 @@ void LandscapeSeamsFix::Reset()
 				releasedResources.push_back(std::move(quad.resources));
 				quad.geometry = nullptr;
 				quad.grid.reset();
+				quad.blendHash = 0;
 				++quad.generation;
 				it = loadedQuads.erase(it);
 				continue;
@@ -647,11 +786,16 @@ void LandscapeSeamsFix::Reset()
 
 			++it;
 		}
+
+		while (!pendingQuads.empty() && rebuild.size() < RebuildsPerFrame)
+			rebuild.push_back(pendingQuads.extract(pendingQuads.begin()).value());
 	}
 
 	for (auto* geometry : released) {
 		geometry->DecRefCount();
 	}
+	if (!rebuild.empty())
+		Rebuild(rebuild);
 }
 
 struct LandscapeSeamsFix::Hooks
@@ -668,6 +812,12 @@ struct LandscapeSeamsFix::Hooks
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	static bool IsLandscape(uint32_t a_technique)
+	{
+		const auto type = SIE::ShaderCache::GetLightingTechnique(a_technique);
+		return type == SIE::ShaderCache::LightingShaderTechniques::MTLand || type == SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend;
+	}
+
 	struct BSLightingShaderProperty_GetRenderPasses
 	{
 		static RE::BSShaderProperty::RenderPassArray* thunk(RE::BSLightingShaderProperty* a_property, RE::BSGeometry* a_geometry, std::uint32_t a_renderFlags, RE::BSShaderAccumulator* a_accumulator)
@@ -683,13 +833,10 @@ struct LandscapeSeamsFix::Hooks
 					continue;
 
 				auto technique = pass->passEnum - SIE::ShaderCache::LightingTechniqueStart;
-				const auto type = SIE::ShaderCache::GetLightingTechnique(technique);
-				const bool landscape = type == SIE::ShaderCache::LightingShaderTechniques::MTLand || type == SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend;
-
 				// Vanilla packs a light count into the seams bit, so it is cleared on every other lighting pass.
 				// Only the seams bit is added: BeginTechnique's fallback clears just this bit, so it must
 				// leave the quad's own permutation. Borrowed glint layers glint only on quads that already use GLINT.
-				if (blended && landscape)
+				if (blended && IsLandscape(technique))
 					technique |= SeamsFlag;
 				else
 					technique &= ~SeamsFlag;
@@ -705,8 +852,13 @@ struct LandscapeSeamsFix::Hooks
 	{
 		static void thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, uint32_t a_renderFlags)
 		{
-			if (a_pass != nullptr && ((a_pass->passEnum - SIE::ShaderCache::LightingTechniqueStart) & SeamsFlag) != 0)
-				GetInstance().Bind(a_pass->geometry);
+			if (const uint32_t technique = a_pass != nullptr ? a_pass->passEnum - SIE::ShaderCache::LightingTechniqueStart : 0; IsLandscape(technique)) {
+				const bool blended = (technique & SeamsFlag) != 0;
+				GetInstance().Bind(a_pass->geometry, blended);
+				// BeginTechnique drops the bit while the on-screen shader compiles; a terrain page baked meanwhile blends all the same.
+				if (blended)
+					globals::state->permutationData.PixelShaderDescriptor |= SeamsFlag;
+			}
 			func(a_shader, a_pass, a_renderFlags);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -734,4 +886,5 @@ void LandscapeSeamsFix::Install()
 	}
 
 	Hooks::Install();
+	installed = true;
 }

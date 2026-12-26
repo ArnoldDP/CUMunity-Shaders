@@ -132,7 +132,10 @@ public:
 	 */
 	static RE::BSImagespaceShader* CreateShader(const std::string_view& name, const std::string_view& fileName, RE::BSComputeShader* computeShader);
 	/**
-	 * @brief Returns the density generation compute shader, creating it on first call.
+	 * @brief Returns the density generation compute shader for the current cell, creating both variants on first call.
+	 *
+	 * Interior Sun cells have their own: ISApplyVolumetricLighting reads their volume through InteriorVolumetricSlices.
+	 *
 	 * @param computeShader The compute shader to wrap if creation is needed.
 	 * @return The cached BSImagespaceShader for the generate pass.
 	 */
@@ -162,13 +165,15 @@ public:
 	/**
 	 * @brief Records which generate shader fills the volume this frame and sizes its dispatch.
 	 *
-	 * Our shader walks a whole column per thread and accumulates it, so it needs a single layer of groups
-	 * and no raymarch pass. The game's shader, used until ours has compiled, needs both.
+	 * Our exterior shader walks a whole column per thread and accumulates it, so it needs a single layer of groups
+	 * and no raymarch pass. Our interior shader and the game's, used until ours has compiled, need both.
 	 *
-	 * @param isReplaced Whether our generate shader is about to run instead of the game's.
-	 * @param threadGroupCountZ Set to 1 for our shader, left alone otherwise.
+	 * @param replacement The wrapper of our generate shader about to run, or null while the game's runs.
+	 * @param threadGroupCountZ Set to 1 for our exterior shader, left alone otherwise.
 	 */
-	void OnGenerateDispatch(bool isReplaced, uint32_t& threadGroupCountZ);
+	void OnGenerateDispatch(const RE::BSImagespaceShader* replacement, uint32_t& threadGroupCountZ);
+	/** @brief Whether the last generate dispatch ran one of our shaders. */
+	bool IsVolumeReplaced() const { return volumeReplaced; }
 	/** @brief Whether the last generate dispatch already accumulated the volume along depth. */
 	bool IsVolumeAccumulated() const { return volumeAccumulated; }
 	/**
@@ -267,6 +272,7 @@ private:
 	bool initialised = false;
 	bool inInterior = false;
 	bool inInteriorWithSun = false;
+	bool volumeReplaced = false;
 	bool volumeAccumulated = false;
 
 	/**
@@ -302,6 +308,7 @@ private:
 	static constexpr uint32_t CloudShadowVolumeSlot = 112;
 
 	RE::BSImagespaceShader* generateCS = nullptr;
+	RE::BSImagespaceShader* interiorCS = nullptr;
 	RE::BSImagespaceShader* raymarchCS = nullptr;
 	RE::BSImagespaceShader* blurHCS = nullptr;
 	RE::BSImagespaceShader* blurVCS = nullptr;

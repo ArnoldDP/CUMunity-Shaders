@@ -1378,6 +1378,8 @@ struct DiffuseOutput
 	float3 refractedViewDirection;
 };
 
+static const float MaxUnderwaterExposedRadiance = 2.0;
+
 DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDirection, inout float4 distanceMul, float refractionsDepthFactor, float fresnel, float3 viewPosition, float depth)
 {
 #			if defined(REFRACTIONS)
@@ -1441,6 +1443,8 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	float3 refractionColor = PreExposure::Decode(RefractionTex.Sample(RefractionSampler, refractionUV).xyz);
 
 #				if defined(UNDERWATER)
+	// Ripples scatter the sun disc into single pixels tens of thousands of times brighter than the sky, which flicker and flood bloom
+	refractionColor *= min(1.0, MaxUnderwaterExposedRadiance * PreExposure::InverseScale / max(max(refractionColor.x, max(refractionColor.y, refractionColor.z)), 1e-6));
 	float refractionMul = 0;
 #				else
 	float refractionMul = 1 - pow(saturate((-distanceMul.x * FogParam.z + FogParam.z) / FogParam.w), FogNearColor.w);
@@ -1920,11 +1924,19 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 
 #							if defined(ICE_SURFACE)
-#								if defined(SKYLIGHTING)
-	IceCover::Apply(ice, input.WPosition.xyz, viewDirection, specularColor, dirShadow, skylightingDiffuse, Normals01Sampler, finalColorPreFog, waterOpacity);
-#								else
-	IceCover::Apply(ice, input.WPosition.xyz, viewDirection, specularColor, dirShadow, 1.0, Normals01Sampler, finalColorPreFog, waterOpacity);
+	float3 iceSunlight = dirShadow;
+#								if defined(PHYSICAL_SKY)
+	if (SharedData::physSkyData.enabled)
+		iceSunlight *= PhysSky::SampleDirLightTr(DepthSampler) * PhysSky::GetDirlightTransmittance(input.WPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, DepthSampler, true);
 #								endif
+#								if defined(EXP_HEIGHT_FOG)
+	if (SharedData::exponentialHeightFogSettings.enabled)
+		iceSunlight *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
+#								endif
+#								if defined(SKYLIGHTING)
+	IceCover::Apply(ice, input.WPosition.xyz, viewDirection, specularColor, iceSunlight, skylightingDiffuse, Normals01Sampler, finalColorPreFog, waterOpacity);
+#								else
+	IceCover::Apply(ice, input.WPosition.xyz, viewDirection, specularColor, iceSunlight, 1.0, Normals01Sampler, finalColorPreFog, waterOpacity);
 #							endif
 
 	finalColorPreFog = ApplyWaterSurfaceMedium(finalColorPreFog, input);

@@ -105,14 +105,18 @@ struct PS_INPUT
 	float2 SphereCoord : TEXCOORD5;
 	nointerpolation float3 Normal : NORMAL0;
 	nointerpolation float4 Volume : TEXCOORD6;
+#if defined(MOUNTAIN_CLOUD)
+	float3 ThinLight : TEXCOORD7;
+	float3 DenseLight : TEXCOORD8;
+#endif
 };
 
-float3 GetPointLighting(float3 positionWS, float2 screenPosition)
+float3 GetPointLighting(float3 positionWS, float2 screenPosition, bool shadowed = true)
 {
 	float3 lighting = 0.0;
 #if defined(LIGHT_LIMIT_FIX)
 	float3 viewPosition = FrameBuffer::WorldToView(positionWS);
-	float2 screenUV = FrameBuffer::ViewToUV(viewPosition);
+	float2 screenUV = clamp(FrameBuffer::ViewToUV(viewPosition), 0.0, 0.9999);
 	uint clusterIndex = 0;
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
 		uint lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
@@ -128,7 +132,7 @@ float3 GetPointLighting(float3 positionWS, float2 screenPosition)
 			float lightDistance = length(toLight);
 			float3 lightDirection = toLight / max(lightDistance, 1e-5);
 			float attenuation = LightLimitFix::GetAttenuation(lightDistance, light);
-			[branch] if (attenuation > 1e-5 && localShadow)
+			[branch] if (shadowed && attenuation > 1e-5 && localShadow)
 				attenuation *= LightLimitFix::GetLocalShadowWithLightFade(LinearSampler, light.localShadowIndex, positionWS, FrameBuffer::CameraPosAdjust.xyz, lightDirection, false, noise);
 			lighting += Color::PointLight(light.color.xyz) * attenuation * light.fade * 0.5 * Color::EffectLightingScale;
 		}
@@ -602,10 +606,10 @@ SamplerState CloudSampler : register(s1);
 SamplerState MistSampler : register(s2);
 
 /** Light scattered towards the eye by a cloud or mist fragment of the given opacity: mean sky light plus sunlight through a Henyey-Greenstein lobe. Sunlight from behind the cloud only crosses its thin parts, so the forward lobe lights the fringe and leaves the dense body to the sky light. The dense body also shadows itself, so it takes less of the sun from any side and less of the sky. */
-float3 CloudLighting(float3 positionWS, float3 viewDirection, float density)
+float3 CloudLighting(float3 positionWS, float3 viewDirection, float density, float shadow)
 {
 	float3 ambient = GetSkyAmbient(positionWS, float3(0.0, 0.0, 1.0), true);
-	float3 directional = GetSunlight(positionWS) * ShadowSampling::GetWorldShadow(positionWS, FrameBuffer::CameraPosAdjust.xyz);
+	float3 directional = GetSunlight(positionWS) * shadow;
 
 #	if defined(EFFECTS11)
 	if (SharedData::enbSettings.EnableParticle) {
@@ -718,24 +722,66 @@ float4 ShadeRiverMist(PS_INPUT input)
 		return float4(0.0, 0.0, 0.0, alpha);
 	shaded.FogParam = MistFogParam(shaded.WorldPosition);
 	float3 albedo = Color::Albedo(ColorManagement::DiffuseToWorking(float3(0.84, 0.84, 0.84)));
-	return Finish(shaded, albedo * CloudLighting(shaded.WorldPosition, rayDirection, alpha), 0.0, alpha, alpha);
+	return Finish(shaded, albedo * CloudLighting(shaded.WorldPosition, rayDirection, alpha, ShadowSampling::GetWorldShadow(shaded.WorldPosition, FrameBuffer::CameraPosAdjust.xyz)), 0.0, alpha, alpha);
+}
+
+#	if defined(SMOKE_LIGHT)
+/** Lights a smoke puff at its four corners, for a density of 0 (texels 0-3) and 1 (texels 4-7): puffs overlap many deep, so the draw only interpolates. CloudLighting is linear in density. */
+float3 ShadeSmokeLight(PS_INPUT input)
+{
+	uint texel = (uint)input.Position.x;
+	float2 corner = float2(texel & 1u, (texel >> 1u) & 1u) * 2.0 - 1.0;
+	// 0.7 of the way out is the rim of the round puff.
+	float3 positionWS = input.WorldPosition + (input.Volume.xyz * corner.x + input.Normal * corner.y) * 0.7;
+	// A corner above the roof would bring full sun under it.
+	positionWS.z = min(positionWS.z, input.Volume.w);
+	float2 screenUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(saturate(FrameBuffer::ViewToUV(FrameBuffer::WorldToView(positionWS))));
+	float3 lighting = CloudLighting(positionWS, normalize(positionWS), texel >> 2u, GetSunShadow(positionWS, screenUV));
+	return lighting + GetPointLighting(positionWS, input.Position.xy, false) * 0.4;
+}
+#	endif
+
+/** Smoke puff: a round density worn away by two octaves of drifting noise, so it has a torn outline that keeps changing and reaches zero before the sprite's edge. The same wear grows towards a roof (height Volume.w), where nothing is left. */
+float4 ShadeFireSmoke(PS_INPUT input, float2 puffDdx, float2 puffDdy)
+{
+	float2 puff = input.SphereCoord;
+	float dome = 1.0 - dot(puff, puff);
+	if (dome <= 0.0)
+		discard;
+	const float coarseScale = 0.42;
+	const float fineScale = 1.1;
+	float2 origin = frac(input.Seed * float2(17.31, 41.77));
+	float coarse = MistTile.SampleGrad(MistSampler, origin + puff * coarseScale + ParticleSim::Time * float2(0.006, -0.009), puffDdx * coarseScale, puffDdy * coarseScale).a;
+	float fine = MistTile.SampleGrad(MistSampler, origin.yx + puff * fineScale + ParticleSim::Time * float2(-0.011, -0.019), puffDdx * fineScale, puffDdy * fineScale).a;
+	float noise = saturate((coarse * 0.6 + fine * 0.4 - 0.14) / 0.32);
+	float belowRoof = smoothstep(0.0, input.Softness, input.Volume.w - input.WorldPosition.z);
+	float density = smoothstep(0.0, 1.0, dome * 1.5 - (1.0 - noise) * 1.2 - (1.0 - belowRoof) * 1.5);
+
+	float sceneDepth = SharedData::GetScreenDepth(SceneDepth.Load(int3(input.Position.xy, 0)));
+	density *= smoothstep(0.0, 1.0, (sceneDepth - input.ViewDepth) / max(input.Softness, 1.0));
+	float alpha = 1.0 - exp(-density * input.Color.a);
+	if (alpha <= 1e-4)
+		discard;
+
+	float3 lighting = lerp(input.ThinLight, input.DenseLight, density);
+	return Finish(input, Color::Albedo(ColorManagement::DiffuseToWorking(input.Color.rgb)) * lighting, 0.0, alpha, alpha);
 }
 
 float4 ShadePixel(PS_INPUT input)
 {
+	float2 puffDdx = ddx(input.SphereCoord);
+	float2 puffDdy = ddy(input.SphereCoord);
 	if (input.Type == ParticleSim::TypeRiverMist)
 		return ShadeRiverMist(input);
+	if (input.Type == ParticleSim::TypeFireSmoke)
+		return ShadeFireSmoke(input, puffDdx, puffDdy);
 
 	float4 sheet = CloudSheet.Sample(CloudSampler, input.TexCoord);
 	float2 edge = abs(input.SphereCoord);
-	// Smoke puffs are rolled at random, so they fade in a circle, as SmokeTransmittance does; mountain clouds are upright strips.
-	float window = input.Type == ParticleSim::TypeFireSmoke ?
-	                   1.0 - smoothstep(0.4, 1.0, length(edge)) :
-	                   (1.0 - smoothstep(0.4, 1.0, edge.x)) * (1.0 - smoothstep(0.8, 1.0, edge.y));
+	float window = (1.0 - smoothstep(0.4, 1.0, edge.x)) * (1.0 - smoothstep(0.8, 1.0, edge.y));
 	float sceneDepth = SharedData::GetScreenDepth(SceneDepth.Load(int3(input.Position.xy, 0)));
 	float softness = saturate((sceneDepth - input.ViewDepth) / max(input.Softness, 1.0));
-	// Smoke already fades near the camera in the vertex shader (SmokeNearFade).
-	float proximity = input.Type == ParticleSim::TypeFireSmoke ? 1.0 : smoothstep(input.Softness * 0.25, input.Softness * 2.5, length(input.WorldPosition));
+	float proximity = smoothstep(input.Softness * 0.25, input.Softness * 2.5, length(input.WorldPosition));
 	float coverage = saturate(sheet.a * window * softness * proximity);
 	float alpha = saturate(coverage * input.Color.a);
 	if (alpha <= 0.002)
@@ -745,7 +791,7 @@ float4 ShadePixel(PS_INPUT input)
 
 	float3 positionWS = input.WorldPosition;
 	float3 albedo = Color::Albedo(ColorManagement::DiffuseToWorking(sheet.rgb)) * input.Color.rgb;
-	float3 lighting = CloudLighting(positionWS, normalize(positionWS), sheet.a * window);
+	float3 lighting = CloudLighting(positionWS, normalize(positionWS), sheet.a * window, ShadowSampling::GetWorldShadow(positionWS, FrameBuffer::CameraPosAdjust.xyz));
 #	if defined(PHYSICAL_SKY)
 	// Mountain clouds stand in for sky statics, so they keep Physical Sky's brightness for them.
 	if (input.Type == ParticleSim::TypeCloud && SharedData::physSkyData.enabled && SharedData::physSkyData.lightSkyStatics)
@@ -881,6 +927,12 @@ struct PS_OUTPUT
 	float4 Revealage : SV_Target1;
 };
 
+#if defined(SMOKE_LIGHT)
+float4 main(PS_INPUT input) : SV_Target0
+{
+	return float4(ShadeSmokeLight(input), 1.0);
+}
+#else
 PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT output;
@@ -889,11 +941,6 @@ PS_OUTPUT main(PS_INPUT input)
 	// Front depth for the min blend: a faint fragment reports itself further back, so the front moves continuously as fog thickens.
 	if (ParticleSim::FrameFlags & ParticleSim::FrameFlagFrontPass) {
 		float dense = smoothstep(0.05, 0.35, color.a);
-#if defined(MOUNTAIN_CLOUD)
-		// A smoke puff is thin: as the front it would take over the colour of the dense cloud behind it.
-		if (input.Type == ParticleSim::TypeFireSmoke)
-			discard;
-#endif
 		if (dense <= 0.0)
 			discard;
 		output.Color = OITDepth / dense;
@@ -914,3 +961,4 @@ PS_OUTPUT main(PS_INPUT input)
 	output.Revealage = float4(Additive, color.a);
 	return output;
 }
+#endif

@@ -31,6 +31,9 @@ namespace Util::Settings
 	 *  whose shape changed (unlike json::update) never throws. */
 	void MergeSettings(nlohmann::json& target, const nlohmann::json& overlay);
 
+	/** @brief Repeats on the target every change and removal that turned one settings snapshot into another. */
+	void ApplyEdits(nlohmann::json& target, const nlohmann::json& before, const nlohmann::json& after);
+
 	/** @brief One exportable setting: its JSON pointer path and display label. */
 	struct ExportSetting
 	{

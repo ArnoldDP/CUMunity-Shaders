@@ -66,6 +66,9 @@ public:
 	 */
 	ID3D11ShaderResourceView* GetDisplacementSRV(uint32_t layer) const;
 
+	/** @brief The texture set whose slot 3 is the displacement map of a legacy land texture, or nullptr when it has none. */
+	RE::BGSTextureSet* GetDisplacementSet(const RE::TESLandTexture* landTexture) const;
+
 	/**
 	 * @brief Extracts parallax textures from a land object's texture sets and caches them by material hash.
 	 * @param land The land object whose quad textures are processed.

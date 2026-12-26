@@ -299,6 +299,8 @@ public:
 		const std::vector<std::string>& settingPath, const std::string& settingKey) const;
 	/** @brief Folds a feature's external edits at applied addresses into its baselines, then re-resolves. */
 	void CaptureExternalFeatureChanges(Feature* feature, bool sketch = false);
+	/** @brief Drops a feature's cached base snapshot; an empty name drops every feature's. */
+	void InvalidateFeatureSnapshot(std::string_view featureShortName = {});
 
 	/// Whether the scene layer is currently driving this feature, so a settings UI without sketch
 	/// support must not offer its base settings: the next resolve would revert the edit.
@@ -548,6 +550,8 @@ public:
 
 	/// Targets the user has taken on, for the editor's location list.
 	std::vector<LocationTarget> GetAuthoredLocationTargets() const;
+	/** @brief How many targets GetAuthoredLocationTargets would return, without building them. */
+	size_t GetAuthoredLocationCount() const;
 	/** @brief Targets only a preset's overwrites give settings, which the user has not taken on. */
 	std::vector<LocationTarget> GetPresetLocationTargets() const;
 	/** @brief How many targets GetPresetLocationTargets would return, without building them. */
@@ -1314,8 +1318,6 @@ private:
 	const json* GetFeatureBaseSnapshot(const std::string& featureShortName);
 	/** @brief Captures a baseline for each address that has none yet. */
 	void EnsureBaselines(std::span<const SettingAddress> addresses);
-	/** @brief Drops a feature's cached base snapshot; an empty name drops every feature's. */
-	void InvalidateFeatureSnapshot(std::string_view featureShortName = {});
 	/// Forget a feature once its last applied setting is gone, so it stops counting as scene-driven.
 	void PruneAppliedFeatureName(const std::string& featureShortName);
 	/** @brief The value a location entry stacks on: its chain's lower layers, else the baseline. */

@@ -12,7 +12,7 @@ Texture2D<float3> SpecularTexture : register(t0);
 Texture2D<unorm float3> AlbedoTexture : register(t1);
 Texture2D<unorm float3> NormalRoughnessTexture : register(t2);
 Texture2D<float3> MasksTexture : register(t3);
-Texture2D<unorm float2> Masks2Texture : register(t14);  // x: 1 - vertex AO
+Texture2D<unorm float> Masks2Texture : register(t14);  // 1 - vertex AO
 
 RWTexture2D<float4> MainRW : register(u0);
 RWTexture2D<float4> NormalTAAMaskSpecularMaskRW : register(u1);
@@ -204,9 +204,9 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 	specularColor *= capsuleVisibility.y;
 #endif
 	float3 albedo = AlbedoTexture[dispatchID.xy];
-	// Masks2.x is 1 - vertex AO, or on SSS skin 1 - the skin AO Lighting kept out of the albedo (FaceGen has no vertex AO).
+	// Masks2 is 1 - vertex AO, or on SSS skin 1 - the skin AO Lighting kept out of the albedo (FaceGen has no vertex AO).
 	const bool subsurfaceSkin = IsSkinMask(MasksTexture[dispatchID.xy].xy);
-	const float masks2AO = 1.0 - Masks2Texture[dispatchID.xy].x;
+	const float masks2AO = 1.0 - Masks2Texture[dispatchID.xy];
 	if (subsurfaceSkin)
 		albedo *= masks2AO;
 
@@ -243,11 +243,8 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 #endif
 
 	const bool notSky = abs(depth - FrameBuffer::FarPlaneDepth()) > 1e-6;
-	// Eyes (mask profile 4) take the game's ambient and reflections, as in Lighting.hlsl.
+	// Eyes (mask profile 4) skip the interior reflection floor: it outshines the light on a face in the dark.
 	const bool eyePixel = MasksTexture[dispatchID.xy].y > 3.5;
-#if defined(IBL)
-	const bool iblLit = SharedData::iblSettings.EnableIBL && !eyePixel;
-#endif
 #if defined(RADIANCE_CASCADES)
 	const bool rcActive = notSky && RcActive();
 #endif
@@ -295,7 +292,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 			ambientVisibility = min(1.0, (replaceAmbient ? tracedVisibility : MultiBounceAO(linAlbedo, tracedVisibility)) * (tracedAmbient / tracedLuminance));
 		}
 		if (replaceAmbient)
-			ambientVisibility *= SharedData::radianceCascadesSettings.AmbientKept;
+			ambientVisibility *= SharedData::GetAmbientKept(positionWS.xyz);
 
 		// The ambient's share of the diffuse target is its luminance (Masks.z) over the target's, split off with the target's own colour so no chroma is left behind as direct light.
 		const float diffuseLuma = Color::RGBToYCoCg(diffuseColor).x;
@@ -353,7 +350,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 #	endif
 
 #	if defined(IBL)
-			if (iblLit) {
+			if (SharedData::iblSettings.EnableIBL) {
 				float3 envSample = EnvTexture.SampleLevel(LinearSampler, R, level);
 				float3 fullSample = EnvReflectionsTexture.SampleLevel(LinearSampler, R, level);
 				float3 envSpecular, skySpecular;
@@ -361,7 +358,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 				if (SharedData::iblSettings.DALCMode >= 2) {
 					float envLum = Color::RGBToLuminance(EnvTexture.SampleLevel(LinearSampler, R, 15));
 					float3 envRadiance = (envSample / max(envLum, 0.001)) * directionalAmbientColorSpecular;
-					if (SharedData::InInterior)
+					if (SharedData::InInterior && !eyePixel)
 						envRadiance = max(envRadiance, envSample);
 					envSpecular = ColorManagement::SceneToLinear(envRadiance) * SharedData::iblSettings.DALCAmount;
 					skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkySpecularIBLScale;
@@ -441,9 +438,8 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 			finalIrradiance *= capsuleVisibility.x;
 #		endif
 #		if defined(INTERIOR)
-		// Metals have no diffuse albedo, so indoors the gathered light reaches them through their
-		// reflectance, in place of the same share of the ambient.
-		finalIrradiance = max(finalIrradiance, finalIrradiance * SharedData::radianceCascadesSettings.AmbientKept + rc.rgb);
+		// metals have no diffuse albedo: the gathered light reaches them through their reflectance, in place of the same share of the ambient
+		finalIrradiance = max(finalIrradiance, finalIrradiance * SharedData::GetAmbientKept(positionWS.xyz) + rc.rgb);
 #		endif
 #	elif defined(CAPSULE_SHADOWS)
 		finalIrradiance *= capsuleVisibility.x;

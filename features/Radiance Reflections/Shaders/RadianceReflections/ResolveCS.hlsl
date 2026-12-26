@@ -3,6 +3,7 @@
 #include "Common/Color.hlsli"
 #include "Common/PreExposure.hlsli"
 #include "Common/Random.hlsli"
+#include "RadianceCascades/Slice.hlsli"
 #include "RadianceReflections/Common.hlsli"
 #include "RadianceReflections/Probes.hlsli"
 
@@ -10,7 +11,7 @@ Texture2D<float> Depth : register(t0);
 Texture2D<float4> NormalRough : register(t1);
 Texture2D<float4> Radiance : register(t2);
 Texture2D<float4> Ray : register(t3);
-Texture2D<float2> RayInfo : register(t6);
+Texture2D<float2> RayInfo : register(t4);
 
 RWTexture2D<float4> OutReflection : register(u0);
 RWTexture2D<float> OutHitDist : register(u1);
@@ -28,88 +29,74 @@ float3 HitRadiance(float2 hitUV)
 	return luminance > maxLuminance ? radiance * (maxLuminance / luminance) : radiance;
 }
 
-static const uint kCascade1Spacing = 4;                // Mirrors RadianceCascades kProbeSpacing0 << 1.
-static const float kSliceMeanCosine = 0.65625;         // Mirrors kMeanCosine in RadianceCascades/CascadeCS.hlsl.
-static const float kMaxLobeSharpness = 32.0;
+static const uint kCascade1Spacing = 4;      // Mirrors RadianceCascades::kProbeSpacing0 << 1.
+static const uint kQuarterSlices = 2;        // slices per filtered fetch, which averages a quarter of the screen directions
+static const float kQuarterSharpness = 3.5;  // widens the lobe by the spread of a fetch's directions, fitted against ray tracing
+static const float kOpenFloor = 0.05;        // keeps the off-screen radiance finite where the screen hides nearly everything
 
-// Mirrors SliceTangent in RadianceCascades/CascadeCS.hlsl.
-float3 SliceTangent(float3 P, float3 N, float3 rayStep)
+float LobeWeight(float3 direction, float3 R, float lambda)
 {
-	const float3 tangent = P * dot(N, rayStep) - rayStep * dot(N, P);
-	return tangent * ((dot(tangent, rayStep) < 0 ? -1.0 : 1.0) * rsqrt(max(dot(tangent, tangent), 1e-20)));
+	return exp(lambda * (dot(direction, R) * rsqrt(max(dot(direction, direction), 1e-20)) - 1.0));
 }
 
-float3 RcCascadeGain(uint2 pixel, float3 P, float3 N, float3 R, float lambda, float viewZ, float3 rcIrradiance)
+// How much more light a lobe round R sees than the whole hemisphere, by the directions of cascade 1.
+float3 RcCascadeGain(uint2 pixel, float3 P, float3 N, float3 R, float sharpness, float viewZ, float3 rcIrradiance)
 {
-	const float sliceSine = sqrt(1.0 - kSliceMeanCosine * kSliceMeanCosine);
-	float lobeDot[16];
-	float hi = -2.0;
-	float lo = 2.0;
-	[unroll] for (uint j = 0; j < 16; ++j)
+	const float lambda = sharpness * kQuarterSharpness / (sharpness + kQuarterSharpness);
+	float4 quarterArea = 0;
+	float lobeArea = 0;
+	[unroll] for (uint j = 0; j < 4 * kQuarterSlices; ++j)
 	{
-		const float a = (j + 0.5) / 16.0 * Math::TAU;
-		const float3 rayStep = float3(NDCToViewMul * float2(cos(a), sin(a)) * RcpWorkSize, 0);
-		lobeDot[j] = dot(kSliceMeanCosine * N + sliceSine * SliceTangent(P, N, rayStep), R);
-		hi = max(hi, lobeDot[j]);
-		lo = min(lo, lobeDot[j]);
-	}
-	if (lambda * (hi - lo) < 0.05)
-		return 1.0;
-
-	float lobeSum = 0;
-	[unroll] for (uint i = 0; i < 16; ++i)
-	{
-		lobeDot[i] = exp(lambda * (lobeDot[i] - hi));
-		lobeSum += lobeDot[i];
+		float2 dir;
+		sincos((j + 0.5) / (4 * kQuarterSlices) * Math::TAU, dir.y, dir.x);
+		const Slice slice = MakeSlice(P, N, float3(NDCToViewMul * dir * RcpWorkSize, 0));
+		const float area = SliceArea(slice);
+		quarterArea[j / kQuarterSlices] += area;
+		lobeArea += area * LobeWeight(SliceToView(slice, SliceMean(slice)), R, lambda);
 	}
 
+	uint2 cascadeSize;
+	RcCascade1.GetDimensions(cascadeSize.x, cascadeSize.y);
+	const float2 rcpCascadeSize = 1.0 / cascadeSize;
 	const float2 grid = (pixel + 0.5) / kCascade1Spacing - 0.5;
 	const int2 base = (int2)floor(grid);
 	const float2 f = grid - base;
 	const int2 probes = (int2)((WorkSize + kCascade1Spacing - 1) / kCascade1Spacing);
-	float3 lobe = 0;
-	float3 plain = 0;
-	float lobeShare = 0;
-	float plainShare = 0;
+	float4 seen = 0;   // rgb light on screen, a open share, as the lobe sees them
+	float4 plain = 0;  // and as the hemisphere does
 	float probeSum = 0;
 	[unroll] for (uint k = 0; k < 4; ++k)
 	{
 		const int2 p = clamp(base + int2(k & 1, k >> 1), 0, probes - 1);
 		float w = ((k & 1) ? f.x : 1 - f.x) * ((k >> 1) ? f.y : 1 - f.y);
 		const uint2 probePixel = (uint2)clamp((p + 0.5) * kCascade1Spacing, 0.5, (float2)WorkSize - 0.5);
-		const float probeZ = Depth[probePixel];
-		const float3 probeN = NormalRough[probePixel].xyz;
-		const float3 probeP = UVToViewPosition((probePixel + 0.5) * RcpWorkSize, probeZ);
-		const float facing = saturate(dot(probeN, N));
+		const float3 probeP = UVToViewPosition((probePixel + 0.5) * RcpWorkSize, Depth[probePixel]);
+		const float facing = saturate(dot(NormalRough[probePixel].xyz, N));
 		w *= exp(-abs(dot(probeP - P, N)) / max(viewZ * 0.05, 1.0)) * (facing * facing + 0.02);
 		[branch] if (w > 1e-4)
 		{
-			[unroll] for (uint d = 0; d < 16; ++d)
+			[unroll] for (uint q = 0; q < 4; ++q)
 			{
-				const uint2 local = uint2((d & 1) | ((d >> 1) & 2), ((d >> 1) & 1) | ((d >> 2) & 2));
-				const int3 texel = int3(p * 4 + local, 0);
-				const float3 L = max(RcCascade1.Load(texel).rgb, 0);
-				const float share = saturate(RcCascade1Share.Load(texel));
-				lobe += (w * lobeDot[d]) * L;
-				plain += w * L;
-				lobeShare += (w * lobeDot[d]) * share;
-				plainShare += w * share;
+				const float2 uv = (p * 4 + 2 * int2(q & 1, q >> 1) + 1) * rcpCascadeSize;
+				const float3 light = RcCascade1.SampleLevel(samplerLinearClamp, uv, 0).rgb;
+				const float4 open = RcCascade1Open.SampleLevel(samplerLinearClamp, uv, 0);
+				const float3 from = RcCascade1Moment.SampleLevel(samplerLinearClamp, uv, 0).xyz;
+				const float4 value = (w * quarterArea[q]) * max(float4(light, open.w), 0);
+				seen += value * float4(LobeWeight(from, R, lambda).xxx, LobeWeight(open.xyz, R, lambda));
+				plain += value;
 			}
 			probeSum += w;
 		}
 	}
 	if (probeSum <= 1e-4)
 		return 1.0;
-	lobe /= probeSum * lobeSum;
-	plain /= probeSum * 16.0;
-	lobeShare /= probeSum * lobeSum;
-	plainShare /= probeSum * 16.0;
-	static const float kShareFloor = 0.05;
-	const float3 offscreen = max(rcIrradiance / (2.0 * RcStrength) - plain, 0) / (plainShare + kShareFloor);
-	lobe += (lobeShare + kShareFloor) * offscreen;
-	plain += (plainShare + kShareFloor) * offscreen;
-	const float epsilon = 0.05 * dot(plain, float3(0.2126, 0.7152, 0.0722)) + 1e-4;
-	return clamp((lobe + epsilon) / (plain + epsilon), 0.0, 4.0);
+	seen /= probeSum * lobeArea;
+	plain /= probeSum * dot(quarterArea, 1.0);
+	const float3 offscreen = max(rcIrradiance / RcStrength - plain.rgb, 0) / (plain.a + kOpenFloor);
+	seen.rgb += (seen.a + kOpenFloor) * offscreen;
+	plain.rgb += (plain.a + kOpenFloor) * offscreen;
+	const float epsilon = 0.05 * Color::RGBToLuminance(plain.rgb) + 1e-4;
+	return clamp((seen.rgb + epsilon) / (plain.rgb + epsilon), 0.0, 4.0);
 }
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
@@ -143,10 +130,11 @@ float3 RcCascadeGain(uint2 pixel, float3 P, float3 N, float3 R, float lambda, fl
 		const float rcShare = saturate((roughness - RoughnessCutoff) * 4.0);
 		[branch] if ((ProbeFlags & kProbeRcLight) && rcShare > 0)
 		{
-			float4 rc = RcRoughReflection(uv);
+			// the cubemap keeps its full weight, as the composite occludes it with the same GI
+			float3 rc = max(RcLight.SampleLevel(samplerLinearClamp, uv * FullUVScale, 0).rgb, 0);
 			[branch] if (ProbeFlags & kProbeRcCascade)
-				rc.rgb *= RcCascadeGain(dtid.xy, P, N, probeDir, min(0.5 / max(alpha2 * NdotV, 1e-4), kMaxLobeSharpness), viewZ, rc.rgb);
-			result = lerp(result, rc, rcShare);
+				rc *= RcCascadeGain(dtid.xy, P, N, probeDir, 0.5 / max(alpha2 * NdotV, 1e-4), viewZ, rc);
+			result = lerp(result, float4(rc, 1), rcShare);
 		}
 		OutReflection[dtid.xy] = float4(result.rgb * Strength, result.a);
 		OutHitDist[dtid.xy] = 0;

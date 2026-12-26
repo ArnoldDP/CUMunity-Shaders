@@ -1,6 +1,7 @@
 #include "ExtendedMaterials.h"
 #include "../I18n/I18n.h"
 
+#include "EngineFixes/LandscapeSeamsFix.h"
 #include "Features/LODBlending.h"
 #include "Features/LinearLighting.h"
 #include "Features/TerrainBlending.h"
@@ -199,8 +200,18 @@ void ExtendedMaterials::SetupResources()
 	terrainVTBake.SetupResources();
 }
 
+void ExtendedMaterials::GameLoaded()
+{
+	if (Util::IsSeasonsOfSkyrimLoaded())
+		terrainResetPending = true;
+}
+
 void ExtendedMaterials::EarlyPrepass()
 {
+	if (terrainResetPending.exchange(false)) {
+		lodTerrain.RequestReset();
+		terrainVT.InvalidateAll();
+	}
 	lodTerrain.Update();
 	terrainVT.Update();
 	// A LOD cell that finished loading changes the LOD background of the pages over it.
@@ -208,6 +219,11 @@ void ExtendedMaterials::EarlyPrepass()
 		constexpr float kCell = 4096.0f;
 		++terrainVT.counters.lodUploads;
 		terrainVT.InvalidateWorldRect(x * kCell, y * kCell, (x + 1) * kCell, (y + 1) * kCell);
+	}
+	// Distant land that loaded beside a quad changes how the quad blends across their border.
+	for (const auto& quad : LandscapeSeamsFix::GetInstance().TakeChangedQuads()) {
+		constexpr float kQuad = 2048.0f;
+		terrainVT.InvalidateWorldRect(quad.x * kQuad, quad.y * kQuad, (quad.x + 1) * kQuad, (quad.y + 1) * kQuad);
 	}
 	// The draw-time shader caches key on the descriptor alone, so a gate change must drop the variants compiled
 	// with the other EM_TERRAIN_VT state.
@@ -277,8 +293,11 @@ void ExtendedMaterials::PrepareHeightPyramids(ID3D11DeviceContext* context)
 
 	// Sources this draw does not resolve stay on slice 0 (full range).
 	uint16_t slices[8]{};
-	// Landscape parallax traces the terrain virtual texture's height layer, so landscape draws resolve no pyramids.
-	if (technique != Technique::MTLand && technique != Technique::MTLandLODBlend) {
+	// Landscape draws resolve no pyramids; the ones that blend their layers by height take the layers' noise ids here instead.
+	if (technique == Technique::MTLand || technique == Technique::MTLandLODBlend) {
+		if (terrainVTBake.IsBaking() || !TerrainVTActive())
+			std::ranges::copy(LandscapeSeamsFix::GetInstance().GetLayerIds(), slices);
+	} else {
 		if (settings.EnableParallax) {
 			if (truePbr) {
 				slices[0] = heightPyramids.Acquire(boundSRV(4), 0);

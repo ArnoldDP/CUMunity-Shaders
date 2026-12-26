@@ -151,6 +151,8 @@ public:
 	 * @param entries Receives the near, far and distant entry maps, null where a cascade has none.
 	 */
 	void GetWindowEntries(ID3D11ShaderResourceView* (&entries)[3]) const;
+	/** @brief Returns whether a mesh is a window pane whose glow the Window Glow Multiplier scales. */
+	bool IsGlowingWindow(RE::BSShaderProperty& property, RE::BSGeometry* geometry) const;
 	/** @brief Whether this feature's values replace the Effects 11 preset's GAMEVOLUMETRICRAYS settings in the current cell. */
 	bool OverridesEffects11Volumetrics() const { return settings.OverrideEffects11Volumetrics && IsActiveInteriorSun(); }
 	/** @brief Directional-light multiplier for the current cell, folded into Linear Lighting's directional multiplier. */

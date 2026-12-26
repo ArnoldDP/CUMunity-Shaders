@@ -348,7 +348,7 @@ void I18n::DiscoverLocales()
 
 	if (!std::filesystem::exists(translationsPath)) {
 		logger::info("[I18n] Translations directory not found: {}",
-			translationsPath.string());
+			Util::PathHelpers::ToUtf8(translationsPath));
 		// At minimum, register English as available
 		availableLocales_.emplace_back("en", "English");
 		return;
@@ -357,13 +357,13 @@ void I18n::DiscoverLocales()
 	for (const auto& entry : std::filesystem::directory_iterator(translationsPath)) {
 		if (!entry.is_regular_file())
 			continue;
-		auto ext = entry.path().extension().string();
+		auto ext = Util::PathHelpers::ToUtf8(entry.path().extension());
 		// Case-insensitive extension check
 		std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 		if (ext != ".json")
 			continue;
 
-		auto locale = entry.path().stem().string();
+		auto locale = Util::PathHelpers::ToUtf8(entry.path().stem());
 		if (!IsValidLocaleCode(locale))
 			continue;
 		std::string displayName = locale;  // default to code
@@ -417,7 +417,7 @@ bool I18n::LoadLocaleInto(const std::string& locale,
 	const auto document = Util::FileHelpers::ReadJsonObject(filePath, "locale file", 0, &error);
 	if (!document) {
 		if (error.empty())
-			logger::info("[I18n] Locale file not found: {}", filePath.string());
+			logger::info("[I18n] Locale file not found: {}", Util::PathHelpers::ToUtf8(filePath));
 		return false;
 	}
 
@@ -432,7 +432,7 @@ bool I18n::LoadLocaleInto(const std::string& locale,
 
 	if (locale != "en")
 		DropUnsafeFormats(target, fallback_, locale);
-	logger::info("[I18n] Loaded {} keys from '{}'", target.size(), filePath.string());
+	logger::info("[I18n] Loaded {} keys from '{}'", target.size(), Util::PathHelpers::ToUtf8(filePath));
 	return !target.empty();
 }
 

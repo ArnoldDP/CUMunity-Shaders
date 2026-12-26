@@ -3,7 +3,7 @@
 
 #include "Common/Permutation.hlsli"
 
-// Borrowed layers blend color, normal and material only; parallax height stays on the engine's six layers.
+// Borrowed layers blend color, normal and material; the terrain page bake (EM_VT_BAKE) also blends their heights.
 // Seams are a runtime branch rather than a permutation: every landscape pixel shader carries this code and
 // runs it only on draws whose pass set the seams descriptor bit, which halves the landscape pixel shaders
 // to compile. Every use is gated on IsActive(), so other draws take the same arithmetic as without seams.
@@ -28,6 +28,7 @@ namespace LandscapeSeams
 
 	static const uint FlagPbr = 1u << 0;
 	static const uint FlagGlint = 1u << 8;
+	static const uint FlagDisplacement = 1u << 16;
 	static const uint FlagValid = 1u << 31;
 
 	static const float QuadSize = 2048.0;
@@ -43,6 +44,12 @@ namespace LandscapeSeams
 	Texture2D<float4> Color1 : register(t122);
 	Texture2D<float4> Normal1 : register(t123);
 	Texture2D<float4> Rmaos1 : register(t124);
+
+#if defined(EM_VT_BAKE)
+	// Bound by TerrainVTBake over the LOD land data, which the replayed land draws do not read.
+	Texture2D<float4> Displacement0 : register(t27);
+	Texture2D<float4> Displacement1 : register(t28);
+#endif
 
 	static QuadData Data;
 	static float2 ExtraWeights = 0;

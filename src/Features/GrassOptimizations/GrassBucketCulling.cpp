@@ -8,6 +8,7 @@
 #include "Features/TerrainShadows.h"
 #include "Profiler.h"
 #include "State.h"
+#include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "VanillaBinding.h"
 
 void GrassOptimizations::CullGrass(const RE::NiCamera* camera, const CullView& view)
@@ -107,15 +108,7 @@ void GrassOptimizations::CullGrass(const RE::NiCamera* camera, const CullView& v
 	}
 
 	std::erase_if(visibleBuckets, [&](GrassBucket* bucket) {
-		auto* texture = bucket->drawResources.diffuseTexture.get();
-		auto* textureView = REX::W32::AsReal(texture->rendererTexture->resourceView);
-
-		if (bucket->resolvedTextureView != textureView || !textureView) {
-			const bool pbr = bucket->drawResources.key.draw.pbrMaterial;
-			bucket->complexSRV = pbr ? nullptr : bucketStore.meshLibrary.GetTextureClassification(texture, ctx);
-			bucket->resolvedTextureView = pbr || bucket->complexSRV ? textureView : nullptr;
-		}
-
+		bucketStore.ResolveTierTextures(*bucket, ctx);
 		bucketStore.UploadCullGroups(*bucket, ctx);
 
 		if (bucket->residentGroups < bucket->cullGroups.size())
@@ -155,7 +148,7 @@ ID3D11ComputeShader* GrassOptimizations::GetCullCS()
 		}
 
 		// Bump the entry point's version with any binding or record layout change, so a mismatched DLL and shader fail to compile.
-		cullCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\GrassOptimizations\\GrassCullingCS.hlsl", defines, "cs_5_0", "CullGrassV2")));
+		cullCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\GrassOptimizations\\GrassCullingCS.hlsl", defines, "cs_5_0", "CullGrassV3")));
 		if (!cullCS) {
 			cullCSFailed = true;
 			logger::error("[GRASS OPTIMIZATIONS] cull CS load failed; optimized drawing disabled");
@@ -631,6 +624,9 @@ void GrassOptimizations::UploadCullState(ID3D11DeviceContext* ctx, CullParamsCB&
 	// Later compute passes inherit b5 and b6.
 	ID3D11Buffer* sharedCBs[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
 	ctx->CSSetConstantBuffers(5, 2, sharedCBs);
+	cullSkylightingCB->Update(globals::features::skylighting.BuildBufferData({ params.cameraPos[0], params.cameraPos[1], params.cameraPos[2] }));
+	ID3D11Buffer* skylightingCB = cullSkylightingCB->CB();
+	ctx->CSSetConstantBuffers(7, 1, &skylightingCB);
 	ID3D11Buffer* perFrameCB = *globals::game::perFrame;
 	ctx->CSSetConstantBuffers(12, 1, &perFrameCB);
 	ctx->CSSetShader(cullCS.get(), nullptr, 0);
@@ -668,6 +664,7 @@ void GrassOptimizations::UploadCullState(ID3D11DeviceContext* ctx, CullParamsCB&
 	ctx->CSSetShaderResources(0, (UINT)std::size(nullSRVs), nullSRVs);
 	ID3D11Buffer* nullCB = nullptr;
 	ctx->CSSetConstantBuffers(3, 1, &nullCB);
+	ctx->CSSetConstantBuffers(7, 1, &nullCB);
 	// Leave the cloud and terrain shadows at t25 and t60 bound for later compute passes.
 	ctx->CSSetShaderResources(50, 5, nullSRVs);
 	ctx->CSSetShaderResources(69, 1, nullSRVs);
@@ -716,6 +713,33 @@ void GrassBucketStore::PrepareBucket(GrassBucket& bucket)
 	}
 
 	bucket.boundsPadding = bucket.boundExtent * bucket.maxScale + 128.0f;
+}
+
+void GrassBucketStore::ResolveTierTextures(GrassBucket& bucket, ID3D11DeviceContext* ctx)
+{
+	const auto& source = bucket.drawResources;
+	const auto* sourcePBR = source.key.draw.pbrMaterial ? static_cast<const BSLightingShaderMaterialPBR*>(source.material.get()) : nullptr;
+
+	for (uint32_t tier = 0; tier < kTierCount; ++tier) {
+		auto& textures = bucket.tierTextures[tier];
+		textures.diffuse = source.diffuseTexture.get();
+		textures.pbrMaterial = sourcePBR;
+
+		const auto* lod = tier ? bucket.lodMeshes[tier - 1] : nullptr;
+		if (const auto* material = lod ? lod->material : nullptr) {
+			auto* diffuse = material->diffuseTexture.get();
+			if (diffuse && diffuse != textures.diffuse && diffuse->rendererTexture && diffuse->rendererTexture->resourceView) {
+				textures.diffuse = diffuse;
+				textures.pbrMaterial = sourcePBR ? TruePBR::GetGrassLODMaterial(material, source.key.material.constants.flags) : nullptr;
+			}
+		}
+
+		auto* view = REX::W32::AsReal(textures.diffuse->rendererTexture->resourceView);
+		if (textures.resolvedView != view || !view) {
+			textures.complexSRV = sourcePBR ? nullptr : meshLibrary.GetTextureClassification(textures.diffuse, ctx);
+			textures.resolvedView = sourcePBR || textures.complexSRV ? view : nullptr;
+		}
+	}
 }
 
 void GrassBucketStore::MergeSlicesIntoRuns(GrassBucket& bucket)

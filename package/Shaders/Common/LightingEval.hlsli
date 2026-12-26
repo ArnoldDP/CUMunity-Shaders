@@ -138,7 +138,11 @@ float3 MicrofacetSpecular(DirectContext context, float3 F0, float roughness)
 
 	float D = BRDF::D_GGX(roughness, NdotH);
 	float G = BRDF::Vis_SmithJointApprox(roughness, NdotV, NdotL);
+#if defined(EYE_SHADING)
+	float3 F = F0;  // the lids cover what a cornea would mirror at grazing angles
+#else
 	float3 F = BRDF::F_Schlick(F0, VdotH);
+#endif
 
 	return D * G * F * NdotL;
 }
@@ -202,11 +206,11 @@ void EvaluateLighting(DirectContext context, MaterialProperties material,
 	HairBacklighting::AddDirectLight(lightingOutput, context, tbnTr[2], material.BaseColor);
 #	endif
 #	if defined(EYE_SHADING)
-	lightingOutput.specular = diffuseLightColor * MicrofacetSpecular(context, material.F0, material.Roughness) * Color::PBRLightingCompensation * Color::PBRLightingScale;
+	lightingOutput.specular = diffuseLightColor * MicrofacetSpecular(context, EyeShading::GetCorneaF0(), material.CorneaRoughness) * material.Glossiness * Color::PBRLightingCompensation * Color::PBRLightingScale;
 	return;
 #	endif
 #	if defined(VANILLA_FRESNEL) && !defined(SPARKLE)
-	if (SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGX) {
+	if (SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGX && !IsEyeMaterial()) {
 		lightingOutput.specular = diffuseLightColor * MicrofacetSpecular(context, material.F0, material.Roughness) * Color::PBRLightingCompensation * Color::PBRLightingScale;
 
 		float2 specularBRDF = BRDF::EnvBRDF(material.Roughness, saturate(dot(context.worldNormal, context.viewDir)));

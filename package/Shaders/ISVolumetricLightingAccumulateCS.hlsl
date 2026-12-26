@@ -67,7 +67,12 @@ uint GetIntervalCount(uint slice)
 /** @brief Device depth at a normalized depth coordinate of the density volume. */
 float GetVolumeDepth(float depthUv)
 {
-	return InverseRepartitionTex.SampleLevel(InverseRepartitionSampler, depthUv, 0);
+	float depth = InverseRepartitionTex.SampleLevel(InverseRepartitionSampler, depthUv, 0);
+#	if defined(REVERSE_Z)
+	// Mirrors the table depth in ISApplyVolumetricLighting.hlsl
+	depth = 1 - (1 - depth) * min(SharedData::CameraData.y / 15.0, 1);
+#	endif
+	return depth;
 }
 
 /** @brief Camera-relative world position of a point on the screen at the given standard (near = 0) device depth. */

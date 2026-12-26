@@ -5,6 +5,7 @@
 #include "Menu/ThemeManager.h"
 #include "State.h"
 #include "Utils/FileSystem.h"
+#include "Utils/SettingsCatalog.h"
 #include <cmath>
 #include <fmt/format.h>
 #include <fstream>
@@ -84,6 +85,20 @@ void ABTestingManager::Disable()
 
 		menuSettings.ShowPerformanceOverlay = overlayWasEnabled;
 	}
+}
+
+void ABTestingManager::Stop()
+{
+	if (!abTestingEnabled)
+		return;
+	if (hasTestSnapshot && hasUserSnapshot) {
+		nlohmann::json live = nlohmann::json::object();
+		globals::state->SaveToJson(live);
+		const auto shown = usingTestConfig ? testConfigSnapshot : userConfigSnapshot;
+		Util::Settings::ApplyEdits(testConfigSnapshot, shown, live);
+	}
+	Disable();
+	testInterval = 0;
 }
 
 void ABTestingManager::Update()

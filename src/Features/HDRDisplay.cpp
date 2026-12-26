@@ -1072,7 +1072,7 @@ namespace
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	// Vtable slot 35 — patches alpha blend to [One, InvSrcAlpha, Add] when UI is composited from a
+	// Vtable slot 35 — patches alpha blend to accumulate coverage when UI is composited from a
 	// separate buffer. Mods using [InvSrcAlpha, Zero] (e.g. IED) write alpha*(1-alpha) instead
 	// of alpha, causing ~94% scene bleed through opaque windows in the HDROutputCS composite.
 	// Only states set while the UI target is bound are patched, so other passes keep the alpha they write.
@@ -1132,28 +1132,25 @@ ID3D11BlendState* HDRDisplay::GetPatchedAlphaBlendState(ID3D11BlendState* origin
 	const int slotCount = desc.IndependentBlendEnable ? 8 : 1;
 	bool needsPatch = false;
 	for (int i = 0; i < slotCount; i++) {
-		const auto& rt = desc.RenderTarget[i];
-		if (rt.BlendEnable &&
-			(rt.SrcBlendAlpha != D3D11_BLEND_ONE ||
-				rt.DestBlendAlpha != D3D11_BLEND_INV_SRC_ALPHA ||
-				rt.BlendOpAlpha != D3D11_BLEND_OP_ADD)) {
-			needsPatch = true;
-			break;
-		}
+		auto& rt = desc.RenderTarget[i];
+		// Draws that only scale the target keep the coverage as they left it, additive ones cover nothing.
+		if (!rt.BlendEnable || rt.SrcBlend == D3D11_BLEND_ZERO)
+			continue;
+		const bool additive = rt.DestBlend == D3D11_BLEND_ONE && rt.BlendOp == D3D11_BLEND_OP_ADD;
+		const auto srcAlpha = additive ? D3D11_BLEND_ZERO : D3D11_BLEND_ONE;
+		const auto destAlpha = additive ? D3D11_BLEND_ONE : D3D11_BLEND_INV_SRC_ALPHA;
+		if (rt.SrcBlendAlpha == srcAlpha && rt.DestBlendAlpha == destAlpha && rt.BlendOpAlpha == D3D11_BLEND_OP_ADD)
+			continue;
+		rt.SrcBlendAlpha = srcAlpha;
+		rt.DestBlendAlpha = destAlpha;
+		rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+		needsPatch = true;
 	}
 
 	if (!needsPatch) {
 		return original;
 	}
 
-	for (int i = 0; i < slotCount; i++) {
-		auto& rt = desc.RenderTarget[i];
-		if (rt.BlendEnable) {
-			rt.SrcBlendAlpha = D3D11_BLEND_ONE;
-			rt.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
-			rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
-		}
-	}
 	if (!desc.IndependentBlendEnable) {
 		for (int i = 1; i < 8; i++)
 			desc.RenderTarget[i] = desc.RenderTarget[0];

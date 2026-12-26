@@ -116,7 +116,7 @@ float3 BurleyScatter(uint2 DTid, float2 texCoord, float sssAmount, uint profile,
 		if (!mask)
 			continue;
 
-		float3 sampleColor = ColorTexture[samplePixcoord].xyz * maskSample;
+		float3 sampleColor = ColorTexture[samplePixcoord].xyz;
 		float sampleDepth = SharedData::GetScreenDepth(DepthTexture[samplePixcoord].x);
 		float3 sampleNormalVS = GBuffer::DecodeNormal(NormalTexture[samplePixcoord].xy);
 		float3 sampleNormalWS = normalize(mul(FrameBuffer::CameraViewInverse, float4(sampleNormalVS, 0)).xyz);

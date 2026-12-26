@@ -2,6 +2,7 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/LodLandscape.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/Permutation.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Skinned.hlsli"
@@ -252,6 +253,9 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.PositionCS.w = positionCS.w;
 #		else
 	vsout.PositionCS = positionCS;
+#			if defined(REVERSE_Z) && defined(RENDER_SHADOWMASK_ANY) && !defined(RENDER_DEPTH)
+	vsout.PositionCS = Permutation::OffsetDecalDepth(vsout.PositionCS);
+#			endif
 #		endif
 
 #		if defined(RENDER_NORMAL)
@@ -341,7 +345,7 @@ VS_OUTPUT main(VS_INPUT input)
 #	endif
 
 #	if defined(OFFSET_DEPTH)
-	vsout.PositionCS = FrameBuffer::OffsetClipDepth(vsout.PositionCS, 10.0);
+	vsout.PositionCS = FrameBuffer::OffsetClipDepth(vsout.PositionCS, FrameBuffer::IsReverseProjection() ? vsout.PositionCS.z * (2.0 / 3.0) : 10.0);
 #	endif
 
 	return vsout;

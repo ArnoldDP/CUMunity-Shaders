@@ -68,6 +68,7 @@ std::filesystem::path Effect::GetFilePath() const
 
 bool Effect::Load()
 {
+	selectedTechniqueIndex = defaultTechniqueIndex;
 	std::filesystem::path iniPath = PresetManager::GetSingleton().GetENBSeriesPath() / (GetName() + ".ini");
 
 	if (!std::filesystem::exists(iniPath)) {
@@ -789,6 +790,7 @@ void Effect::LoadUITechniques()
 {
 	uiTechniques.clear();
 	selectedTechniqueIndex = 0;
+	defaultTechniqueIndex = 0;
 
 	D3DX11_EFFECT_DESC effectDesc;
 	if (FAILED(effect->GetDesc(&effectDesc)))
@@ -845,7 +847,7 @@ void Effect::LoadUITechniques()
 	}
 
 	if (defaultIndex < uiTechniques.size())
-		selectedTechniqueIndex = defaultIndex;
+		selectedTechniqueIndex = defaultTechniqueIndex = defaultIndex;
 }
 
 TextureManager::Texture* Effect::GetRenderTarget(const std::string& renderTargetName, TextureManager::Texture* fallback)
@@ -1275,7 +1277,7 @@ void Effect::UpdateExternBindings()
 	if (externBindings.empty())
 		return;
 
-	auto& fb = globals::game::frameBufferCached;
+	auto& fb = globals::game::GetWorldFrameBuffer();
 	auto invView = fb.GetCameraViewInverse();
 	auto wvp = fb.GetCameraViewProj();
 	auto invWvp = fb.GetCameraViewProjInverse();

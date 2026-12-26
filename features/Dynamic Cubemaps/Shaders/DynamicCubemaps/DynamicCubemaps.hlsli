@@ -57,7 +57,7 @@ namespace DynamicCubemaps
 #		endif
 
 #		if defined(IBL)
-			if (SharedData::iblSettings.EnableIBL && !eye) {
+			if (SharedData::iblSettings.EnableIBL) {
 				float3 envSample = EnvTexture.SampleLevel(SampColorSampler, R, level);
 				float3 fullSample = EnvReflectionsTexture.SampleLevel(SampColorSampler, R, level);
 				float3 envSpecular = 0.0;
@@ -67,7 +67,7 @@ namespace DynamicCubemaps
 					// Mode 2/3: DALC-normalized env scaled by DALCAmount + sky overlay
 					float envLum = Color::RGBToLuminance(EnvTexture.SampleLevel(SampColorSampler, R, 15));
 					float3 envRadiance = (envSample / max(envLum, 0.001)) * directionalAmbientColorSpecular;
-					if (SharedData::InInterior)
+					if (SharedData::InInterior && !eye)
 						envRadiance = max(envRadiance, envSample);
 					envSpecular = ColorManagement::SceneToLinear(envRadiance) * SharedData::iblSettings.DALCAmount;
 					skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkySpecularIBLScale;

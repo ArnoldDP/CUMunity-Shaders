@@ -26,7 +26,6 @@
 #include <dxgi.h>
 #include <winrt/base.h>
 
-#include <algorithm>
 #include <initializer_list>
 
 namespace
@@ -1171,8 +1170,7 @@ struct NeuralRenderingBackend::State
 		transferParams.depthAwareResolve = inputs.depthAwareResolve && modelBelowNative ? 1u : 0u;
 		transferParams.staleAnswer = skipFrame ? 1u : 0u;
 		std::copy_n(previousGuideJitter, 2, transferParams.previousGuideJitter);
-		// Only 0 (scene linear) and 1 (display gamma) exist; anything else falls back to the
-		// original scene-linear behaviour rather than an undefined shader branch.
+		// A value outside NeuralRendering::ColorDomain is treated as scene linear.
 		transferParams.colorDomain = inputs.colorDomain <= 2u ? inputs.colorDomain : 0u;
 		transferParams.proxyCurve = inputs.proxyCurve <= 2u ? inputs.proxyCurve : 0u;
 		// Display transform of the scene-linear proxy. A stage whose GPU input is missing is
@@ -1630,6 +1628,11 @@ bool NeuralRenderingBackend::IsAvailable()
 bool NeuralRenderingBackend::IsFeatureAvailable() const
 {
 	return state->featureAvailable;
+}
+
+bool NeuralRenderingBackend::HasFailed() const
+{
+	return state->failureLatched;
 }
 
 NeuralRenderingBackend::DebugReadback NeuralRenderingBackend::GetDebugReadback() const

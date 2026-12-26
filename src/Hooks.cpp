@@ -248,8 +248,10 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 
 	state->customVertexShader = nullptr;
 	state->customPixelShader = nullptr;
-	if (shader->shaderType.get() == RE::BSShader::Type::Sky && globals::features::reverseZ.IsActive() &&
-		(!state->ShaderEnabled(RE::BSShader::Type::Sky) || !shaderCache->GetVertexShader(*shader, state->modifiedVertexDescriptor)))
+	const bool pinnedToFarPlane = type == RE::BSShader::Type::Sky ||
+	                              (type == RE::BSShader::Type::Effect && (vertexDescriptor & static_cast<uint32_t>(SIE::ShaderCache::EffectShaderFlags::SkyObject)) != 0);
+	if (pinnedToFarPlane && globals::features::reverseZ.IsActive() &&
+		(!state->ShaderEnabled(type) || !shaderCache->GetVertexShader(*shader, state->modifiedVertexDescriptor)))
 		return false;
 
 	bool shaderFound = func(shader, vertexDescriptor, pixelDescriptor, skipPixelShader);
@@ -667,13 +669,21 @@ namespace PostProcessingExtensions
 					}
 				}
 			}
+			// Real Rain's drops fall by themselves, so its rain leaves out the engine's own fall.
+			auto& realRain = globals::features::realRain;
+			auto* fallingRain = realRain.loaded && realRain.IsRefractiveRainPass() ? RealRain::GetRainEmitter(Pass) : nullptr;
+			const float savedCompositeZ = fallingRain ? fallingRain->compositeOffsetVector.z : 0.0f;
+			if (fallingRain)
+				fallingRain->compositeOffsetVector.z -= fallingRain->offsetVector.z;
 			func(This, Pass, RenderFlags);
+			if (fallingRain)
+				fallingRain->compositeOffsetVector.z = savedCompositeZ;
 			if (cube) {
 				cube->compositeOffsetVector = savedComposite;
 				cube->frameVelocityVector = savedFrameVelocity;
 			}
-			if (globals::features::realRain.loaded)
-				globals::features::realRain.ModifyParticle(Pass);
+			if (realRain.loaded)
+				realRain.ModifyParticle(Pass);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -1467,7 +1477,7 @@ namespace Hooks
 				if (shaderCache->IsEnabled() && state->ShaderEnabled(RE::BSShader::Type::ImageSpace)) {
 					RE::BSImagespaceShader* isShader = CurrentlyDispatchedShader;
 					uint32_t techniqueId = CurrentComputeShaderTechniqueId;
-					if (vl.loaded) {
+					if (vl.loaded || (CurrentlyDispatchedShader == nullptr && globals::features::reverseZ.IsActive())) {
 						if (CurrentlyDispatchedShader == nullptr) {
 							techniqueId = 0;
 							if (CurrentlyDispatchedComputeShader->name == "ISVolumetricLightingGenerateCS"sv) {
@@ -1475,7 +1485,8 @@ namespace Hooks
 								isVLGenerate = true;
 								vl.SetGenerateResources(true);
 							} else if (CurrentlyDispatchedComputeShader->name == "ISVolumetricLightingRaymarchCS"sv) {
-								isShader = vl.GetOrCreateRaymarchCS(CurrentlyDispatchedComputeShader);
+								if (vl.loaded)
+									isShader = vl.GetOrCreateRaymarchCS(CurrentlyDispatchedComputeShader);
 								isVLRaymarch = true;
 							}
 						} else if (CurrentlyDispatchedComputeShader->name == "ISVolumetricLightingBlurHCS"sv) {
@@ -1495,11 +1506,16 @@ namespace Hooks
 						if (computeShader)
 							shader = computeShader;
 						if (isVLGenerate)
-							vl.OnGenerateDispatch(computeShader != nullptr, threadGroupCountZ);
+							vl.OnGenerateDispatch(computeShader ? isShader : nullptr, threadGroupCountZ);
 					}
 				}
-				// Our generate shader already accumulates the volume along depth
-				if (isVLRaymarch && vl.IsVolumeAccumulated())
+				// The game's own generate shader can't read reversed depth, so there is no volume until ours has compiled
+				const bool noVolume = !vl.IsVolumeReplaced() && globals::features::reverseZ.IsActive();
+				if (isVLGenerate && noVolume) {
+					vl.SetGenerateResources(false);
+					return;
+				}
+				if (isVLRaymarch && (vl.IsVolumeAccumulated() || noVolume))
 					return;
 				func(renderer, shader, threadGroupCountX, threadGroupCountY, threadGroupCountZ);
 				if (isVLGenerate)

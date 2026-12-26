@@ -17,6 +17,7 @@
 #include "WeatherUtils.h"
 #include "Widget.h"
 
+#include <atomic>
 #include <optional>
 #include <unordered_map>
 
@@ -270,13 +271,19 @@ public:
 	void ResumeTime();
 
 	/** @brief Toggle between paused and resumed time states. */
-	inline void TogglePause() { timePaused ? ResumeTime() : PauseTime(); }
+	inline void TogglePause() { IsTimePaused() ? ResumeTime() : PauseTime(); }
 
 	/** @brief Reset the timescale to the vanilla default (20x). */
 	void ResetTimeScale();
 
 	/** @brief Returns true if in-game time is currently paused. */
-	bool IsTimePaused() const { return timePaused; }
+	bool IsTimePaused() const { return timePaused || pauseReturnFrames > 0; }
+
+	/** @brief Give the game its own timescale back while it saves; ReturnPauseAfterSave() pauses it again. */
+	void ReleaseTimeForSave();
+
+	/** @brief Return the pause once the save is over. Call once per frame. */
+	void ReturnPauseAfterSave();
 
 	/**
 	 * @brief Restores time around menus the engine cannot complete with a zero timescale, and
@@ -472,6 +479,9 @@ public:
 	 */
 	void AddToRecent(const std::string& widgetId, const std::string& category);
 
+	/** @brief Cuts every category's recent-usage list to the Max recent widgets setting. */
+	void TrimRecent();
+
 	/**
 	 * @brief Toggle the favorite status of a widget.
 	 * @param widgetId The widget's editor ID.
@@ -538,6 +548,9 @@ private:
 	float timeScaleSlider = kVanillaTimeScale;
 	bool timeRestoredForMenu = false;
 	bool wasPausedBeforeMenu = false;
+	/// SKSE announces a save before the engine flags it, so the pause returns this many frames after the last flagged one.
+	static constexpr uint32_t kFramesUntilPauseReturns = 30;
+	std::atomic<uint32_t> pauseReturnFrames = 0;
 	// Each refresh recomputes the whole terrain shadow map, so scrubbing is throttled well below frame rate.
 	static constexpr double kGameHourScrubRefreshIntervalSeconds = 0.1;
 	double lastGameHourScrubRefreshTime = 0.0;

@@ -286,7 +286,7 @@ TerrainShadows::PerFrame TerrainShadows::GetCommonBufferData()
 
 	if (isHeightmapReady) {
 		// One heightmap step of light descent, so the z blur spans about two texels in xy.
-		constexpr float zBlurSteps = 1.0f;
+		const float zBlurSteps = shadowMapHalfRes ? 0.5f : 1.0f;
 		data.Scale = heightMap->GetScale();
 		data.Offset = heightMap->GetOffset();
 		data.ZRange = heightMap->GetZRange();

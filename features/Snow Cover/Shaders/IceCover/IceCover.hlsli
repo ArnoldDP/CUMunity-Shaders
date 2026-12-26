@@ -606,7 +606,7 @@ namespace IceCover
 		return surface.alpha * surface.shore;
 	}
 
-	void Apply(Surface surface, float3 positionMS, float3 viewDirection, float3 reflection, float dirShadow, float skyVisibility, SamplerState wrapSampler, inout float3 color, inout float opacity)
+	void Apply(Surface surface, float3 positionMS, float3 viewDirection, float3 reflection, float3 dirShadow, float skyVisibility, SamplerState wrapSampler, inout float3 color, inout float opacity)
 	{
 		const float alpha = GetAlpha(surface);
 		[branch] if (alpha <= 0.0)
@@ -631,7 +631,7 @@ namespace IceCover
 		const float3 normal = normalize(float3(normalTS * (1.0 - surface.skin) + surface.tilt, 1.0));
 		const float3 lightDirection = SharedData::DirLightDirection.xyz;
 		const float3 halfVector = normalize(lightDirection - viewDirection);
-		const float3 sun = ShadowSampling::GetDirectionalLighting() * dirShadow;
+		const float3 sun = ShadowSampling::GetDirectionalLighting() * Color::BRDFScale * dirShadow;
 		const float3 ambient = ColorManagement::SceneColor::ScaleByLinear(ShadowSampling::GetAmbientLighting(positionMS), skyVisibility * iceNormal.w);
 		const float NdotL = saturate(dot(normal, lightDirection));
 		const float NdotV = max(dot(normal, -viewDirection), 1e-2);

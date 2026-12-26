@@ -222,9 +222,13 @@ void GrassCollision::QueueCollisions()
 {
 	if (!settings.EnableGrassCollision)
 		return;
+	const auto* camera = RE::Main::WorldRootCamera();
+	if (!camera)
+		return;
 
 	eastl::vector<GrassCollisionActorCandidate> actorCandidates{};
-	RE::NiPoint3 cameraPosition = Util::GetEyePosition();
+	// The frame is already drawn here, and Util::GetEyePosition() is the last camera it used, not always the world's
+	const RE::NiPoint3 cameraPosition = camera->world.translate;
 
 	auto addActorCandidate = [&](RE::ActorHandle a_handle) {
 		auto actor = a_handle.get();

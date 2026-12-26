@@ -29,7 +29,7 @@ namespace WaterEffects
 		float causticsDistToWater = waterData.w - worldPosition.z;
 		float shoreFactorCaustics = saturate(causticsDistToWater / 64.0);
 
-		float2 causticsUV = (worldPosition.xy + FrameBuffer::CameraPosAdjust.xy) * (0.005 * SharedData::waterCustomizationSettings.CausticsTiling);
+		float2 causticsUV = (worldPosition.xy + SharedData::GetWorldEyePosition().xy) * (0.005 * SharedData::waterCustomizationSettings.CausticsTiling);
 		float dispersionAmount = 0.025 * shoreFactorCaustics * saturate(causticsDistToWater / 256.0) * SharedData::waterCustomizationSettings.CausticsDispersion;
 		float2 dispersionOffset = float2(0.6, 0.8) * dispersionAmount;
 		const float mipBiasScale = exp2(SharedData::MipBias);

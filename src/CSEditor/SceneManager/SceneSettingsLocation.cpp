@@ -135,6 +135,11 @@ std::vector<SceneSettingsManager::LocationTarget> SceneSettingsManager::GetPrese
 	return CollectLocationTargets(false);
 }
 
+size_t SceneSettingsManager::GetAuthoredLocationCount() const
+{
+	return static_cast<size_t>(std::ranges::count_if(locationSceneConfigs, [](const auto& item) { return item.second.userAuthored; }));
+}
+
 size_t SceneSettingsManager::GetPresetLocationCount() const
 {
 	return static_cast<size_t>(std::ranges::count_if(locationSceneConfigs, [](const auto& item) { return !item.second.userAuthored; }));

@@ -1,5 +1,4 @@
-// interior voxels: every surface cell gathers the light arriving over its hemisphere, six cones, every frame; a thin cell gathers each side on its own
-// stored as cosine-weighted mean radiance; the light pass bounces it, the cascades read it in place of probes
+// The light arriving at every open face of the voxel interior: trace shoots a fan of rays from each, pick records some of its hits and of those the same faces round it found far away, hits sums the record.
 
 #include "Common/Math.hlsli"
 #include "RadianceCascades/Interior.hlsli"
@@ -7,505 +6,291 @@
 
 StructuredBuffer<uint> BrickCoords : register(t0);
 StructuredBuffer<uint> CellInfo : register(t1);
-StructuredBuffer<uint> CellRadiance : register(t2);
-Texture3D<uint> BrickMap : register(t3);
-StructuredBuffer<uint> BrickMip : register(t4);
-StructuredBuffer<uint> BlockMip : register(t5);
+Texture3D<uint> BrickMap : register(t2);
+StructuredBuffer<uint> Faces : register(t3);         // InteriorFacesCS
+StructuredBuffer<uint> FaceStart : register(t4);     // per cell, the place of its first open face in Faces
+StructuredBuffer<uint> CellRadiance : register(t5);  // RGB9E5, kCellFaces per cell
+StructuredBuffer<uint> Fan : register(t6);           // kRays words per face of the slice
+ByteAddressBuffer Hits : register(t7);               // kPicks words per listed face: the face met and its share
 
-RWStructuredBuffer<uint> CellBounce : register(u0);  // RGB9E5, kCellSides per cell
+RWStructuredBuffer<uint> OutFan : register(u0);
+RWByteAddressBuffer OutHits : register(u1);
+RWStructuredBuffer<uint> FaceGather : register(u2);  // RGB9E5, by place in Faces
 
-// the surface sides listed each frame, so only cells with a surface run cones: gather groups, spread groups, then the count
-ByteAddressBuffer ListCount : register(t6);
-StructuredBuffer<uint> SideList : register(t7);  // cell * kCellSides + side
-RWByteAddressBuffer ListArgs : register(u1);
-RWStructuredBuffer<uint> SideListOut : register(u2);
+#include "RadianceCascades/VoxelGrid.hlsli"
 
-static const uint kListWidth = 1024;    // groups per row of an indirect dispatch
-static const uint kGatherSides = 10;    // sides per gather group, one thread per cone
-static const uint kGatherThreads = 64;
-static const uint kSpreadThreads = 64;
+static const uint kRings = 8;  // a face's rays: one in each bin of equal cosine
+static const uint kTurns = 16;
+static const uint kRays = kRings * kTurns;
+static const uint kRaySteps = 256;
 
-#include "RadianceCascades/VoxelCone.hlsli"
+// a fan's word: the face met, kFaceMask for no lit one; for how many cells' distance the hit can stand; the log2 of its light
+static const uint kFarShift = 24;
+static const uint kLightShift = 27;
+static const float kFarStep = kCellSize * 1.5;  // a hit this far away, per cell between two faces, looks the same to both
+static const float kLightLog = 18.0;
 
-static const uint kSideCones = 5;
-static const float kCentreWeight = Math::PI / 4.0;  // the diffuse cone set: one along the normal, five at 60 degrees, weights summing to pi
-static const float kSideWeight = 3.0 * Math::PI / 20.0;
+// a hit's word: the face met, then its share in nine bits, at most 1/4, over 16 powers of two
+static const uint kShareBase = 0xDA0u;
 
-static const uint kBayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+static const int kRoundReach = 3;  // cells
+static const uint kRoundWidth = 2 * kRoundReach + 1;
+static const uint kRound = kRoundWidth * kRoundWidth;
+static const uint kNoFace = 0xFFFFFFFFu;
+static const float kMostOfOne = 0.2;  // of a face's light by one hit: a bright patch only one ray in the round found would make a blotch
 
-// a cone is one ray through bricks at most 128 wide, so every cell takes its own point within each cone from a 4x4 pattern across the surface and the spread rounds average them over the cone
-float3 ConeDirection(float3 n, uint k, int3 cell)
+uint Hash(uint x)
 {
-	const float3 up = abs(n.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0);
-	const float3 tu = normalize(cross(n, up));
-	const float3 tv = cross(n, tu);
-	float3 dir = n;
-	float3 across = tu;
-	if (k > 0) {
-		const float a = (k - 1) * (Math::TAU / kSideCones);
-		dir = normalize(0.5 * n + 0.8660254 * (cos(a) * tu + sin(a) * tv));
-		across = -sin(a) * tu + cos(a) * tv;
-	}
-	if (FixedCones) {
-		return dir;
-	}
-	const float3 an = abs(n);
-	const int3 m = an.x >= an.y && an.x >= an.z ? cell.yzx : (an.y >= an.z ? cell.zxy : cell);
-	const uint s = kBayer[((uint)(m.x + k) & 3u) + 4u * ((uint)(m.y + (k >> 2)) & 3u)];
-	const float2 p = (float2(s & 3u, s >> 2) + 0.5) * 0.5 - 1.0;
-	const bool wide = abs(p.x) > abs(p.y);
-	const float r = wide ? p.x : p.y;
-	const float phi = wide ? (Math::PI / 4.0) * (p.y / p.x) : Math::PI / 2.0 - (Math::PI / 4.0) * (p.x / p.y);
-	return normalize(dir + kConeTan * r * (cos(phi) * across + sin(phi) * cross(dir, across)));
+	x = (x ^ (x >> 16)) * 0x7feb352du;
+	x = (x ^ (x >> 15)) * 0x846ca68bu;
+	return x ^ (x >> 16);
 }
 
-// a cone's share of the cosine-weighted hemisphere, its weight scaled by the cosine its point leans to over its axis'
-float ConeWeight(float3 n, float3 dir, uint k)
+float Random(uint x)
 {
-	return k == 0 ? kCentreWeight * saturate(dot(dir, n)) : kSideWeight * saturate(dot(dir, n)) * 2.0;
+	return (Hash(x) & 0xFFFFu) / 65536.0;
 }
-
-float ConeWeightSum(float3 n, int3 cell)
-{
-	float sum = 0;
-	[unroll] for (uint k = 0; k <= kSideCones; ++k)
-	{
-		sum += ConeWeight(n, ConeDirection(n, k, cell), k);
-	}
-	return max(sum, 1e-4);
-}
-
-// cosine-weighted mean radiance over the hemisphere round n, the cones starting one voxel out from the surface
-float3 Gather(float3 centre, float3 n, uint cell, int3 cellCoord)
-{
-	const float3 origin = centre + n * kVoxelSize;
-	float3 sum = 0;
-	float weights = 0;
-	[unroll] for (uint k = 0; k <= kSideCones; ++k)
-	{
-		const float3 dir = ConeDirection(n, k, cellCoord);
-		const float w = ConeWeight(n, dir, k);
-		sum += w * ConeTrace(origin, dir, cell);
-		weights += w;
-	}
-	return sum / max(weights, 1e-4);
-}
-
-// a cell's solid voxels in the neighbouring cell along a, 0 when there is none
-uint NeighbourSolid(int3 cell, int3 a)
-{
-	const int3 ci = cell + a;
-	uint solid = 0;
-	if (all(ci >= 0) && all(ci < (int3)(GridDims * 4))) {
-		const uint brick = BrickMap.Load(int4(ci >> 2, 0));
-		if (brick != 0) {
-			const uint3 inBrick = (uint3)ci & 3u;
-			solid = CellInfo[(brick - 1) * kBrickCells + inBrick.x + 4 * (inBrick.y + 4 * inBrick.z)] & 255u;
-		}
-	}
-	return solid;
-}
-
-// where a side's cones start, in voxels from the cell's corner: the middle of its solid voxels with air in front along n; the middle of all of them when n isn't along one axis or none have air in front
-float3 SideCentre(int3 cell, uint solid, float3 n)
-{
-	float3 result = SolidCentre(solid);
-	const float3 an = abs(n);
-	if (!OldLeaks && max(an.x, max(an.y, an.z)) > 0.99) {
-		const uint axis = an.x > 0.99 ? 0 : (an.y > 0.99 ? 1 : 2);
-		const int3 e = int3(axis == 0, axis == 1, axis == 2);
-		const bool up = dot(n, (float3)e) > 0.0;
-		const uint beyond = NeighbourSolid(cell, up ? e : -e);
-		float3 sum = 0;
-		uint count = 0;
-		[unroll] for (uint v = 0; v < 8; ++v)
-		{
-			const uint bit = (v >> axis) & 1u;
-			const uint other = v ^ (1u << axis);
-			const bool inside = up ? bit == 0 : bit == 1;
-			const bool solidHere = ((solid >> v) & 1u) != 0;
-			const bool solidFront = inside ? ((solid >> other) & 1u) != 0 : ((beyond >> other) & 1u) != 0;
-			if (solidHere && !solidFront) {
-				sum += float3(v & 1u, (v >> 1) & 1u, v >> 2) + 0.5;
-				++count;
-			}
-		}
-		if (count > 0) {
-			result = sum / count;
-		}
-	}
-	return result;
-}
-
-[numthreads(kBrickCells, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
-{
-	const uint brick = gid.x;
-	const uint cell = brick * kBrickCells + gi;
-	const uint info = CellInfo[cell];
-	const uint front = (info >> 8) & 63u;
-	if (front == 0) {
-		return;
-	}
-	const uint3 c = uint3(gi & 3u, (gi >> 2) & 3u, gi >> 4);
-	const uint3 brickCoord = UnpackBrick(BrickCoords[brick]);
-	const float3 brickMin = GridOrigin + (float3)brickCoord * kBrickSize;
-	const int3 cellCoord = (int3)(brickCoord * 4 + c);
-	// each side's cones start on its own side of the cell, in the air in front of that side's surface, so nothing passes through a thin wall and no cone starts inside the step it sits on
-	const float3 n0 = SideNormal(front, 0);
-	const float3 n1 = SideNormal(front, 1);
-	float3 b0 = 0;
-	if (dot(n0, n0) > 0.5) {
-		b0 = Gather(brickMin + (c * 2 + SideCentre(cellCoord, info & 255u, n0)) * kVoxelSize, n0, cell, cellCoord);
-	}
-	float3 b1 = b0;
-	if (dot(n1, n1) > 0.5) {
-		b1 = Gather(brickMin + (c * 2 + SideCentre(cellCoord, info & 255u, n1)) * kVoxelSize, n1, cell, cellCoord);
-	}
-	CellBounce[cell * kCellSides] = PackRadiance(b0);
-	CellBounce[cell * kCellSides + 1] = PackRadiance(b1);
-}
-
-// one entry per surface side: side 1 only where it has a normal of its own
-[numthreads(kBrickCells, 1, 1)] void collect(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
-{
-	const uint cell = gid.x * kBrickCells + gi;
-	const uint front = (CellInfo[cell] >> 8) & 63u;
-	if (front == 0) {
-		return;
-	}
-	const float3 n1 = SideNormal(front, 1);
-	const uint sides = dot(n1, n1) > 0.5 ? 2u : 1u;
-	uint at;
-	ListArgs.InterlockedAdd(24, sides, at);
-	const uint cap = BrickCap * kBrickCells;
-	if (at < cap) {
-		SideListOut[at] = cell * kCellSides;
-	}
-	if (sides == 2 && at + 1 < cap) {
-		SideListOut[at + 1] = cell * kCellSides + 1;
-	}
-}
-
-uint3 ListGroups(uint groups)
-{
-	return uint3(min(groups, kListWidth), (groups + kListWidth - 1) / kListWidth, 1);
-}
-
-[numthreads(1, 1, 1)] void args()
-{
-	const uint count = min(ListArgs.Load(24), BrickCap * kBrickCells);
-	ListArgs.Store(24, count);
-	ListArgs.Store3(0, ListGroups((count + kGatherSides - 1) / kGatherSides));
-	ListArgs.Store3(12, ListGroups((count + kSpreadThreads - 1) / kSpreadThreads));
-}
-
-// what each side's cones hit, kept until the grid changes; per side the bricks (a word: direction, share) then the faces (two words: index, share)
-ByteAddressBuffer Hits : register(t8);
-StructuredBuffer<uint2> HitSpans : register(t9);  // per listed side: first word, bricks | faces << 16
-RWStructuredBuffer<uint2> HitSpansOut : register(u3);
-RWStructuredBuffer<uint> HitWords : register(u4);
-RWByteAddressBuffer HitsOut : register(u5);
-
-static const uint kHitSlices = 4;  // mirrors InteriorVoxels.h
-static const uint kShareShift = 17;
-static const uint kShareBase = 0x36800u;  // shares are at most 1/4; 15 bits cover 16 powers of two below that
-
-static uint brickHits = 0;
-static uint faceHits = 0;
-static uint2 hitStart = 0;
-static uint2 hitRoom = 0;
 
 uint PackShare(float share)
 {
-	return (uint)clamp((int)((asuint(share) + 0x800u) >> 12) - (int)kShareBase, 0, 0x7FFF);
+	const uint code = max((asuint(share) + 0x20000u) >> 18, kShareBase);
+	return min(code - kShareBase, 0x1FFu);
 }
 
 float4 UnpackShares(uint4 hits)
 {
-	return asfloat(((hits >> kShareShift) + kShareBase) << 12);
+	return asfloat(((hits >> kFaceBits) + kShareBase) << 18);
 }
 
-void AddBrick(uint brick, uint s, float share)
+float FanLight(uint word)
 {
-	const uint packed = PackShare(share);
-	[branch] if (packed != 0) {
-		[branch] if (HitWrite && brickHits < hitRoom.x) {
-			HitsOut.Store((hitStart.x + brickHits) * 4, brick * 8 + s + (packed << kShareShift));
-		}
-		++brickHits;
-	}
+	const uint code = word >> kLightShift;
+	return code != 0 ? exp2(code - kLightLog) : 0.0;
 }
 
-void AddFace(uint face, float share)
+// A ray's direction: 4 x 4 cells side by side look through different points of its bin.
+float3 RayDirection(uint ray, uint face, int3 at)
 {
-	[branch] if (HitWrite && faceHits < hitRoom.y) {
-		HitsOut.Store2((hitStart.y + faceHits * 2) * 4, uint2(face, asuint(share)));
-	}
-	++faceHits;
+	static const uint order[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+	const uint axis = face >> 1;
+	const uint3 pattern = (uint3)at & 3u;
+	const uint cell = pattern[(axis + 1) % 3] + 4 * pattern[(axis + 2) % 3];
+	const float2 jitter = (float2(order[cell], order[(cell * 7 + 5) & 15u]) + 0.5) / 16.0;
+	const uint ring = ray / kTurns;
+	const float r2 = (ring + jitter.x) / kRings;
+	const float phi = (ray % kTurns + jitter.y + ring * 0.5) * (Math::TAU / kTurns);
+	const float3 ea = AxisStep(axis);
+	return (ea.zxy * cos(phi) + ea.yzx * sin(phi)) * sqrt(r2) + kFaceNormal[face] * sqrt(1.0 - r2);
 }
 
-// NearWalk, hits only
-bool RecordNear(float3 origin, float3 dir, uint ownCell, float weight, inout float alpha)
+// The middle of the air voxel before one of a face's open voxels, the pick-th of them, in voxels.
+float3 StartVoxel(uint open, uint pick, uint face, int3 at)
 {
-	const float3 p = (origin - GridOrigin) / kVoxelSize;
-	int3 v = (int3)floor(p);
-	const int3 stepDir = int3(dir.x > 0.0 ? 1 : -1, dir.y > 0.0 ? 1 : -1, dir.z > 0.0 ? 1 : -1);
-	const float3 tDelta = kVoxelSize / max(abs(dir), 1e-6);
-	float3 tMax = (dir > 0.0 ? floor(p) + 1.0 - p : p - floor(p)) * tDelta;
-	const int3 dims = (int3)(GridDims * kBrickVoxels);
-	bool open = true;
-	[loop] for (uint i = 0; open && i < kNearSteps; ++i)
+	[loop] for (uint i = 0; i < pick; ++i)
+		open &= open - 1u;
+	const uint bit = firstbitlow(open);
+	return at * 2 + int3(bit & 1u, (bit >> 1) & 1u, bit >> 2) + kFaceNormal[face] + 0.5;
+}
+
+// The first solid voxel along a ray, a step for an empty brick, a step for an empty cell; a cutout lets through what its texture leaves open.
+// Returns the face met, kFaceMask for one no surface looks out of or none at all, and the distance.
+uint WalkRay(float3 p, float3 dir, uint ownCell, float chance, out float distance)
+{
+	dir = (dir >= 0.0 ? 1.0 : -1.0) * max(abs(dir), 1e-6);
+	const float3 inverse = 1.0 / dir;
+	int3 voxel = (int3)floor(p);
+	uint face = kFaceMask;
+	uint axis = 0;
+	float t = 0;
+	float open = 1;
+	distance = 1e9;
+	[loop] for (uint i = 0; i < kRaySteps; ++i)
 	{
-		uint axis = 2;
-		if (tMax.x < tMax.y && tMax.x < tMax.z) {
-			axis = 0;
-		} else if (tMax.y < tMax.z) {
-			axis = 1;
-		}
-		const float3 pick = float3(axis == 0, axis == 1, axis == 2);
-		if (dot(tMax, pick) >= kNearReach) {
+		if (any(voxel < 0) || any(voxel >= (int3)(GridDims * kBrickVoxels)))
 			break;
+		uint cell;
+		int size = kBrickVoxels;
+		[branch] if (FindCell(voxel >> 1, cell))
+		{
+			const uint info = cell == ownCell ? 0u : CellInfo[cell];
+			if ((info >> VoxelInCell((uint3)voxel)) & 1u) {
+				open *= CellOpen(info);
+				if (open <= chance) {
+					const uint seen = 2 * axis + (dir[axis] > 0.0 ? 1u : 0u);
+					face = (CellFront(info) >> seen) & 1u ? cell * kCellFaces + seen : kFaceMask;
+					distance = t * kVoxelSize;
+					break;
+				}
+			}
+			size = CellSolid(info) == 0 ? 2 : 1;
 		}
-		v += stepDir * (int3)pick;
-		tMax += tDelta * pick;
-		if (any(v < 0) || any(v >= dims)) {
-			open = false;
-			break;
-		}
-		const uint brick = BrickMap.Load(int4(v >> 3, 0));
-		if (brick == 0) {
-			continue;
-		}
-		const uint3 local = (uint3)v & 7u;
-		const uint cell = (brick - 1) * kBrickCells + CellIndex(local);
-		const uint info = CellInfo[cell];
-		const uint bit = (local.x & 1u) | ((local.y & 1u) << 1) | ((local.z & 1u) << 2);
-		if (cell == ownCell || ((info >> bit) & 1u) == 0) {
-			continue;
-		}
-		const uint seen = (2 * axis + (dot(dir, pick) < 0.0 ? 1u : 0u)) ^ 1u;
-		const float a = 1.0 - CellOpen(info);
-		[branch] if ((info >> 8) & (1u << seen)) {
-			AddFace(cell * kCellFaces + seen, weight * (1.0 - alpha) * a);
-		}
-		alpha += (1.0 - alpha) * a;
-		open = alpha < kConeOpaque;
+		const int3 low = voxel & ~(size - 1);
+		const float3 exits = (low + (dir > 0.0 ? size : 0) - p) * inverse;
+		axis = exits.x < exits.y && exits.x < exits.z ? 0 : (exits.y < exits.z ? 1 : 2);
+		t = min(exits.x, min(exits.y, exits.z));
+		voxel = AxisStep(axis) != 0 ? (dir > 0.0 ? low + size : low - 1) : clamp((int3)floor(p + dir * t), low, low + size - 1);
 	}
+	return face;
+}
+
+[numthreads(kRays, 1, 1)] void trace(uint3 gid : SV_GroupID, uint ray : SV_GroupIndex) {
+	const uint entry = SliceFirst + gid.x;
+	if (entry >= FaceCount)
+		return;
+	const uint listed = Faces[entry] & kFaceMask;
+	const uint cell = listed / kCellFaces;
+	const uint face = listed % kCellFaces;
+	const int3 at = CellCoord(BrickCoords[cell / kBrickCells], cell);
+	const uint open = OpenVoxels(CellInfo[cell], at, face);
+	const float3 start = StartVoxel(open, (ray + (Hash(listed) >> 5)) % max(countbits(open), 1u), face, at);
+	float distance;
+	const uint met = WalkRay(start, RayDirection(ray, face, at), cell, Random(Hash(listed) + ray * 77u + 5u), distance);
+	uint light = 0;
+	[branch] if (met != kFaceMask)
+	{
+		const float luminance = dot(UnpackRadiance(CellRadiance[met]), float3(0.2126, 0.7152, 0.0722));
+		light = luminance > 0.0 ? (uint)clamp(floor(log2(luminance) + 0.5) + kLightLog, 1.0, 31.0) : 0u;
+	}
+	OutFan[gid.x * kRays + ray] = met | ((uint)min(distance / kFarStep, 7.0) << kFarShift) | (light << kLightShift);
+}
+
+groupshared uint gRound[kRound];  // the faces whose hits a face takes: place in the slice | distance in cells << 16
+groupshared uint gCount;
+groupshared float2 gBin[kRays];  // the share of the rays that met a lit face, the light they bring
+
+bool SeeEachOther(float3 a, float3 b)
+{
+	bool open = true;
+	[unroll] for (uint i = 1; i <= 3; ++i)
+		open = open && !SolidVoxel((int3)floor(lerp(a, b, i * 0.25)));
 	return open;
 }
 
-// EnteredSample, opacity only
-float EnteredAlpha(uint info, uint s, float cellMin, float3 origin, uint axis)
+// The word a face of the round has for a ray, and whether it can stand for the face's own.
+bool TakeWord(uint slot, uint ray, uint own, out uint word)
 {
-	const float normal = kFaceNormal[s ^ 1u][axis];
-	const float plane = cellMin + (normal > 0.0 ? kCellSize : 0.0);
-	uint solid = info & 255u;
-	if ((origin[axis] - plane) * normal <= 0.0) {
-		const float local = (origin[axis] - cellMin) / kVoxelSize;
-		const bool ahead = normal < 0.0 ? local < 1.0 : local > 1.0;
-		const uint layerMask = axis == 0 ? 0x55u : (axis == 1 ? 0x33u : 0x0Fu);
-		solid = ahead && local >= 0.0 && local <= 2.0 ? solid & (normal < 0.0 ? layerMask << (1u << axis) : layerMask) : 0u;
-	}
-	return CellCoverage(solid, axis) * (1.0 - CellOpen(info));
+	const uint other = gRound[slot];
+	word = Fan[(other & 0xFFFFu) * kRays + ray];
+	return min((own >> kFarShift) & 7u, (word >> kFarShift) & 7u) >= (other >> 16);
 }
 
-// ConeTrace, hits only
-void RecordCone(float3 origin, float3 dir, uint ownCell, float weight)
-{
-	float alpha = 0;
-	const bool open = RecordNear(origin, dir, ownCell, weight, alpha);
-	float t = kNearReach;
-	const uint3 s = uint3(0, 2, 4) + (dir < 0.0 ? 1u : 0u);
-	const float3 w = saturate(abs(dir) * 2.0);
-	[loop] for (uint i = 0; open && i < kConeSteps && t < kConeReach && alpha < kConeOpaque; ++i)
+[numthreads(kRays, 1, 1)] void pick(uint3 gid : SV_GroupID, uint ray : SV_GroupIndex) {
+	const uint entry = SliceFirst + gid.x;
+	if (entry >= FaceCount)
+		return;
+	const uint listed = Faces[entry] & kFaceMask;
+	const uint cell = listed / kCellFaces;
+	const uint face = listed % kCellFaces;
+	const int3 at = CellCoord(BrickCoords[cell / kBrickCells], cell);
+	const uint open = OpenVoxels(CellInfo[cell], at, face);
+
+	// the same faces round this one, in its plane, that it can see
+	[branch] if (ray < kRound)
 	{
-		const float3 pos = origin + dir * t;
-		const bool coarse = 2.0 * kConeTan * t >= kBrickSize && !OriginInsideBrick(pos, dir, origin);
-		t += coarse ? kBrickSize : kCellSize;
-		const float3 g = (pos - GridOrigin) / kBrickSize;
-		if (any(g < 0.0) || any(g >= (float3)GridDims)) {
-			break;
+		const int2 offset = int2(ray % kRoundWidth, ray / kRoundWidth) - kRoundReach;
+		const int3 next = InPlane(at, face >> 1, offset);
+		uint found = kNoFace;
+		uint beside;
+		[branch] if (all(offset == 0))
+			found = gid.x;
+		else if (FindCell(next, beside) && ((CellOpenFaces(CellInfo[beside]) >> face) & 1u))
+		{
+			const uint place = ListedFace(FaceStart[beside], CellInfo[beside], face) - SliceFirst;
+			const uint nextOpen = OpenVoxels(CellInfo[beside], next, face);
+			[branch] if (place < min(kSliceFaces, FaceCount - SliceFirst))
+				found = SeeEachOther(StartVoxel(open, countbits(open) / 2, face, at), StartVoxel(nextOpen, countbits(nextOpen) / 2, face, next)) ? place | ((uint)round(length((float2)offset)) << 16) : kNoFace;
 		}
-		const uint3 b = (uint3)g;
-		const uint brick = BrickMap.Load(int4(b, 0));
-		if (brick == 0) {
+		gRound[ray] = found;
+	}
+	GroupMemoryBarrierWithGroupSync();
+	[branch] if (ray == 0)
+	{
+		uint count = 0;
+		[loop] for (uint i = 0; i < kRound; ++i)
+		{
+			const uint found = gRound[i];
+			if (found != kNoFace)
+				gRound[count++] = found;
+		}
+		gCount = count;
+	}
+	// a word no hit takes reads past the faces' end, as nothing
+	if (ray < kPicks)
+		OutHits.Store((entry * kPicks + ray) * 4, kFaceMask);
+	AllMemoryBarrierWithGroupSync();
+
+	const uint count = gCount;
+	const uint own = Fan[gid.x * kRays + ray];
+	uint word;
+	float hits = 0;
+	float2 bin = 0;
+	[loop] for (uint j = 0; j < count; ++j)
+	{
+		if (TakeWord(j, ray, own, word)) {
+			hits += 1.0;
+			bin += (word & kFaceMask) != kFaceMask ? float2(1.0, FanLight(word)) : 0.0;
+		}
+	}
+	gBin[ray] = bin / hits;
+	GroupMemoryBarrierWithGroupSync();
+
+	float2 all = 0;
+	[loop] for (uint k = 0; k < kRays; ++k)
+		all += gBin[k];
+	const float most = kMostOfOne * all.y * hits;
+	bin.y = 0;
+	[loop] for (uint l = 0; l < count; ++l)
+	{
+		if (TakeWord(l, ray, own, word) && (word & kFaceMask) != kFaceMask)
+			bin.y += min(FanLight(word), most);
+	}
+	GroupMemoryBarrierWithGroupSync();
+	gBin[ray].y = bin.y / hits;
+	GroupMemoryBarrierWithGroupSync();
+
+	float2 before = 0;
+	all = 0;
+	[loop] for (uint m = 0; m < kRays; ++m)
+	{
+		before += m < ray ? gBin[m] : 0.0;
+		all += gBin[m];
+	}
+	if (all.x <= 0.0)
+		return;
+
+	// kPicks steps of equal size through the hits, half of each by the light they bring and half by their number alone: lights may come and go later
+	const float even = max(all.y / all.x, 1e-7);
+	const float stride = (all.y + even * all.x) / kPicks;
+	float to = (before.y + even * before.x) / stride - Random(listed + 99u);
+	[loop] for (uint i = 0; i < count; ++i)
+	{
+		if (!TakeWord(i, ray, own, word) || (word & kFaceMask) == kFaceMask)
 			continue;
-		}
-		const uint3 local = min((uint3)((g - b) * kBrickVoxels), kBrickVoxels - 1);
-		const uint cell = (brick - 1) * kBrickCells + CellIndex(local);
-		const float3 cellMin = GridOrigin + (float3)b * kBrickSize + (float3)(local >> 1) * kCellSize;
-		const uint info = CellInfo[cell];
-		float3 a = 0;
-		[unroll] for (uint x = 0; x < 3; ++x)
-		{
-			if (dir[x] != 0.0) {
-				a[x] = coarse ? MipAlpha(BrickMip[(brick - 1) * kMipWords + 6 + x], s[x]) : EnteredAlpha(info, s[x], cellMin[x], origin, x);
-			}
-		}
-		const float stopped = max(max(a.x * w.x, a.y * w.y), a.z * w.z);
-		const float share = weight * (1.0 - alpha) * stopped / max(dot(w, a), 1e-4);
-		[unroll] for (uint y = 0; y < 3; ++y)
-		{
-			const uint seen = s[y] ^ 1u;
-			[branch] if (coarse && a[y] > 0.0) {
-				AddBrick(brick - 1, s[y], share * w[y]);
-			}
-			[branch] if (!coarse && a[y] > 0.0 && ((info >> 8) & (1u << seen)) != 0) {
-				AddFace(cell * kCellFaces + seen, share * w[y] * a[y]);
-			}
-		}
-		alpha += (1.0 - alpha) * stopped;
+		const float found = FanLight(word);
+		const float light = found + even;
+		const float from = to;
+		to += min(1.0, most / max(found, 1e-20)) * light / (hits * stride);
+		const uint last = min((uint)max(ceil(to), 0.0), kPicks);
+		[loop] for (uint p = (uint)max(ceil(from), 0.0); p < last; ++p)
+			OutHits.Store((entry * kPicks + p) * 4, (word & kFaceMask) | (PackShare(stride / (light * kRays)) << kFaceBits));
 	}
 }
 
-// a side's six cones, as gatherList
-void RecordSide(uint e)
+	[numthreads(kFaceThreads, 1, 1)] void hits(uint entry : SV_DispatchThreadID)
 {
-	const uint cell = e / kCellSides;
-	const uint info = CellInfo[cell];
-	const float3 n = SideNormal((info >> 8) & 63u, e - cell * kCellSides);
-	if (dot(n, n) <= 0.5) {
+	if (entry >= FaceCount)
 		return;
-	}
-	const uint brick = cell / kBrickCells;
-	const uint local = cell - brick * kBrickCells;
-	const uint3 c = uint3(local & 3u, (local >> 2) & 3u, local >> 4);
-	const uint3 brickCoord = UnpackBrick(BrickCoords[brick]);
-	const float3 brickMin = GridOrigin + (float3)brickCoord * kBrickSize;
-	const int3 cellCoord = (int3)(brickCoord * 4 + c);
-	const float3 origin = brickMin + (c * 2 + SideCentre(cellCoord, info & 255u, n)) * kVoxelSize + n * kVoxelSize;
-	const float weights = ConeWeightSum(n, cellCoord);
-	[loop] for (uint cone = 0; cone <= kSideCones; ++cone)
-	{
-		const float3 dir = ConeDirection(n, cone, cellCoord);
-		RecordCone(origin, dir, cell, ConeWeight(n, dir, cone) / weights);
-	}
-}
-
-// counts every side's hits first, then writes them once the buffer is made; one shader so both walk the same
-[numthreads(kSpreadThreads, 1, 1)] void recordHits(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
-{
-	const uint count = ListCount.Load(24);
-	const uint group = gid.y * kListWidth + gid.x;
-	const uint groups = (count + kSpreadThreads - 1) / kSpreadThreads;
-	const uint entry = group * kSpreadThreads + gi;
-	// whole ranges, every nth group leaves most of the gpu idle
-	if (entry >= count || group * kHitSlices / groups != HitSlice) {
-		return;
-	}
-	if (HitWrite) {
-		const uint2 span = HitSpansOut[entry];
-		// a driver can swap the shader between counting and writing, never write past what was counted
-		hitRoom = uint2(span.y & 0xFFFFu, span.y >> 16);
-		hitStart = uint2(span.x, span.x + hitRoom.x);
-	}
-	RecordSide(SideList[entry]);
-	[branch] if (!HitWrite) {
-		uint start;
-		InterlockedAdd(HitWords[0], brickHits + faceHits * 2, start);
-		HitSpansOut[entry] = uint2(start, brickHits | (faceHits << 16));
-	}
-}
-
-// the same light as gatherList, from the recorded hits
-[numthreads(kSpreadThreads, 1, 1)] void gatherHits(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
-{
-	const uint entry = (gid.y * kListWidth + gid.x) * kSpreadThreads + gi;
-	if (entry >= ListCount.Load(24)) {
-		return;
-	}
-	const uint2 span = HitSpans[entry];
-	const uint bricks = span.y & 0xFFFFu;
-	const uint faces = span.y >> 16;
 	float3 sum = 0;
 	// four reads at once, waiting on memory is most of the cost
-	[loop] for (uint i = 0; i < bricks; i += 4)
+	[loop] for (uint i = 0; i < kPicks; i += 4)
 	{
-		const uint4 hits = Hits.Load4((span.x + i) * 4);
-		const float4 shares = i + uint4(0, 1, 2, 3) < bricks ? UnpackShares(hits) : 0.0;
-		const uint4 at = ((hits >> 3) & (BrickCap - 1)) * kMipWords + (hits & 7u);
-		sum += UnpackRadiance(BrickMip[at.x]) * shares.x;
-		sum += UnpackRadiance(BrickMip[at.y]) * shares.y;
-		sum += UnpackRadiance(BrickMip[at.z]) * shares.z;
-		sum += UnpackRadiance(BrickMip[at.w]) * shares.w;
+		const uint4 words = Hits.Load4((entry * kPicks + i) * 4);
+		const float4 shares = UnpackShares(words);
+		const uint4 met = words & kFaceMask;
+		sum += UnpackRadiance(CellRadiance[met.x]) * shares.x;
+		sum += UnpackRadiance(CellRadiance[met.y]) * shares.y;
+		sum += UnpackRadiance(CellRadiance[met.z]) * shares.z;
+		sum += UnpackRadiance(CellRadiance[met.w]) * shares.w;
 	}
-	[loop] for (uint j = 0; j < faces; j += 2)
-	{
-		const uint4 hits = Hits.Load4((span.x + bricks + j * 2) * 4);
-		const bool pair = j + 1 < faces;
-		sum += UnpackRadiance(CellRadiance[hits.x]) * asfloat(hits.y);
-		sum += UnpackRadiance(CellRadiance[pair ? hits.z : hits.x]) * (pair ? asfloat(hits.w) : 0.0);
-	}
-	const uint packed = PackRadiance(sum);
-	const uint e = SideList[entry];
-	const uint cell = e / kCellSides;
-	CellBounce[e] = packed;
-	// no side 1 of its own: side 0 fills both
-	const float3 n1 = SideNormal((CellInfo[cell] >> 8) & 63u, 1);
-	if (e == cell * kCellSides && dot(n1, n1) <= 0.5) {
-		CellBounce[e + 1] = packed;
-	}
-}
-
-groupshared float3 sideOrigin[kGatherSides];
-groupshared int3 sideCell[kGatherSides];
-groupshared float3 coneLight[kGatherThreads];
-groupshared float coneWeight[kGatherThreads];
-
-// the listed sides, ten to a group, one thread per cone; the cones summed in the same order as main
-[numthreads(kGatherThreads, 1, 1)] void gatherList(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
-{
-	const uint slot = gi / 6;
-	const uint cone = gi - slot * 6;
-	const uint entry = (gid.y * kListWidth + gid.x) * kGatherSides + slot;
-	const bool valid = slot < kGatherSides && entry < ListCount.Load(24);
-	uint e = 0;
-	uint cell = 0;
-	uint front = 0;
-	float3 n = 0;
-	if (valid) {
-		e = SideList[entry];
-		cell = e / kCellSides;
-		front = (CellInfo[cell] >> 8) & 63u;
-		n = SideNormal(front, e - cell * kCellSides);
-		if (cone == 0) {
-			const uint brick = cell / kBrickCells;
-			const uint local = cell - brick * kBrickCells;
-			const uint3 c = uint3(local & 3u, (local >> 2) & 3u, local >> 4);
-			const uint3 brickCoord = UnpackBrick(BrickCoords[brick]);
-			const float3 brickMin = GridOrigin + (float3)brickCoord * kBrickSize;
-			const int3 cellCoord = (int3)(brickCoord * 4 + c);
-			sideOrigin[slot] = brickMin + (c * 2 + SideCentre(cellCoord, CellInfo[cell] & 255u, n)) * kVoxelSize;
-			sideCell[slot] = cellCoord;
-		}
-	}
-	GroupMemoryBarrierWithGroupSync();
-	float3 light = 0;
-	float weight = 0;
-	if (valid && dot(n, n) > 0.5) {
-		const float3 origin = sideOrigin[slot] + n * kVoxelSize;
-		const float3 dir = ConeDirection(n, cone, sideCell[slot]);
-		weight = ConeWeight(n, dir, cone);
-		light = ConeTrace(origin, dir, cell);
-	}
-	coneLight[gi] = light;
-	coneWeight[gi] = weight;
-	GroupMemoryBarrierWithGroupSync();
-	if (valid && cone == 0) {
-		const uint first = slot * 6;
-		float3 sum = 0;
-		float weights = 0;
-		[unroll] for (uint k = 0; k <= kSideCones; ++k)
-		{
-			sum += coneWeight[first + k] * coneLight[first + k];
-			weights += coneWeight[first + k];
-		}
-		const uint packed = PackRadiance(sum / max(weights, 1e-4));
-		CellBounce[e] = packed;
-		// a side 0 without a side 1 of its own fills both, as main does
-		const float3 n1 = SideNormal(front, 1);
-		if (e == cell * kCellSides && dot(n1, n1) <= 0.5) {
-			CellBounce[e + 1] = packed;
-		}
-	}
+	FaceGather[entry] = PackRadiance(sum);
 }

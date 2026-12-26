@@ -206,9 +206,10 @@ namespace StatusBarRenderer
 
 		if (shaderCache->IsCompiling()) {
 			nextSegment();
-			const auto text = i18n->Format("menu.status.compiling",
-				{ { "done", std::to_string(shaderCache->GetCompletedTasks()) }, { "total", std::to_string(shaderCache->GetTotalTasks()) } },
-				"Compiling shaders {done}/{total}");
+			const std::unordered_map<std::string, std::string> args{ { "done", std::to_string(shaderCache->GetCompletedTasks()) }, { "total", std::to_string(shaderCache->GetTotalTasks()) } };
+			const auto text = shaderCache->HasCompiledFromSource() ?
+			                      i18n->Format("menu.status.compiling", args, "Compiling shaders {done}/{total}") :
+			                      i18n->Format("menu.status.loading", args, "Loading shaders {done}/{total}");
 			TextSegment(row, Icons::TI(ICON_TI_LOADER_2), text.c_str(), Util::Colors::GetInfo());
 		}
 

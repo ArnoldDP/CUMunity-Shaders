@@ -469,6 +469,11 @@ bool NeuralRendering::IsFeatureAvailable() const
 	return backend->IsFeatureAvailable();
 }
 
+bool NeuralRendering::ShowsRawModelOutput() const
+{
+	return settings.rawModelOutput && IsPlacement(Placement::kFinishedImage);
+}
+
 NeuralRendering::DebugReadback NeuralRendering::GetDebugReadback() const
 {
 	const auto readback = backend->GetDebugReadback();
@@ -837,6 +842,11 @@ void NeuralRendering::DrawSettings()
 	const bool featureAvailable = IsFeatureAvailable();
 	if (backendAvailable && featureAvailable) {
 		ImGui::TextUnformatted(T(TKEY("available"), "DLSS Neural Rendering is available."));
+	} else if (backendAvailable && settings.enabled && backend->HasFailed()) {
+		ImGui::PushStyleColor(ImGuiCol_Text, Menu::GetSingleton()->GetTheme().StatusPalette.Error);
+		ImGui::TextWrapped("%s", T(TKEY("failed"),
+									 "Neural Rendering stopped after an error. Turn it off and on to try again. BottledShaders.log names the cause."));
+		ImGui::PopStyleColor();
 	} else if (backendAvailable) {
 		ImGui::TextDisabled("%s", T(TKEY("backend_ready"),
 									  "Enable Neural Rendering to check compatibility."));
@@ -1180,7 +1190,9 @@ void NeuralRendering::DrawSettings()
 	if (!controlsAvailable)
 		ImGui::EndDisabled();
 
-	DrawPresetPopups();
+	// A second page drawn in the same frame would close the popup the preset controls opened.
+	if (!scenePage)
+		DrawPresetPopups();
 }
 
 void NeuralRendering::DrawPresetControls()
@@ -1563,11 +1575,8 @@ void NeuralRendering::BeginFrame()
 		}
 		activePlacement = settings.placement;
 	}
-	if (!settings.enabled && resourcesActive) {
-		DestroyModelResources();
-		resourcesActive = false;
-		activePlacement = UINT_MAX;
-	}
+	if (!settings.enabled && (resourcesActive || materialCategoriesSnapshot))
+		DestroyFrameResources();
 
 	// A held frame only means something while the placement that captured it is still running.
 	const bool frameHoldPlacement = IsPlacement(Placement::kFinishedImage) || IsPlacement(Placement::kAfterUpscaling);
@@ -1587,7 +1596,7 @@ void NeuralRendering::UpdateIdle()
 	const bool wasIdle = idle;
 	idle = false;
 	// Diagnostic views and comparisons show the model's work, however little there is.
-	const bool showingModel = settings.debugCategoryView || settings.rawModelOutput || compareView.wipe ||
+	const bool showingModel = settings.debugCategoryView || ShowsRawModelOutput() || compareView.wipe ||
 	                          compareView.frameHold || debugState.guardClampView || debugState.broadBandView ||
 	                          debugState.detailBandView || debugState.measurePeak || compareStep != 0;
 	if (!settings.enabled || !IsDLSSActive() || !IsAvailable() || showingModel) {
@@ -1647,9 +1656,18 @@ Texture2D* NeuralRendering::EnsureOutputTexture()
 	REX::W32::AsReal(main.UAV)->GetDesc(&uavDesc);
 	texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 
-	outputTexture = new Texture2D(texDesc, "NeuralRendering::Output");
-	outputTexture->CreateSRV(srvDesc);
-	outputTexture->CreateUAV(uavDesc);
+	try {
+		outputTexture = new Texture2D(texDesc, "NeuralRendering::Output");
+		outputTexture->CreateSRV(srvDesc);
+		outputTexture->CreateUAV(uavDesc);
+	} catch (const std::exception& e) {
+		static bool loggedFailure = false;
+		if (!loggedFailure) {
+			loggedFailure = true;
+			logger::warn("[NeuralRendering] Output texture creation failed ({})", e.what());
+		}
+		ReleaseTexture(outputTexture);
+	}
 	return outputTexture;
 }
 
@@ -1837,7 +1855,7 @@ void NeuralRendering::SetupGeometryCategory(RE::BSRenderPass* a_pass)
 	bool isHumanoidActor = false;
 	bool isHair = false;
 	auto group = ObjectGroup::kEverythingElse;
-	if (writesCategories && settings.enabled && actorTypeNPCKeyword && a_pass->geometry) {
+	if (writesCategories && settings.enabled && IsAvailable() && actorTypeNPCKeyword && a_pass->geometry) {
 		// Hair by shader authoring (wigs) or by head part (hairlines, braids and
 		// strands authored with other shader types); see Lighting.hlsl.
 		isHair = IsHairTintShader(a_pass);
@@ -1881,7 +1899,7 @@ void NeuralRendering::CaptureCategories()
 	// for the per-category hue guard.
 	if (!settings.enabled)
 		return;
-	if (!IsDLSSActive())
+	if (!IsDLSSActive() || !IsAvailable())
 		return;
 
 	auto renderer = globals::game::renderer;
@@ -1902,8 +1920,18 @@ void NeuralRendering::CaptureCategories()
 		srvDesc.Texture2D.MostDetailedMip = 0;
 		srvDesc.Texture2D.MipLevels = 1;
 
-		materialCategoriesSnapshot = new Texture2D(texDesc, "NeuralRendering::MaterialCategoriesSnapshot");
-		materialCategoriesSnapshot->CreateSRV(srvDesc);
+		try {
+			materialCategoriesSnapshot = new Texture2D(texDesc, "NeuralRendering::MaterialCategoriesSnapshot");
+			materialCategoriesSnapshot->CreateSRV(srvDesc);
+		} catch (const std::exception& e) {
+			static bool loggedFailure = false;
+			if (!loggedFailure) {
+				loggedFailure = true;
+				logger::warn("[NeuralRendering] Material categories disabled: snapshot creation failed ({})", e.what());
+			}
+			ReleaseTexture(materialCategoriesSnapshot);
+			return;
+		}
 	}
 
 	globals::profiler->BeginPass("NeuralRendering::CategoryCapture");
@@ -2017,7 +2045,7 @@ NeuralRendering::Options NeuralRendering::MakeOptions() const
 	options.skinStructureStrength = settings.skinStructureStrength;
 	options.automaticMask = settings.automaticMask;
 	options.debugCategoryView = settings.debugCategoryView;
-	options.rawModelOutput = settings.rawModelOutput;
+	options.rawModelOutput = ShowsRawModelOutput();
 	options.proxyCurve = ResolveProxyCurve();
 	// The band views are only meaningful once the two strengths actually separate the bands,
 	// and they are mutually exclusive; Broad wins if both are ticked.
@@ -2132,9 +2160,10 @@ NeuralRendering::DisplayTransform NeuralRendering::MakeDisplayTransform() const
 		if (autoExposure && autoExposure->enabled && autoExposure->GetAdaptationSRV()) {
 			display.postProcessExposure = true;
 			display.postProcessAdaptationSRV = autoExposure->GetAdaptationSRV();
-			display.postProcessExposureScale = 0.18f * std::exp2(autoExposure->settings.ExposureCompensation) / std::max(globals::state->preExposure, 1e-6f);
-			display.postProcessAdaptationRange[0] = std::exp2(autoExposure->settings.AdaptationRange.x - 3.0f);
-			display.postProcessAdaptationRange[1] = std::exp2(autoExposure->settings.AdaptationRange.y - 3.0f);
+			const auto parameters = autoExposure->GetExposureParameters();
+			display.postProcessExposureScale = parameters.ExposureTarget * std::exp2(parameters.CompensationEV) / std::max(globals::state->preExposure, 1e-6f);
+			display.postProcessAdaptationRange[0] = parameters.LuminanceRange.x;
+			display.postProcessAdaptationRange[1] = parameters.LuminanceRange.y;
 		}
 	}
 	return display;
@@ -2332,7 +2361,7 @@ void NeuralRendering::ReleaseFrameHold()
 void NeuralRendering::CaptureFinishedImageGuides()
 {
 	finishedImageGuidesReady = false;
-	if (!IsDLSSActive() || !settings.enabled || !IsPlacement(Placement::kFinishedImage))
+	if (!IsDLSSActive() || !settings.enabled || !IsPlacement(Placement::kFinishedImage) || !IsAvailable())
 		return;
 
 	auto& depth = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
@@ -2442,7 +2471,7 @@ Texture2D* NeuralRendering::EnsureFinishedImageTexture(const D3D11_TEXTURE2D_DES
 
 void NeuralRendering::ApplyFinishedImage(RE::RENDER_TARGET a_target)
 {
-	if (!loaded || !settings.enabled || idle || !IsPlacement(Placement::kFinishedImage))
+	if (!loaded || !settings.enabled || idle || !IsPlacement(Placement::kFinishedImage) || !IsAvailable())
 		return;
 	// Matches every pipeline pass's own DisableInMainLoadingMenu()-style guard - nothing should
 	// be editing the main menu background or a loading screen.

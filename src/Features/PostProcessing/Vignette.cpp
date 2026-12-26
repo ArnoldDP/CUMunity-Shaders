@@ -12,6 +12,7 @@
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Vignette::Settings,
 	FocalLength,
+	Anamorphism,
 	Power)
 
 void Vignette::DrawSettings()

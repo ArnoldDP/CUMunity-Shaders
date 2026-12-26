@@ -23,6 +23,15 @@ namespace
 	constexpr uint32_t kExcludedFlags = static_cast<uint32_t>(Flags::EyeShading) | static_cast<uint32_t>(Flags::WorldMap) |
 	                                    static_cast<uint32_t>(Flags::TruePbr) | static_cast<uint32_t>(Flags::FurShells) |
 	                                    static_cast<uint32_t>(Flags::FurShellsDepth);
+
+	// The iris and lid maths follow the human eye texture; beast races and creatures lay theirs out differently.
+	bool HasHumanEyes(const RE::BSGeometry& a_geometry)
+	{
+		const auto* reference = a_geometry.GetUserData();
+		const auto* actor = reference ? reference->As<RE::Actor>() : nullptr;
+		const auto* race = actor ? actor->GetRace() : nullptr;
+		return race && race->data.flags.any(RE::RACE_DATA::Flag::kFaceGenHead) && !race->HasKeywordString("IsBeastRace");
+	}
 }
 
 void EyeShading::Sanitize(Settings& a_settings)
@@ -45,10 +54,10 @@ void EyeShading::DrawSettings()
 	ImGui::SeparatorText(T(TKEY("cornea"), "Cornea"));
 	ImGui::SliderFloat(T(TKEY("cornea_roughness"), "Cornea Roughness"), &settings.CorneaRoughness, kCorneaRoughnessMin, kCorneaRoughnessMax, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("cornea_roughness_tooltip"), "Lower values give smaller, sharper highlights and clearer reflections."));
+		ImGui::Text("%s", T(TKEY("cornea_roughness_tooltip"), "Lower values give smaller, sharper highlights."));
 	ImGui::SliderFloat(T(TKEY("cornea_reflectance"), "Cornea Reflectance"), &settings.CorneaReflectance, 0.0f, kCorneaReflectanceMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("cornea_reflectance_tooltip"), "Scales the cornea's reflectance. 1.0 matches a real cornea."));
+		ImGui::Text("%s", T(TKEY("cornea_reflectance_tooltip"), "Scales the brightness of the highlights. 1.0 matches a real cornea."));
 
 	ImGui::SeparatorText(T(TKEY("iris"), "Iris"));
 	ImGui::SliderFloat(T(TKEY("iris_depth"), "Iris Depth"), &settings.IrisDepth, 0.0f, kIrisDepthMax, "%.3f", ImGuiSliderFlags_AlwaysClamp);
@@ -104,9 +113,9 @@ bool EyeShading::ShouldPrecompile(uint32_t a_descriptor) const
 	return IsEligible(a_descriptor) && SIE::ShaderCache::GetLightingTechnique(a_descriptor) == Techniques::Eye;
 }
 
-bool EyeShading::IsEyePass(uint32_t a_descriptor)
+bool EyeShading::IsEyePass(uint32_t a_descriptor, const RE::BSRenderPass* a_pass)
 {
-	if (SIE::ShaderCache::GetLightingTechnique(a_descriptor) == Techniques::Eye)
-		return true;
-	return (globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsEye)) != 0;
+	const bool eye = SIE::ShaderCache::GetLightingTechnique(a_descriptor) == Techniques::Eye ||
+	                 (globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsEye)) != 0;
+	return eye && a_pass && a_pass->geometry && HasHumanEyes(*a_pass->geometry);
 }

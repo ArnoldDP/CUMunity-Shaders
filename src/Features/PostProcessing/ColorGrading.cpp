@@ -93,7 +93,7 @@ namespace
 
 	bool IsSupportedLutExtension(const std::filesystem::path& path)
 	{
-		const auto ext = Util::ToLower(path.extension().string());
+		const auto ext = Util::ToLower(Util::PathHelpers::ToUtf8(path.extension()));
 		return ext == ".dds" || ext == ".png" || ext == ".bmp";
 	}
 
@@ -1447,6 +1447,7 @@ void ColorGrading::FinishDraw(const Texture2D& colorOutput)
 
 	const bool curveReadbackActive =
 		curveReadbackRequested &&
+		!settings.skipLUT &&
 		ImGui::GetCurrentContext() &&
 		curveReadbackRequestFrame >= static_cast<int64_t>(globals::state->frameCount) - 1;
 	if (!curveReadbackActive)
@@ -1509,26 +1510,22 @@ void ColorGrading::OutputTextures(const Texture2D& colorOutput)
 	auto device = globals::d3d::device;
 	auto context = globals::d3d::context;
 
-	DirectX::ScratchImage lutImage;
-	DirectX::ScratchImage colorImage;
+	const std::filesystem::path savePath = outputPath;
+	std::error_code ec;
+	std::filesystem::create_directories(savePath, ec);
 
-	if (texLUT->resource) {
-		DirectX::CaptureTexture(device, context, texLUT->resource.get(), lutImage);
-	}
+	const auto save = [&](ID3D11Resource* texture, const char* fileName) {
+		DirectX::ScratchImage image;
+		auto hr = DirectX::CaptureTexture(device, context, texture, image);
+		if (SUCCEEDED(hr))
+			hr = DirectX::SaveToDDSFile(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DirectX::DDS_FLAGS_NONE, (savePath / fileName).c_str());
+		if (FAILED(hr))
+			logger::error("[Color Grading] Could not save {} to {}: 0x{:08X}", fileName, outputPath, static_cast<uint32_t>(hr));
+	};
 
-	DirectX::CaptureTexture(device, context, colorOutput.resource.get(), colorImage);
-
-	if (std::filesystem::create_directories(outputPath)) {
-		logger::info("Missing pp directory created: {}", outputPath);
-	}
-
-	std::filesystem::path savePath = outputPath;
-
-	std::filesystem::path lutPath = savePath / "PP_ColorGrading_BakedLUT.dds";
-	std::filesystem::path colorPath = savePath / "PP_ColorGrading_ColorOutput.dds";
-
-	DX::ThrowIfFailed(SaveToDDSFile(lutImage.GetImages(), lutImage.GetImageCount(), lutImage.GetMetadata(), DirectX::DDS_FLAGS::DDS_FLAGS_NONE, lutPath.c_str()));
-	DX::ThrowIfFailed(SaveToDDSFile(colorImage.GetImages(), colorImage.GetImageCount(), colorImage.GetMetadata(), DirectX::DDS_FLAGS::DDS_FLAGS_NONE, colorPath.c_str()));
+	if (texLUT && texLUT->resource)
+		save(texLUT->resource.get(), "PP_ColorGrading_BakedLUT.dds");
+	save(colorOutput.resource.get(), "PP_ColorGrading_ColorOutput.dds");
 }
 
 void ColorGrading::CollectPresetFiles(const json& a_settings, std::map<std::string, std::filesystem::path>& a_files) const
@@ -1606,6 +1603,12 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 	const auto scenePackIds = catalog.GetEnabledScenePackIds();
 
 	auto& entry = lutCache[normalized];
+	// Called every frame: resolving and stat-ing the file each time costs ~0.75 ms under a virtual file system.
+	const auto now = std::chrono::steady_clock::now();
+	if (entry.attempted && now < entry.nextSourceCheck && entry.attemptedPackId == activePackId && entry.attemptedScenePackIds == scenePackIds)
+		return &entry;
+	entry.nextSourceCheck = now + std::chrono::seconds(1);
+
 	const auto resolved = ResolveLutFilePath(normalized);
 
 	std::error_code ec;
@@ -1635,7 +1638,7 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 	if (!IsSupportedLutExtension(resolved)) {
 		entry.error = I18n::GetSingleton()->Format(
 			TKEY("lut_invalid_extension"),
-			{ { "extension", resolved.extension().string() } },
+			{ { "extension", Util::PathHelpers::ToUtf8(resolved.extension()) } },
 			"Invalid extension: {extension}. Only DDS, PNG and BMP are supported.");
 		entry.attempted = true;
 		return &entry;
@@ -1654,7 +1657,7 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 	entry.attempted = true;
 
 	DirectX::ScratchImage loaded;
-	const auto ext = Util::ToLower(resolved.extension().string());
+	const auto ext = Util::ToLower(Util::PathHelpers::ToUtf8(resolved.extension()));
 	HRESULT hr = E_FAIL;
 	if (ext == ".dds")
 		hr = DirectX::LoadFromDDSFile(resolved.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, loaded);
@@ -1694,7 +1697,7 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 		}
 
 		entry.texture = eastl::make_unique<Texture3D>(reinterpret_cast<ID3D11Texture3D*>(rawResource));
-		Util::SetResourceName(entry.texture->resource.get(), std::format("ColorGrading::LUT3D::{}", normalized).c_str());
+		Util::SetResourceName(entry.texture->resource.get(), "ColorGrading::LUT3D::%s", normalized.c_str());
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 		srvDesc.Format = DirectX::MakeLinear(entry.texture->desc.Format);
@@ -1702,7 +1705,7 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 		srvDesc.Texture3D.MostDetailedMip = 0;
 		srvDesc.Texture3D.MipLevels = 1;
 		entry.texture->CreateSRV(srvDesc);
-		Util::SetResourceName(entry.texture->srv.get(), std::format("ColorGrading::LUT3D::{} SRV", normalized).c_str());
+		Util::SetResourceName(entry.texture->srv.get(), "ColorGrading::LUT3D::%s SRV", normalized.c_str());
 
 		entry.width = static_cast<uint32_t>(srcMeta.width);
 		entry.height = static_cast<uint32_t>(srcMeta.height);
@@ -1786,7 +1789,7 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 		}
 
 		entry.texture = eastl::make_unique<Texture3D>(rawTex);
-		Util::SetResourceName(entry.texture->resource.get(), std::format("ColorGrading::LUT2DAs3D::{}", normalized).c_str());
+		Util::SetResourceName(entry.texture->resource.get(), "ColorGrading::LUT2DAs3D::%s", normalized.c_str());
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 		srvDesc.Format = kVolumeFormat;
@@ -1794,7 +1797,7 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 		srvDesc.Texture3D.MostDetailedMip = 0;
 		srvDesc.Texture3D.MipLevels = 1;
 		entry.texture->CreateSRV(srvDesc);
-		Util::SetResourceName(entry.texture->srv.get(), std::format("ColorGrading::LUT2DAs3D::{} SRV", normalized).c_str());
+		Util::SetResourceName(entry.texture->srv.get(), "ColorGrading::LUT2DAs3D::%s SRV", normalized.c_str());
 
 		entry.width = dimX;
 		entry.height = dimY;

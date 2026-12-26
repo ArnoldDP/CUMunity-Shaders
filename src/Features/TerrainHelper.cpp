@@ -202,6 +202,16 @@ ID3D11ShaderResourceView* TerrainHelper::GetDisplacementSRV(uint32_t layer) cons
 	return layer < THExtendedRendererState::NumPSTextures ? thExtendedRendererState.PSTexture[layer] : nullptr;
 }
 
+RE::BGSTextureSet* TerrainHelper::GetDisplacementSet(const RE::TESLandTexture* landTexture) const
+{
+	if (!loaded || !enabled || landTexture == nullptr)
+		return nullptr;
+	// The engine's default land texture is not a form; TerrainHelper.esp brings its set.
+	auto* textureSet = Util::ResolveSeasonalSwap(landTexture->formID != 0 ? landTexture->textureSet : defaultLandTexture);
+	const char* path = textureSet != nullptr ? textureSet->GetTexturePath(static_cast<RE::BSTextureSet::Texture>(3)) : nullptr;
+	return path != nullptr && *path != '\0' ? textureSet : nullptr;
+}
+
 void TerrainHelper::SetShaderResources(ID3D11DeviceContext* a_context)
 {
 	uint32_t mask = thExtendedRendererState.PSResourceModifiedBits;

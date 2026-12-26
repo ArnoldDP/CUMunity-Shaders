@@ -33,7 +33,8 @@ namespace PostProcessingPresets
 	 * The finishing LUT samples the same display-linear 0..1 signal the old effect did. A finishingLut
 	 * that already holds states wins and the old block is only dropped.
 	 * @param document Post Processing settings, a Baseline file or a scene-layer file.
+	 * @param enabledIfMissing Whether a block without "enabled" was on: true in pack files, false in user settings.
 	 * @return Whether the document held an old "LUT" block.
 	 */
-	bool MigrateLegacyLut(nlohmann::json& document);
+	bool MigrateLegacyLut(nlohmann::json& document, bool enabledIfMissing = true);
 }

@@ -92,6 +92,8 @@ namespace NeuralRenderingNGX
 
 	private:
 		static constexpr std::size_t kCommandContextCount = 3;
+		/// CPU wait budget. A wait that runs out stops Neural Rendering, so it must outlast paging and rebuild hitches.
+		static constexpr std::uint32_t kFenceTimeoutMs = 2000;
 
 		struct CommandContext
 		{
@@ -101,8 +103,7 @@ namespace NeuralRenderingNGX
 		};
 
 		bool RecordFailure(HRESULT result);
-		/// @param timeoutMs CPU wait budget; rebuilds allow longer waits than per-frame backpressure.
-		bool WaitForFence(std::uint64_t value, std::uint32_t timeoutMs = 250);
+		bool WaitForFence(std::uint64_t value);
 
 		Microsoft::WRL::ComPtr<ID3D11Device5> device11_;
 		Microsoft::WRL::ComPtr<ID3D11DeviceContext4> context11_;

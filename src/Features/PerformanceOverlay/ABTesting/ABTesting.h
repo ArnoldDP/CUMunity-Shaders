@@ -49,6 +49,9 @@ public:
 	 */
 	void Disable();
 
+	/** @brief Ends a running test and restores the TEST configuration, plus any edits made while it ran. */
+	void Stop();
+
 	/**
 	 * @brief Per-frame update that handles timed variant swapping.
 	 *

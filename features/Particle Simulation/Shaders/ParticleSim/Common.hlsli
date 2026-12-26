@@ -76,6 +76,7 @@ namespace ParticleSim
 	static const uint FrameFlagWBOIT = 1u << 6;
 	static const uint FrameFlagSolidPass = 1u << 7;
 	static const uint FrameFlagFrontPass = 1u << 8;
+	static const uint FrameFlagSmokeLightPass = 1u << 9;
 
 	static const uint EventFlagLanding = 1u << 0;
 	static const uint EventFlagWade = 1u << 1;
@@ -142,18 +143,22 @@ namespace ParticleSim
 		float HalfDepth;
 		float Shade;
 		uint Kind;
-		float3 Pad;
+		uint LightRow;
+		float RoofZ;
+		float Pad;
 	};
 
 	static const uint MaxSmokeOccluders = 480;
-	static const float SmokeSheetAlpha = 0.6;
+	// Mean density at the middle of a puff from ShadeFireSmoke's noise.
+	static const float SmokeCoreDensity = 0.89;
 
 	struct SmokeOccluder
 	{
 		float3 Position;
 		float Radius;
 		float Opacity;
-		float3 Pad;
+		float RoofZ;
+		float2 Pad;
 	};
 
 	static const uint MaxMovers = 16;

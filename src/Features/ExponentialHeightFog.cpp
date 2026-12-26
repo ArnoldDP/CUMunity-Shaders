@@ -1262,6 +1262,12 @@ void ExponentialHeightFog::Prepass()
 	if (globals::state->isMapMenuOpen)
 		return;
 
+	// The shared volume usually takes over, so don't hold up the frame for seconds to compile this one's shaders.
+	if (globals::features::viewAtmosphere.IsCompiling() && !lightScatteringCS) {
+		ReleaseVolumetricResources();
+		return;
+	}
+
 	const auto cameraData = Util::GetCameraData();
 	const float volumeStart = FollowsVanillaFog() ? 0.0f : std::max(settings.volumetricFogStartDistance, 0.0f);
 	if (quality.localRange <= std::max(cameraData.y, volumeStart) + 10.0f) {

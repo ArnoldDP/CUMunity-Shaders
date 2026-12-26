@@ -327,11 +327,7 @@ VS_OUTPUT main(VS_INPUT input
 
 	float4 viewPos = mul(ViewProj, worldPosition);
 #	else  // !SKINNED
-#		if defined(TREE_WIND_VS)
 	precise float4 previousWorldPosition = float4(mul(geometryPreviousWorld, previousInputPosition), 1);
-#		else
-	precise float4 previousWorldPosition = float4(mul(geometryPreviousWorld, inputPosition), 1);
-#		endif
 	precise float4 worldPosition = float4(mul(geometryWorld, inputPosition), 1);
 	precise float4x4 world4x4 = float4x4(geometryWorld[0], geometryWorld[1], geometryWorld[2], float4(0, 0, 0, 1));
 #	if defined(TREE_INSTANCING)
@@ -357,6 +353,8 @@ VS_OUTPUT main(VS_INPUT input
 #	if defined(LODLANDNOISE) || defined(LODLANDSCAPE)
 	float lodDepthBias = min(1, 1e-4 * max(0, FrameBuffer::ToStandardClipZ(viewPos, reverseProjection) - 70000)) * 0.5;
 	vsout.Position = FrameBuffer::OffsetClipDepth(vsout.Position, lodDepthBias, reverseProjection);
+#	elif defined(REVERSE_Z)
+	vsout.Position = Permutation::OffsetDecalDepth(vsout.Position);
 #	endif
 
 	float2 uv = input.TexCoord0.xy * TexcoordOffset.zw + TexcoordOffset.xy;
@@ -1053,7 +1051,7 @@ float3 GetWorldMapBaseColor(float3 sampledBaseColor, float3 workingBaseColor, fl
 #		include "WaterEffects/WaterCaustics.hlsli"
 #	endif
 
-#	if defined(EYE)
+#	if defined(EYE) || defined(EYE_SHADING)
 #		undef WETNESS_EFFECTS
 #	endif
 
@@ -1159,10 +1157,20 @@ bool HasSpecular()
 
 bool IsEyeMaterial()
 {
-#	if defined(EYE)
+#	if defined(EYE) || defined(EYE_SHADING)
 	return true;
 #	else
 	return (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0;
+#	endif
+}
+
+// Lashes, brows and Argonian brow feathers share the eye's flag but take soft light and menu ambient like hair.
+bool IsEyeball()
+{
+#	if defined(HAIR)
+	return false;
+#	else
+	return IsEyeMaterial();
 #	endif
 }
 
@@ -1171,18 +1179,18 @@ bool HasSoftLighting()
 #	if defined(SSS) && defined(SKIN) && defined(DEFERRED)
 	return false;
 #	else
-	return !IsEyeMaterial() && HasLightingFlag(Permutation::LightingFlags::SoftLighting);
+	return !IsEyeball() && HasLightingFlag(Permutation::LightingFlags::SoftLighting);
 #	endif
 }
 
 bool HasRimLighting()
 {
-	return !IsEyeMaterial() && HasLightingFlag(Permutation::LightingFlags::RimLighting);
+	return !IsEyeball() && HasLightingFlag(Permutation::LightingFlags::RimLighting);
 }
 
 bool HasBackLighting()
 {
-	return !IsEyeMaterial() && HasLightingFlag(Permutation::LightingFlags::BackLighting);
+	return !IsEyeball() && HasLightingFlag(Permutation::LightingFlags::BackLighting);
 }
 
 bool UseSkylightingShadowVisibility()
@@ -1192,7 +1200,7 @@ bool UseSkylightingShadowVisibility()
 	if (PBR::IsFoliageMaterial(PBRFlags) && (PBRFlags & PBR::Flags::Subsurface) != 0)
 		return true;
 #		endif
-	return !IsEyeMaterial() && HasLightingFlag(Permutation::LightingFlags::SoftLighting | Permutation::LightingFlags::RimLighting | Permutation::LightingFlags::BackLighting);
+	return !IsEyeball() && HasLightingFlag(Permutation::LightingFlags::SoftLighting | Permutation::LightingFlags::RimLighting | Permutation::LightingFlags::BackLighting);
 #	else
 	return false;
 #	endif
@@ -1207,6 +1215,66 @@ bool UseSkylightingShadowVisibility()
 #		include "SnowCover/SnowCover.hlsli"
 #		define ICE_COVER_LAND_ONLY
 #		include "IceCover/IceCover.hlsli"
+#	endif
+
+#	if defined(WETNESS_EFFECTS)
+/** @brief Whether rain follows the model instead of the world, so it does not slide over animated meshes. */
+bool IsWetnessAttachedToModel()
+{
+#		if defined(LANDSCAPE)
+	return false;
+#		else
+	return (Permutation::VertexShaderDescriptor & Permutation::LightingFlags::Skinned) != 0 || ((Permutation::VertexShaderDescriptor >> 24) & 0x3F) == Permutation::LightingTechnique::TreeAnim;
+#		endif
+}
+
+/** @brief Whether splashes likely cover the rain flow, from a cheaper occlusion estimate than the lighting uses. */
+bool IsWallRainHidden(float3 worldPosition, float3 vertexNormal)
+{
+#		if defined(SKIN) || defined(HAIR)
+	return false;
+#		else
+	bool hidden = WetnessEffects::GetSplashCoverage(vertexNormal, 1.0) >= 1.0;
+#			if defined(SKYLIGHTING)
+	const float occlusionMargin = 0.25;
+	[branch] if (hidden)
+	{
+		float occlusion = SphericalHarmonics::Unproject(Skylighting::SampleNoBias(worldPosition), float3(0, 0, 1));
+		hidden = occlusion >= WetnessEffects::SPLASH_OCCLUSION_CUTOFF + occlusionMargin;
+	}
+#			endif
+	return hidden;
+#		endif
+}
+
+/**
+ * @brief Evaluates the surface rain flow, empty where it cannot show.
+ *
+ * Call it where few values are live: its registers add to the caller's for every pixel, raining or not.
+ */
+WetnessEffects::WallRainState EvaluateWallRain(PS_INPUT input, float3 vertexNormal, bool inWorld, float nearFactor, float2 parallaxOffset)
+{
+	WetnessEffects::WallRainState rainFlow = (WetnessEffects::WallRainState)0;
+#		if defined(WETNESS_RAIN_FLOW)
+	const bool attachToModel = IsWetnessAttachedToModel();
+	// Derivatives are undefined next to pixels that skip the branch below, so take them before it.
+	// Differentiate before adding the camera offset to preserve nearby detail far from the origin.
+	float3 positionDx = ddx(input.WorldPosition.xyz);
+	float3 positionDy = ddy(input.WorldPosition.xyz);
+	float3 rainPositionDx = attachToModel ? ddx(input.ModelPosition.xyz) : positionDx;
+	float3 rainPositionDy = attachToModel ? ddy(input.ModelPosition.xyz) : positionDy;
+	[branch] if (WetnessEffects::GetWallRainFlowBlend(input.WorldPosition.xyz, vertexNormal, inWorld, nearFactor) > 0.0)
+	{
+		float3 rainPosition = attachToModel ? input.ModelPosition.xyz : input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
+		rainPosition += rainPositionDx * parallaxOffset.x + rainPositionDy * parallaxOffset.y;
+		[branch] if (!IsWallRainHidden(input.WorldPosition.xyz, vertexNormal))
+		{
+			rainFlow = WetnessEffects::GetWallRainState(rainPosition, normalize(vertexNormal), positionDx, positionDy, rainPositionDx, rainPositionDy, attachToModel);
+		}
+	}
+#		endif
+	return rainFlow;
+}
 #	endif
 
 #	if defined(CS_HAIR_SHADING)
@@ -1391,21 +1459,30 @@ LandscapeBlend BlendLandscapeLayers(PS_INPUT input, float2 uv, bool landscapeSea
 #		endif  // !EM_TERRAIN_VT_LAND
 #	endif      // LANDSCAPE
 
-#	if defined(LANDSCAPE) && defined(EMAT)
-/// Height-sharpened landscape layer weights at `coords` (sum 1), from the engine layers of `input`, and
-/// the raw blended height there at HeightScale 1 (TruePBR layer scales kept) and full height blending:
-/// what the terrain virtual texture's height layer stores and what GetParallaxCoords blends near the camera.
-/// @param mipLevels Shared mip of the six layers (ExtendedMaterials::InitializeTerrainMipLevels).
-float LandscapeHeightWeights(PS_INPUT input, float2 coords, float mipLevels[6], StochasticOffsets sharedOffset, out float weights[6])
+#	if defined(LANDSCAPE) && defined(EMAT) && defined(EM_VT_BAKE)
+/// Height of borrowed layer `layer`, sampled as SampleTerrainHeights samples the engine's.
+float BorrowedLayerHeight(uint layer, Texture2D<float4> colorTexture, Texture2D<float4> displacementTexture, float weight, float2 coords, float mipLevel, StochasticOffsets sharedOffset)
 {
-	float4 w1 = input.LandBlendWeights1;
-	float2 w2 = input.LandBlendWeights2.xy;
-	const float totalWeight = dot(w1, 1.0) + w2.x + w2.y;
-	if (totalWeight > 0.0) {
-		w1 /= totalWeight;
-		w2 /= totalWeight;
+	float height = 0.0;
+	[branch] if (weight > 0.01)
+	{
+		[branch] if (LandscapeSeams::HasFlag(LandscapeSeams::FlagDisplacement, layer))
+		{
+			height = (ExtendedMaterials::TerrainParallaxTexSample(displacementTexture, coords, mipLevel, sharedOffset, layer).x - 0.5) * LandscapeSeams::Data.PBRParams[layer].y;
+		}
+#		if !defined(TRUE_PBR)
+		else
+		{
+			height = ExtendedMaterials::TerrainColorHeight(colorTexture, coords, mipLevel, sharedOffset, layer) - 0.5;
+		}
+#		endif
 	}
+	return height;
+}
 
+/// Blended landscape height at HeightScale 1; height blending also sharpens the weights (sum 1, the two borrowed layers last).
+float BlendLandscapeHeights(float2 world, float2 coords, float mipLevels[6], StochasticOffsets sharedOffset, inout float4 w1, inout float4 w2)
+{
 	DisplacementParams params[6];
 	[unroll] for (uint i = 0; i < 6; i++)
 	{
@@ -1423,17 +1500,26 @@ float LandscapeHeightWeights(PS_INPUT input, float2 coords, float mipLevels[6], 
 	params[5].HeightScale = LandscapeTexture6PBRParams.y;
 #		endif
 
-	const float blendFactor = SharedData::extendedMaterialSettings.EnableHeightBlending ? 1.0 : 0.0;
-	if (SharedData::extendedMaterialSettings.EnableHeightBlending)
-		ExtendedMaterials::BreakUpTerrainWeights(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, w1, w2);
-	w1 = lerp(w1, smoothstep(0, 1, w1), blendFactor);
-	w2 = lerp(w2, smoothstep(0, 1, w2), blendFactor);
-	const ExtendedMaterials::TerrainHeightBlend blend = ExtendedMaterials::PrepareTerrainHeightBlend(blendFactor, w1, w2, params);
-	return ExtendedMaterials::GetTerrainHeightPrepared(0.0, input, coords, mipLevels, params, blend, w1, w2, sharedOffset, weights);
-}
-#	endif
+	const bool heightBlend = SharedData::extendedMaterialSettings.EnableHeightBlending;
+	if (heightBlend)
+		ExtendedMaterials::ShapeTerrainWeights(world, Permutation::HeightPyramidSlices, w1, w2);
 
-#	if defined(LANDSCAPE) && defined(EMAT) && defined(EM_VT_BAKE)
+	float engineHeights[6];
+	ExtendedMaterials::SampleTerrainHeights(coords, mipLevels, params, 0.0, w1, w2.xy, sharedOffset, engineHeights);
+	float heights[EM_TERRAIN_LAYERS];
+	[unroll] for (uint j = 0; j < 6; j++)
+		heights[j] = engineHeights[j];
+	heights[6] = BorrowedLayerHeight(0, LandscapeSeams::Color0, LandscapeSeams::Displacement0, w2.z, coords, mipLevels[0], sharedOffset);
+	heights[7] = BorrowedLayerHeight(1, LandscapeSeams::Color1, LandscapeSeams::Displacement1, w2.w, coords, mipLevels[0], sharedOffset);
+
+	float height;
+	if (heightBlend)
+		height = ExtendedMaterials::SharpenTerrainLayers(heights, w1, w2);
+	else
+		height = dot(w1, float4(heights[0], heights[1], heights[2], heights[3])) + dot(w2, float4(heights[4], heights[5], heights[6], heights[7]));
+	return height;
+}
+
 struct VTBakeOutput
 {
 	float4 Albedo: SV_Target0;
@@ -1451,21 +1537,19 @@ struct VTBakeOutput
 /// diffuse do; shading keeps only the vertex brightness where the page shows.
 VTBakeOutput TerrainVTBakePS(PS_INPUT input)
 {
+	const float2 world = input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy;
 	const bool landscapeSeams = LandscapeSeams::IsActive();
 	[branch] if (landscapeSeams)
 	{
-		LandscapeSeams::Load(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, input.LandBlendWeights1, input.LandBlendWeights2);
+		LandscapeSeams::Load(world, input.LandBlendWeights1, input.LandBlendWeights2);
 	}
 
-	float totalWeight = dot(input.LandBlendWeights1, 1.0) + input.LandBlendWeights2.x + input.LandBlendWeights2.y;
-	if (landscapeSeams) {
-		totalWeight += dot(LandscapeSeams::ExtraWeights, 1.0);
-		if (totalWeight > 0.0)
-			LandscapeSeams::ExtraWeights /= totalWeight;
-	}
+	float4 w1 = input.LandBlendWeights1;
+	float4 w2 = float4(input.LandBlendWeights2.xy, LandscapeSeams::ExtraWeights);
+	const float totalWeight = dot(w1, 1.0) + dot(w2, 1.0);
 	if (totalWeight > 0.0) {
-		input.LandBlendWeights1 /= totalWeight;
-		input.LandBlendWeights2.xy /= totalWeight;
+		w1 /= totalWeight;
+		w2 /= totalWeight;
 	}
 
 	const float2 uv = input.TexCoord0.xy;
@@ -1473,23 +1557,19 @@ VTBakeOutput TerrainVTBakePS(PS_INPUT input)
 	float maxTexDim;
 	ExtendedMaterials::InitializeTerrainMipLevels(uv, mipLevels, maxTexDim);
 #		if defined(TERRAIN_VARIATION)
-	StochasticOffsets sharedOffset = ComputeStochasticOffsets(input.TexCoord0.zw, input.Position.xy);
+	StochasticOffsets sharedOffset = ComputeStochasticOffsets(world, input.Position.xy);
 #		else
 	StochasticOffsets sharedOffset = (StochasticOffsets)0;
 #		endif
 
-	// Height blending covers only the engine layers; they keep their share beside the borrowed ones.
 	float height = 0.0;
 	[branch] if (LANDSCAPE_PARALLAX_ENABLED)
 	{
-		float weights[6];
-		height = LandscapeHeightWeights(input, uv, mipLevels, sharedOffset, weights);
-		if (SharedData::extendedMaterialSettings.EnableHeightBlending) {
-			const float engineShare = dot(input.LandBlendWeights1, 1.0) + input.LandBlendWeights2.x + input.LandBlendWeights2.y;
-			input.LandBlendWeights1 = float4(weights[0], weights[1], weights[2], weights[3]) * engineShare;
-			input.LandBlendWeights2.xy = float2(weights[4], weights[5]) * engineShare;
-		}
+		height = BlendLandscapeHeights(world, uv, mipLevels, sharedOffset, w1, w2);
 	}
+	input.LandBlendWeights1 = w1;
+	input.LandBlendWeights2.xy = w2.xy;
+	LandscapeSeams::ExtraWeights = w2.zw;
 
 	const LandscapeBlend blend = BlendLandscapeLayers(input, uv, landscapeSeams LANDSCAPE_OFFSET_ARG);
 
@@ -1566,6 +1646,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const bool inWorld = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld);
 #	endif
 	const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
+
+	const float3 worldEyePosition = SharedData::GetWorldEyePosition();
 
 	float nearFactor = smoothstep(4096.0 * 2.5, 0.0, viewPosition.z);
 
@@ -1728,7 +1810,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(LANDSCAPE)
 #		if defined(TERRAIN_VARIATION) || defined(EMAT)
 #			if defined(TERRAIN_VARIATION)
-	StochasticOffsets sharedOffset = ComputeStochasticOffsets(input.TexCoord0.zw, input.Position.xy);
+	StochasticOffsets sharedOffset = ComputeStochasticOffsets(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, input.Position.xy);
 #			else
 	StochasticOffsets sharedOffset = (StochasticOffsets)0;
 #			endif
@@ -1980,8 +2062,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 
 #			if !defined(EM_TERRAIN_VT_LAND)  // the virtual texture bakes the broken-up weights per page
-		if (SharedData::extendedMaterialSettings.EnableHeightBlending)
-			ExtendedMaterials::BreakUpTerrainWeights(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, input.LandBlendWeights1, input.LandBlendWeights2.xy);
+		if (SharedData::extendedMaterialSettings.EnableHeightBlending) {
+			float4 w2 = float4(input.LandBlendWeights2.xy, LandscapeSeams::ExtraWeights);
+			ExtendedMaterials::BreakUpTerrainWeights(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, Permutation::HeightPyramidSlices, input.LandBlendWeights1, w2);
+			input.LandBlendWeights2.xy = w2.xy;
+			LandscapeSeams::ExtraWeights = w2.zw;
+		}
 #			endif
 		float weights[6];
 		weights[0] = input.LandBlendWeights1.x;
@@ -2040,6 +2126,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 	wetnessParallaxOffset = WetnessEffects::GetParallaxSampleOffset(uv - uvOriginal, uvOriginal_ddx, uvOriginal_ddy, parallaxSurfaceHeight.y);
 #		endif
+#		if !defined(MODELSPACENORMALS) && !defined(LANDSCAPE)
+	WetnessEffects::WallRainState wetnessRainFlow = EvaluateWallRain(input, vertexNormal, inWorld, nearFactor, wetnessParallaxOffset);
+#		endif
 #	endif
 
 #	if defined(SPARKLE)
@@ -2048,8 +2137,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	diffuseUv = uv;
 #	endif  // SPARKLE
 
-#	if defined(EYE_SHADING) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
-	diffuseUv = EyeShading::GetIrisUV(diffuseUv, viewDirection, tbnTr);
+#	if defined(EYE_SHADING) && !defined(MODELSPACENORMALS)
+	diffuseUv = EyeShading::GetIrisUV(diffuseUv, viewDirection, tbnTr, TexNormalSampler.Sample(SampNormalSampler, uv).w);
 #	endif
 
 	float4 baseColor = 0;
@@ -2580,7 +2669,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			else
 		float2 wetUV = uv * skinData.skinDetailParams.y;
 #			endif
-		float2 dynamicWet = Skin::GetWetness(input.WorldPosition.z + FrameBuffer::CameraPosAdjust.z, worldNormal.xyz);
+		float2 dynamicWet = Skin::GetWetness(input.WorldPosition.z + worldEyePosition.z, worldNormal.xyz);
 		skinWetness = Skin::PerlinNoise(wetUV, skinData.wetParams.x, skinData.wetParams.y, skinData.wetParams.z, clamp(dynamicWet.x + dynamicWet.y + skinData.skinParams2.y, 0.f, 2.f)) * skinWetMask * skinData.physicalParams.w;
 		float3 heightWetNormal = CalculateNormalFromHeight(skinWetness, skinData.wetParams.w * 0.0005, uv);
 #		endif
@@ -2809,12 +2898,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const float2 groundFold = -surfaceNormal.xy / (1.0 + saturate(surfaceNormal.z));
 	const float2 groundDX = ddx(input.WorldPosition.xy) + groundFold * ddx(input.WorldPosition.z);
 	const float2 groundDY = ddy(input.WorldPosition.xy) + groundFold * ddy(input.WorldPosition.z);
-	[branch] if (SharedData::terrainBlendingSettings.Enabled && (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::TerrainNoBlend) == 0)
+	// Menu models are not placed in the world, so CameraPosAdjust gives them no absolute position to find the ground with.
+	[branch] if ((inWorld || inReflection) && SharedData::terrainBlendingSettings.Enabled && (Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::TerrainNoBlend) == 0)
 	{
 		const float3 absolutePosition = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
 		float groundZ;
 		float3 groundNormal;
-		[branch] if (LodTerrainElevation(absolutePosition.xy, groundZ, groundNormal))
+		[branch] if (!LodTerrainHidden(absolutePosition.xy) && LodTerrainElevation(absolutePosition.xy, groundZ, groundNormal))
 		{
 			// A face parallel to the ground meets it along its edges, not across its area: measured by height, a full
 			// band would cover a flat rock lying on the ground, so faces within ~8 degrees of the ground get a quarter of
@@ -2919,6 +3009,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		glossiness = waterfall.glossiness;
 		shininess = waterfall.shininess;
 	}
+#	endif
+
+	// Landscape waits until its layers are blended: their weights and mips are live before that.
+#	if defined(WETNESS_EFFECTS) && (defined(MODELSPACENORMALS) || defined(LANDSCAPE))
+	WetnessEffects::WallRainState wetnessRainFlow = EvaluateWallRain(input, vertexNormal, inWorld, nearFactor, wetnessParallaxOffset);
 #	endif
 
 	float3 screenSpaceNormal = normalize(FrameBuffer::WorldToView(worldNormal, false));
@@ -3090,6 +3185,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const float lodPbrRoughness = clamp(lodPbrRmaos.x, 0.04, 1.0);
 	material.F0 = lodPbrF0 * lodPbrWeight;
 	material.Roughness = lerp(1.0, lodPbrRoughness, lodPbrWeight);
+	material.AO = lerp(1.0, lodPbrRmaos.z, lodPbrWeight);
 #		else
 	material.SpecularColor = hasSpecular ? SpecularColor.xyz : 0;
 #			if defined(PHYSICAL_WATER_FALLS)
@@ -3102,12 +3198,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	material.backLightColor = ColorManagement::TextureToWorking(backLightColor.xyz);
 
 #		if defined(VANILLA_FRESNEL)
-	const bool enableVanillaFresnel = SharedData::vanillaFresnelSettings.Enable;
-	const bool isEyeMaterial = IsEyeMaterial();
-	const bool vanillaFresnelEye = enableVanillaFresnel && isEyeMaterial && SharedData::vanillaFresnelSettings.EnableEyeSpecialHandling;
+	// The conversion would turn the whole eye, lashes included, into a mirror.
+	const bool enableVanillaFresnel = SharedData::vanillaFresnelSettings.Enable && !IsEyeMaterial();
 	bool vanillaFresnelRoughness = false;
 	material.F0 = enableVanillaFresnel ? SharedData::vanillaFresnelSettings.MinF0 : 0.0;
-	if (hasSpecular && enableVanillaFresnel && !isEyeMaterial) {
+	if (hasSpecular && enableVanillaFresnel) {
 		material.F0 = saturate(glossiness * material.SpecularColor / Math::PI);
 		float roughnessFromSpecular = (1.0 - glossiness) * (1.0 - glossiness);
 		float roughnessFromShininess = ShininessToRoughness(material.Shininess);
@@ -3115,11 +3210,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		vanillaFresnelRoughness = true;
 	}
 	material.F0 = max((enableVanillaFresnel ? SharedData::vanillaFresnelSettings.MinF0 : 0.0), material.F0 * SharedData::vanillaFresnelSettings.BaseF0Multiplier);
-	if (vanillaFresnelEye) {
-		material.F0 = 0.027;
-		material.Roughness = 0.1;
-		vanillaFresnelRoughness = true;
-	}
 #			if defined(EM_LOD_TERRAIN)
 	// TruePBR pages keep their own F0 and roughness, as TruePBR land skips this conversion.
 	material.F0 = lerp(material.F0, lodPbrF0, lodPbrWeight);
@@ -3298,7 +3388,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					} else {
 #				endif
 						material.Roughness = lerp(originRoughness, material.Roughness, envMask);
-						if (!isEyeMaterial && !usingDynamicCubemap) {
+						if (!usingDynamicCubemap) {
 							material.F0 = saturate(material.F0 + envMask * Color::UndoEnbColorPow(material.BaseColor));
 							material.BaseColor = lerp(material.BaseColor, 0, envMask);
 						}
@@ -3335,20 +3425,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(CS_HAIR_SHADING)
 	vanillaFresnelRoughness = vanillaFresnelRoughness && !SharedData::hairSpecularSettings.Enabled;
 #		endif
-	if (vanillaFresnelRoughness) {
-		if (vanillaFresnelEye) {
-			material.F0 = 0.027;
-			material.Roughness = 0.1;
-		}
+	if (vanillaFresnelRoughness)
 		material.Roughness = clamp(material.Roughness * SharedData::vanillaFresnelSettings.RoughnessMultiplier, 0.04, 1.0);
-	}
 #	endif
 
 #	if defined(EYE_SHADING)
 	EyeShading::ApplyCornea(material);
-#		if defined(DYNAMIC_CUBEMAPS)
-	envColor = 0.0;
-#		endif
 #	endif
 
 	{
@@ -3367,6 +3449,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			material.Roughness = FilterSpecularRoughness(material.Roughness, specularAAKernel);
 #	if defined(TRUE_PBR)
 			material.CoatRoughness = FilterSpecularRoughness(material.CoatRoughness, specularAAKernel);
+#	elif defined(EYE_SHADING)
+			material.CorneaRoughness = FilterSpecularRoughness(material.CorneaRoughness, specularAAKernel);
 #	else
 			const float filteredShininess = FilterSpecularShininess(material.Shininess, specularAAKernel);
 			material.Glossiness *= (filteredShininess + 2.0) / (material.Shininess + 2.0);
@@ -3607,7 +3691,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #		if defined(CS_SKIN) && !defined(SKIN)
 	if (skinEnabled) {
-		float2 dynamicWetness = Skin::GetWetness(input.WorldPosition.z + FrameBuffer::CameraPosAdjust.z, worldNormal.xyz);
+		float2 dynamicWetness = Skin::GetWetness(input.WorldPosition.z + worldEyePosition.z, worldNormal.xyz);
 #			if defined(TRUE_PBR)
 		dynamicWetness.x = lerp(dynamicWetness.x, 0.0f, material.Metallic);
 #			endif
@@ -3624,13 +3708,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (!wetnessSkinned)
 		rainWetnessAdd = max(rainWetnessAdd, SnowCover::FireMeltWetness * SnowCover::FireMeltWetnessScale);
 #		endif
-	bool attachWetnessToModel = wetnessSkinned || ((Permutation::VertexShaderDescriptor >> 24) & 0x3F) == Permutation::LightingTechnique::TreeAnim;
 #		if defined(DEFERRED)
 	float3 wetnessRipplePosition = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
 #		else
 	float3 wetnessRipplePosition = !FrameBuffer::FrameParams.y ? input.ModelPosition.xyz : input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz;
 #		endif
-	if (attachWetnessToModel)
+	if (IsWetnessAttachedToModel())
 		wetnessRipplePosition = input.ModelPosition.xyz;
 #		if defined(SKINNED) || defined(SKIN)
 	static const bool enableWetnessPuddleEffects = false;
@@ -3649,7 +3732,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (skinEnabled && skinWetness > 0.0f)
 		wetnessBaseNormal = skinWetNormal;
 #		endif
-	WetnessEffects::SurfaceWetnessState wetnessState = WetnessEffects::GetSurfaceWetnessState(input.WorldPosition.xyz, wetnessRipplePosition, wetnessPuddlePosition, wetnessBaseNormal, vertexNormal.xyz, waterHeight, wetnessOcclusion, nearFactor, rainWetnessOverride, rainWetnessAdd, enableWetnessPuddleEffects, enableWetnessRainFlowEffects, attachWetnessToModel, wetnessParallaxOffset, parallaxSurfaceHeight);
+	WetnessEffects::SurfaceWetnessState wetnessState = WetnessEffects::GetSurfaceWetnessState(input.WorldPosition.xyz, wetnessRipplePosition, wetnessPuddlePosition, wetnessBaseNormal, vertexNormal.xyz, waterHeight, wetnessOcclusion, nearFactor, rainWetnessOverride, rainWetnessAdd, enableWetnessPuddleEffects, enableWetnessRainFlowEffects, wetnessRainFlow, parallaxSurfaceHeight);
 
 #		if defined(CS_SKIN_SHADING)
 	if (skinEnabled) {
@@ -3666,9 +3749,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 
 #		if defined(CS_SKIN) && !defined(SKIN) && !defined(EYE)
-	[branch] if (Skin::skinGearParams.w > 0.0)
+	[branch] if (Skin::skinGearParams.w > 0.0 && !IsEyeMaterial())
 	{
-		float gearSoak = saturate(Skin::GetWetness(input.WorldPosition.z + FrameBuffer::CameraPosAdjust.z, worldNormal.xyz).y);
+		float gearSoak = saturate(Skin::GetWetness(input.WorldPosition.z + worldEyePosition.z, worldNormal.xyz).y);
 		[branch] if (gearSoak > 0.0)
 		{
 			float gearPatch = 0.7 * saturate(Random::perlinNoise(input.ModelPosition.xyz * Skin::skinGearParams.z) * 0.5 + 0.5);
@@ -3680,13 +3763,19 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #		endif
 
+#		if defined(ENVMAP) || defined(GLOWMAP)
+	if (IsEyeMaterial())  // no water film, as for the EYE technique
+		wetnessState = WetnessEffects::InitSurfaceWetnessState(worldNormal.xyz, 1.0);
+#		endif
+
 	float3 wetnessNormal = wetnessState.normal;
 	waterRoughnessSpecular = wetnessState.roughness;
 	float wetnessFilmRoughness = waterRoughnessSpecular;
 
 	float3 wetnessNormalDdx = ddx_coarse(wetnessNormal);
 	float3 wetnessNormalDdy = ddy_coarse(wetnessNormal);
-	float wetnessKernelRoughness2 = min(Math::INV_PI * (dot(wetnessNormalDdx, wetnessNormalDdx) + dot(wetnessNormalDdy, wetnessNormalDdy)), 0.18);
+	// Thin lash and brow cards bend so fast that a widened highlight would whiten them.
+	float wetnessKernelRoughness2 = IsEyeMaterial() ? 0.0 : min(Math::INV_PI * (dot(wetnessNormalDdx, wetnessNormalDdx) + dot(wetnessNormalDdy, wetnessNormalDdy)), 0.18);
 	float wetnessAlpha = waterRoughnessSpecular * waterRoughnessSpecular;
 	waterRoughnessSpecular = min(sqrt(sqrt(saturate(wetnessAlpha * wetnessAlpha + wetnessKernelRoughness2))), max(waterRoughnessSpecular, 0.99));
 
@@ -3706,14 +3795,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled) {
-		dirLightColor *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz);
+		dirLightColor *= ExponentialHeightFog::GetSunlightFogAttenuation(input.WorldPosition.xyz, worldEyePosition);
 	}
 #	endif
 
 #	if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled) {
 		dirLightColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
-		dirLightColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, SampColorSampler, true);
+		dirLightColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + worldEyePosition, SampColorSampler, true);
 	}
 #	endif
 
@@ -3727,7 +3816,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	// Apply world shadow (terrain shadows, cloud shadows) directly to light color
 	if (inWorld || inReflection)
-		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz, cloudScatter);
+		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, worldEyePosition, cloudScatter);
 
 	float dirLightAngle = dot(worldNormal.xyz, DirLightDirection.xyz);
 
@@ -3747,12 +3836,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (hasWindowShadows) {
 		DirectionalShadowLightData sun = DirectionalShadowLights[0];
 		float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(input.WorldPosition.xyz));
-#	if defined(LIGHT_LIMIT_FIX)
-		const float3 windowEye = LightLimitFix::FirstPerson ? LightLimitFix::WorldEyePosition.xyz : FrameBuffer::CameraPosAdjust.xyz;
-#	else
-		const float3 windowEye = FrameBuffer::CameraPosAdjust.xyz;
-#	endif
-		float4 positionAbsWS = float4(input.WorldPosition.xyz + windowEye, 1);
+		float4 positionAbsWS = float4(input.WorldPosition.xyz + worldEyePosition, 1);
 		windowVisibility = 0.0;
 		[branch] if (depth < sun.EndSplitDistances.y)
 		{
@@ -4048,7 +4132,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			dirLightOutput.specular *= saturate(dot(N, dirLightContext.lightDir));
 		[branch] if (lodPbrWeight > 0.0)
 		{
-			// TruePBR land's sun specular (PBR::GetDirectLightInput without glints, fuzz or thin surfaces).
+			// TruePBR land's sun lighting (PBR::GetDirectLightInput without glints, fuzz or thin surfaces).
 			const float roughness = material.Roughness;
 			const float3 L = LightDisk::SpecularDirection(N, V, dirLightContext.lightDir, dirLightContext.lightDisk);
 			const float3 H = normalize(V + L);
@@ -4064,7 +4148,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			const float3 F = BRDF::F_Schlick(pbrF0, saturate(dot(V, H)));
 			// Legacy light units, scaled as EvaluateWetnessLighting scales its PBR lobe in legacy shaders.
 			const float3 pbrSpecular = D * visibility * F * dirLightContext.lightColor * dirLightContext.detailedShadow * NdotL * Color::PBRLightingCompensation * Color::PBRLightingScale;
-			dirLightOutput.specular = lerp(dirLightOutput.specular, pbrSpecular, lodPbrWeight);
+			const float microShadow = SharedData::truePBRSettings.EnableMicroShadows != 0 ? lerp(1.0, ApproximateDirectOcculusion(material.AO, dot(N, dirLightContext.lightDir)), SharedData::truePBRSettings.MicroShadowStrength) : 1.0;
+			dirLightOutput.specular = lerp(dirLightOutput.specular, pbrSpecular * microShadow, lodPbrWeight);
+			dirLightOutput.diffuse *= lerp(1.0, (1.0 - F) * microShadow, lodPbrWeight);
 		}
 #	endif
 		dirLightOutput.transmission *= dirTransmissionContactShadow;
@@ -4232,8 +4318,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float shadowComponent = 1.0;
 		[branch] if (light.lightFlags & LightLimitFix::LightFlags::LocalShadow)
 		{
-			const float3 localShadowEye = LightLimitFix::FirstPerson ? LightLimitFix::WorldEyePosition.xyz : FrameBuffer::CameraPosAdjust.xyz;
-			shadowComponent = LightLimitFix::GetLocalShadow(LinearSampler, light.localShadowIndex, localShadowPosition, localShadowEye, normalizedLightDirection, localShadowSkinned, screenNoise);
+			shadowComponent = LightLimitFix::GetLocalShadow(LinearSampler, light.localShadowIndex, localShadowPosition, LightLimitFix::GetWorldEyePosition(), normalizedLightDirection, localShadowSkinned, screenNoise);
 			lightShadow *= shadowComponent;
 		}
 		else if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow)
@@ -4250,8 +4335,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if defined(LIGHT_BLEED_FIX)
 		[branch] if (light.lightFlags & LightBleedFix::LightFlag)
 		{
-			const float3 lightBleedEye = LightLimitFix::FirstPerson ? LightLimitFix::WorldEyePosition.xyz : FrameBuffer::CameraPosAdjust.xyz;
-			const float lightBleedVisibility = LightBleedFix::GetVisibility(light.positionWS.xyz, input.WorldPosition.xyz, lightBleedEye, SampColorSampler);
+			const float lightBleedVisibility = LightBleedFix::GetVisibility(light.positionWS.xyz, input.WorldPosition.xyz, LightLimitFix::GetWorldEyePosition(), SampColorSampler);
 			shadowComponent *= lightBleedVisibility;
 			lightShadow *= lightBleedVisibility;
 		}
@@ -4474,7 +4558,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(IBL)
 	// Outside the world eyes keep the game's ambient: IBL there makes them glow or go dark against the skin.
-	if (SharedData::iblSettings.EnableIBL && IsEyeMaterial() && !inWorld)
+	if (SharedData::iblSettings.EnableIBL && IsEyeball() && !inWorld)
 		directionalAmbientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
 #	endif
 
@@ -4483,7 +4567,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// Eyes are alpha blended, so they draw after the composite that gives way to Radiance Cascades' traced light.
 	// Outdoors they keep it whole: skin gets the cut back as traced light, which eyes never receive.
 	if (IsEyeMaterial() && SharedData::InInterior && inWorld && !inReflection && SharedData::radianceCascadesSettings.ReplaceAmbient)
-		ambientKept = SharedData::radianceCascadesSettings.AmbientKept;
+		ambientKept = SharedData::GetAmbientKept(input.WorldPosition.xyz);
 #	endif
 
 	directionalAmbientColor *= ambientKept;
@@ -4533,6 +4617,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		GetIndirectLobeWeights(indirectLobeWeights, indirectContext, material,
 			uvOriginal);
 
+#	if defined(EM_LOD_TERRAIN) && !defined(TRUE_PBR)
+	// Ambient occlusion as PBR::GetIndirectLobeWeights applies it; a legacy page's AO is 1, which changes nothing.
+	indirectLobeWeights.diffuse *= MultiBounceAO(material.BaseColor, material.AO);
+	indirectLobeWeights.specular *= SpecularOcclusion(saturate(dot(indirectContext.worldNormal, indirectContext.viewDir)), material.Roughness * material.Roughness, material.AO);
+#	endif
+
 #	if defined(CS_SKIN_SHADING) && defined(SSS) && defined(SKIN) && defined(DEFERRED)
 	const float skinDiffuseAO = skinEnabled ? saturate(Skin::DiffuseAO(material).y) : 1.0;
 #	endif
@@ -4551,14 +4641,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 wetnessReflectance = 0.0;
 #		endif
 #	endif
-#	if (defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE)) && !defined(EYE_SHADING)
+#	if defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE)
 #		if defined(VANILLA_FRESNEL)
 	if (!enableVanillaFresnel)
 #		endif
 		indirectLobeWeights.specular *= envMask;
 #	endif
 
-#	if !defined(TRUE_PBR) && !defined(EYE_SHADING) && !defined(EM_LOD_TERRAIN)  // LOD land leaves MaterialData at the previous draw's
+#	if !defined(TRUE_PBR) && !defined(EM_LOD_TERRAIN)  // LOD land leaves MaterialData at the previous draw's
 	if (HasSpecular()) {
 		indirectLobeWeights.specular *= MaterialData.yyy;
 		specularColor *= MaterialData.yyy;
@@ -4645,6 +4735,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		specularColor *= Color::PBRLightingScale;
 		indirectLobeWeights.diffuse *= Color::PBRLightingScale;
 	}
+#	elif defined(EM_LOD_TERRAIN)
+	// The PBR sun specular above already carries the scale.
+	const float lodPbrScale = lerp(1.0, Color::PBRLightingScale, lodPbrWeight);
+	color.xyz *= lodPbrScale;
+	indirectLobeWeights.diffuse *= lodPbrScale;
 #	endif
 
 #	if defined(FUR_SHELLS)
@@ -4678,6 +4773,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 skylightingAlbedo = outputAlbedo;
 #		if defined(TRUE_PBR)
 	skylightingAlbedo /= Color::PBRLightingScale;
+#		elif defined(EM_LOD_TERRAIN)
+	skylightingAlbedo /= lodPbrScale;
 #		endif
 	Skylighting::ApplySkylighting(color.xyz, directionalAmbientColor, skylightingAlbedo, skylightingDiffuse);
 #	endif
@@ -4781,9 +4878,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(DYNAMIC_CUBEMAPS) && defined(WETNESS_EFFECTS)
 	if (waterRoughnessSpecular < 1)
 #			if defined(SKYLIGHTING)
-		color.xyz += wetnessReflectance * DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(wetnessNormal, viewDirection, waterRoughnessSpecular, input.WorldPosition.xyz, skylightingSpecularSH, skylightingSpecularFadeOut);
+		color.xyz += wetnessReflectance * DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(wetnessNormal, viewDirection, waterRoughnessSpecular, input.WorldPosition.xyz, skylightingSpecularSH, skylightingSpecularFadeOut, IsEyeMaterial());
 #			else
-		color.xyz += wetnessReflectance * DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(wetnessNormal, viewDirection, waterRoughnessSpecular, input.WorldPosition.xyz);
+		color.xyz += wetnessReflectance * DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(wetnessNormal, viewDirection, waterRoughnessSpecular, input.WorldPosition.xyz, IsEyeMaterial());
 #			endif
 #		endif
 
@@ -4822,7 +4919,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float3 vanillaFogColor = fogColor;
 		float vanillaFogFactor = fogFactor;
 		if (SharedData::exponentialHeightFogSettings.enabled) {
-			float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFogInternal(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz, fogColor, true, float4(input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy, input.Position.z, 1), !inReflection);
+			float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFogInternal(input.WorldPosition.xyz, SharedData::GetWorldEyePosition(), fogColor, true, float4(input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy, input.Position.z, 1), !inReflection);
 			fogColor = exponentialHeightFog.xyz;
 			fogFactor = exponentialHeightFog.w;
 		}
@@ -5082,7 +5179,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		else
 	psout.Masks = float4(0, 0, masksZ, psout.Diffuse.w);
 #		endif
-	// Profile 4 marks eyes for the composite, which then lights them without IBL; no SSS profile reads it.
+	// Profile 4 marks eyes for the composite, which keeps its interior reflection floor off them; no SSS profile reads it.
 	if (IsEyeMaterial())
 		psout.Masks.xy = float2(0.0, 4.0);
 
@@ -5124,7 +5221,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	neuralRenderingCategory = NeuralRenderingCategories::Landscape;
 #	else
 	// Most eyes render through ENVMAP rather than EYE and are only identifiable at runtime;
-	// VanillaFresnel::IsEyePass resolves them into ExtraFlags::IsEye.
+	// State::UpdateLightingShaderPermutation resolves them into ExtraFlags::IsEye.
 	if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) {
 		neuralRenderingCategory = NeuralRenderingCategories::Eyes;
 	} else if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsHumanoidActor) {

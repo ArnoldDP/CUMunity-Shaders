@@ -78,7 +78,6 @@ namespace SceneSettingsPolicy
 		{ "NeuralRendering", "resolutionScaleY" },
 		// Fixed when the model is created: a blend would rebuild it.
 		{ "NeuralRendering", "network" },
-		{ "LinearLighting", "enableACEScg" },
 		{ "LinearLighting", "useWithEffects11" },
 		{ "PostProcessing", "Border" },
 		// Auto-enabled each frame from its inputs, so a scene value would never be retained.

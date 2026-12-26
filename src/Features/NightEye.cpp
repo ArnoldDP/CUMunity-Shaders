@@ -537,10 +537,11 @@ void NightEye::DrawBeforeInterface()
 		return;
 	lastDrawnFrame = state->frameCount;
 
-	const auto target = globals::features::cameraFX.GetSceneTarget();
+	const auto& cameraFX = globals::features::cameraFX;
+	const auto target = cameraFX.GetSceneTarget();
 	if (!target.texture || !target.rtv)
 		return;
-	RenderPostProcess(target.texture, target.rtv);
+	RenderPostProcess(target.texture, target.rtv, cameraFX.GetSceneEncoding(target.hdr));
 }
 
 void NightEye::GameLoaded()
@@ -673,7 +674,7 @@ void NightEye::SetupGeometry(RE::BSRenderPass* a_pass)
 	}
 }
 
-void NightEye::RenderPostProcess(ID3D11Texture2D* a_texture, ID3D11RenderTargetView* a_view)
+void NightEye::RenderPostProcess(ID3D11Texture2D* a_texture, ID3D11RenderTargetView* a_view, float a_encoding)
 {
 	if (!loaded || !parameters || !sampler || !blendState || !rasterizerState || !depthStencilState || activation <= 0.0f || !PrepareShaders())
 		return;
@@ -686,7 +687,7 @@ void NightEye::RenderPostProcess(ID3D11Texture2D* a_texture, ID3D11RenderTargetV
 
 	const float direction = settings.AnaglyphSwap ? -1.0f : 1.0f;
 	const bool floatInput = inputFormat == DXGI_FORMAT_R16G16B16A16_FLOAT || inputFormat == DXGI_FORMAT_R32G32B32A32_FLOAT;
-	const RenderData data{
+	RenderData data{
 		{ settings.Exposure, settings.Gamma, settings.ShadowLift, activation },
 		ToFloat4(settings.TintColor, settings.VisionMode == 0 ? settings.TintAmount : 0.0f),
 		{ settings.Glow, settings.Vignette, settings.Grain, settings.CustomVFX ? settings.CustomAmount : 0.0f },
@@ -696,6 +697,7 @@ void NightEye::RenderPostProcess(ID3D11Texture2D* a_texture, ID3D11RenderTargetV
 		ToFloat4(settings.AnaglyphRightColor, 0.0f),
 		globals::features::hdrDisplay.GetSharedDataHDR()
 	};
+	data.HDRData.w = a_encoding;
 	parameters->Update(data);
 
 	auto* context = globals::d3d::context;

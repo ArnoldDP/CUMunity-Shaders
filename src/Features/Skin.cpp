@@ -1,10 +1,12 @@
 #include "Skin.h"
 #include "Skin/Editor/Files.h"
 #include "Utils/DebugSection.h"
+#include "Utils/MathUtils.h"
 #include "Utils/UI.h"
 
 #include <cmath>
 #include <imgui_stdlib.h>
+#include <limits>
 
 using namespace SkinMaterials;
 
@@ -39,7 +41,7 @@ void Skin::LoadSettings(json& a_json)
 			number("BodyTiling", next.DefaultProfile[Parameter::BodyTilingMultiplier], 0.1f, 5);
 		}
 		number("ExtraSkinWetness", next.ExtraSkinWetness, 0, 2);
-		number("WetFadeTime", next.WetFadeTime, 0, 50);
+		number("WetFadeTime", next.WetFadeTime, 0, std::numeric_limits<float>::max());
 		number("StartSweat", next.StartSweat, 0, 1);
 		number("FullSweat", next.FullSweat, 0, 1);
 		number("EyelidShadow", next.EyelidShadow, 0, 1);
@@ -251,7 +253,11 @@ void Skin::DrawDebugSection()
 void Skin::DrawGlobalSettings()
 {
 	bool changed = ImGui::SliderFloat(T("feature.skin.extra_skin_wetness", "Extra skin wetness"), &settings.ExtraSkinWetness, 0, 2, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-	changed |= ImGui::SliderFloat(T("feature.skin.wetness_fade_time", "Wetness fade time"), &settings.WetFadeTime, 0, 50, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+	const float previousWetFadeTime = settings.WetFadeTime;
+	if (ImGui::SliderFloat(T("feature.skin.wetness_fade_time", "Wetness fade time"), &settings.WetFadeTime, 0, 50, "%.3f")) {
+		settings.WetFadeTime = Util::ClampFinite(settings.WetFadeTime, previousWetFadeTime, 0.0f, std::numeric_limits<float>::max());
+		changed |= settings.WetFadeTime != previousWetFadeTime;
+	}
 	changed |= ImGui::SliderFloat(T("feature.skin.sweat_starts_below_stamina", "Sweat starts below stamina"), &settings.StartSweat, 0, 1, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	changed |= ImGui::SliderFloat(T("feature.skin.full_sweat_below_stamina", "Full sweat below stamina"), &settings.FullSweat, 0, 1, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	changed |= ImGui::SliderFloat(T("feature.skin.wetness_perlin_noise_scale", "Wetness Perlin Noise Scale"), &settings.WetParams.x, 0, 1024, "%.1f", ImGuiSliderFlags_AlwaysClamp);

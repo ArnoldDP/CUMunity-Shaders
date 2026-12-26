@@ -520,6 +520,8 @@ bool UnifiedWater::LoadOrderChanged(uint64_t& hash)
 	}
 
 	addBytes(reinterpret_cast<const unsigned char*>(Plugin::VERSION.string().c_str()));
+	// Raise when the cache builder changes, so caches from an older builder are made again
+	addBytes(reinterpret_cast<const unsigned char*>("cache-2"));
 
 	// Data/ root is subject to a persistent external lock while the game runs (writes
 	// fail with ERROR_SHARING_VIOLATION for the whole session). Our plugin's own
@@ -767,7 +769,7 @@ void UnifiedWater::BGSTerrainChunk_Attach::thunk(RE::BGSTerrainChunk* block)
 		instructionResult = singleton.waterCache->GetInstructions(worldSpace, lodLevel, node->baseCellX, node->baseCellY);
 		const auto instructions = instructionResult.instructions;
 		if (!instructions) {
-			logger::warn("[Unified Water] No instructions found for {} chunk at {}, {}", worldSpace->GetFormEditorID(), node->baseCellX, node->baseCellY);
+			logger::debug("[Unified Water] No instructions found for {} chunk at {}, {}", worldSpace->GetFormEditorID(), node->baseCellX, node->baseCellY);
 			// Reattach the saved node before falling back to vanilla
 			block->chunk->AttachChild(water.get(), true);
 			func(block);

@@ -74,7 +74,7 @@ bool SampleCapture(uint3 texel, out float3 position, out float3 color, out float
 #endif
 	float depth = DepthTexture.Load(sampleTexel);
 	// The moon mask writes just inside the far plane and must still count as sky.
-	if ((excludeSky && FrameBuffer::ToStandardDepth(depth) > ExtendedHorizon::SkyDepthThreshold) || SharedData::GetScreenDepth(depth) <= 16.5)
+	if ((excludeSky && FrameBuffer::ToStandardDepth(depth) > ExtendedHorizon::SkyDepthThreshold) || SharedData::GetScreenDepth(depth) <= SharedData::CameraData.y * 1.1)
 		return false;
 
 	float4 positionCS = mul(FrameBuffer::CameraViewProjInverse, float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), depth, 1.0));

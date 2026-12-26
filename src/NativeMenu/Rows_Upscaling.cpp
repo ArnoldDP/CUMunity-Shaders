@@ -39,7 +39,7 @@ namespace
 		std::vector<std::string> options{
 			T(TKEY("method_none"), "None"),
 			T(TKEY("method_taa"), "TAA"),
-			"AMD FSR 3.1",
+			T(TKEY("method_fsr"), "AMD FSR"),
 		};
 		if (HasDLSS())
 			options.emplace_back("NVIDIA DLSS");

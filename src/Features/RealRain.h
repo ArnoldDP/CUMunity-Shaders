@@ -241,10 +241,12 @@ struct RealRain : Feature
 	/** @brief After the engine's rain draw: restores the pixel slots ModifyParticle bound for it. */
 	void RestoreParticleResources();
 	virtual void ClearShaderCache() override;
-
-private:
 	/** @brief True for a rain pass drawn with our rain shaders while refractive rain is active. */
 	bool IsRefractiveRainPass();
+	/** @brief The pass's rain emitter, or null when something else draws it. */
+	static RE::BSParticleShaderCubeEmitter* GetRainEmitter(const RE::BSRenderPass* a_pass);
+
+private:
 	/** @brief The current weather's rain, blended with the previous weather's while it transitions. */
 	WeatherRain GetWeatherRain() const;
 	/**
@@ -400,14 +402,15 @@ private:
 	float4 dropVelocity{};
 	double fallPhase = 0.0;
 	bool hasLastDriftOffset = false;
-	uint32_t lastDriftFrame = 0;  ///< Frame lastDriftOffset was read, so velocity is only measured between consecutive draws
-	double gustDrift[2]{};        ///< Air drift with the wind, m; carries the gusts
-	double gustTime = 0.0;        ///< Gust clock, game s; also drives the storm swing
-	float cameraGust = 1.0f;      ///< Gust at the camera, 1 = mean
-	float2 gustPushVelocity{};    ///< Sideways push on the drops, game units/s
-	float pushedSheets = 0.0f;    ///< Sheet over the camera, eased over kGustPushResponse
-	double gustPush[2]{};         ///< Push so far, wrapped over the rain volume, game units
-	float rainCubeSize = 0.0f;    ///< Rain volume size, game units; 0 until measured
+	uint32_t lastDriftFrame = 0;             ///< Frame lastDriftOffset was read, so velocity is only measured between consecutive draws
+	const void* lastDriftEmitter = nullptr;  ///< Emitter lastDriftOffset was read from
+	double gustDrift[2]{};                   ///< Air drift with the wind, m; carries the gusts
+	double gustTime = 0.0;                   ///< Gust clock, game s; also drives the storm swing
+	float cameraGust = 1.0f;                 ///< Gust at the camera, 1 = mean
+	float2 gustPushVelocity{};               ///< Sideways push on the drops, game units/s
+	float pushedSheets = 0.0f;               ///< Sheet over the camera, eased over kGustPushResponse
+	double gustPush[2]{};                    ///< Push so far, wrapped over the rain volume, game units
+	float rainCubeSize = 0.0f;               ///< Rain volume size, game units; 0 until measured
 	Util::FrameChecker dropVelocityChecker;
 	float4 lastCameraPosition{};  ///< Camera position the shaders saw last frame
 	float2 cameraVelocity{};      ///< Horizontal camera velocity eased over kCameraVelocityResponse, game units per real second

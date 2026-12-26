@@ -106,6 +106,12 @@
             "useWithEffects11",
             "waterGamma"
         ],
+        "PostProcessing": [
+            "Depth of Field/settings/FocusAreaSize",
+            "Depth of Field/settings/GameplayFocus",
+            "Depth of Field/settings/IgnorePlayer",
+            "Vignette/settings/Anamorphism"
+        ],
         "ScreenSpaceShadows": [
             "Denoise",
             "FilterShadowMask",

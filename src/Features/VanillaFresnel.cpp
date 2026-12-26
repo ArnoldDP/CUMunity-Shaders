@@ -5,7 +5,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Enable,
 	EnableGGX,
 	EnableDynamicCubemapsConversion,
-	EnableEyeSpecialHandling,
 	RoughnessMultiplier,
 	SpecularRoughnessBlend,
 	BaseF0Multiplier,
@@ -36,7 +35,6 @@ void VanillaFresnel::LoadSettings(json& o_json)
 	settings.Enable = settings.Enable != 0;
 	settings.EnableGGX = settings.EnableGGX != 0;
 	settings.EnableDynamicCubemapsConversion = settings.EnableGGX && settings.EnableDynamicCubemapsConversion != 0;
-	settings.EnableEyeSpecialHandling = settings.EnableEyeSpecialHandling != 0;
 }
 
 void VanillaFresnel::SaveSettings(json& o_json)
@@ -56,7 +54,6 @@ void VanillaFresnel::DrawSettings()
 	ImGui::BeginDisabled(!settings.EnableGGX);
 	ImGui::Checkbox(T(TKEY("enable_dynamic_cubemaps_conversion"), "Enable Auto Cubemaps Conversion"), reinterpret_cast<bool*>(&settings.EnableDynamicCubemapsConversion));
 	ImGui::EndDisabled();
-	ImGui::Checkbox(T(TKEY("enable_eye_special_handling"), "Enable Eye Special Handling"), reinterpret_cast<bool*>(&settings.EnableEyeSpecialHandling));
 
 	ImGui::SliderFloat(T(TKEY("roughness_multiplier"), "Roughness Multiplier"), &settings.RoughnessMultiplier, 0.0f, 10.0f, "%.2f");
 	ImGui::SliderFloat(T(TKEY("specular_roughness_blend"), "Specular Roughness Blend"), &settings.SpecularRoughnessBlend, 0.0f, 1.0f, "%.2f");

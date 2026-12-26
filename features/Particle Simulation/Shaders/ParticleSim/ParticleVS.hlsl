@@ -5,6 +5,7 @@
 
 #if defined(MOUNTAIN_CLOUD)
 StructuredBuffer<ParticleSim::CloudSprite> Clouds : register(t0);
+Texture2D<float4> SmokeLight : register(t1);
 #else
 StructuredBuffer<ParticleSim::Particle> Particles : register(t0);
 StructuredBuffer<ParticleSim::SmokeOccluder> SmokeOccluders : register(t1);
@@ -36,8 +37,9 @@ float SmokeTransmittance(float3 center)
 		if (miss >= 1.0)
 			continue;
 		float inFront = saturate((reach - range * range / along) / puff.Radius + 0.5);
-		float window = 1.0 - smoothstep(0.4, 1.0, miss);
-		transmittance *= 1.0 - saturate(puff.Opacity * SmokeNearFade(puff.Radius, range) * window * inFront * ParticleSim::SmokeSheetAlpha);
+		float window = 1.0 - smoothstep(0.1, 0.9, miss);
+		window *= smoothstep(0.0, puff.Radius * 0.4, puff.RoofZ - FrameBuffer::CameraPosAdjust.z - ray.z * along);
+		transmittance *= exp(-puff.Opacity * SmokeNearFade(puff.Radius, range) * window * inFront * ParticleSim::SmokeCoreDensity);
 	}
 #endif
 	return transmittance;
@@ -57,6 +59,10 @@ struct VS_OUTPUT
 	float2 SphereCoord : TEXCOORD5;
 	nointerpolation float3 Normal : NORMAL0;
 	nointerpolation float4 Volume : TEXCOORD6;
+#if defined(MOUNTAIN_CLOUD)
+	float3 ThinLight : TEXCOORD7;
+	float3 DenseLight : TEXCOORD8;
+#endif
 };
 
 float4 GetFogParam(float3 positionWS)
@@ -254,6 +260,12 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	bool billboard = cloud.Kind == ParticleSim::CloudKindBillboard;
 	if ((cloud.Kind == ParticleSim::CloudKindMist || billboard) && plane != 0u)
 		return output;
+	// A smoke puff is thin: as the front it would take over the colour of the dense cloud behind it.
+	if (billboard && (ParticleSim::FrameFlags & ParticleSim::FrameFlagFrontPass))
+		return output;
+	const bool lightPass = (ParticleSim::FrameFlags & ParticleSim::FrameFlagSmokeLightPass) != 0;
+	if (lightPass && !billboard)
+		return output;
 
 	float2 corner = float2(vertexID & 1u, vertexID >> 1u) * 2.0 - 1.0;
 	if (cloud.Kind == ParticleSim::CloudKindMist) {
@@ -308,6 +320,20 @@ VS_OUTPUT main(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 	float nearFade = billboard ? SmokeNearFade(cloud.HalfHeight, length(center)) : smoothstep(cloud.HalfHeight * 0.15, cloud.HalfHeight * 0.6, length(center));
 	if (cloud.Opacity * nearFade * weight <= 0.002)
 		return output;
+	float roof = cloud.RoofZ - FrameBuffer::CameraPosAdjust.z;
+	if (lightPass) {
+		output.Position = float4(corner.x, 1.0 - 2.0 * (cloud.LightRow + 0.5 - corner.y * 0.5) / ParticleSim::MaxSmokeOccluders, 0.5, 1.0);
+		output.WorldPosition = center;
+		output.Volume = float4(axisU * extent.x, roof - cloud.HalfHeight * 0.2);
+		output.Normal = axisV * extent.y;
+		output.Type = ParticleSim::TypeFireSmoke;
+		return output;
+	}
+	if (billboard) {
+		output.Volume.w = roof;
+		output.ThinLight = SmokeLight.Load(int3(vertexID, cloud.LightRow, 0)).rgb;
+		output.DenseLight = SmokeLight.Load(int3(vertexID + 4u, cloud.LightRow, 0)).rgb;
+	}
 	float3 positionWS = center + axisU * corner.x * extent.x + axisV * corner.y * extent.y;
 	output.Position = mul(FrameBuffer::CameraViewProj, float4(positionWS, 1.0));
 	output.ViewDepth = output.Position.w;

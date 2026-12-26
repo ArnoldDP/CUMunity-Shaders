@@ -64,6 +64,12 @@ void WeatherManager::LoadWeatherList()
 		if (strlen(fileName) == 0) {
 			continue;  // Skip empty weather entries
 		}
+		try {
+			[[maybe_unused]] const std::filesystem::path decoded{ fileName };
+		} catch (const std::system_error&) {
+			logger::warn("[WeatherManager] {} names a file that the system language can't read; skipping it", sectionName);
+			continue;
+		}
 
 		// Get weather IDs
 		const DWORD length = GetPrivateProfileStringA(sectionName.c_str(), "WeatherIDs", "", weatherIDs.data(), bufferSize, weatherListPathStr.c_str());
@@ -109,6 +115,16 @@ WeatherManager::WeatherEntry* WeatherManager::FindWeatherEntry(uint32_t weatherI
 		}
 	}
 	return nullptr;
+}
+
+std::vector<uint32_t> WeatherManager::GetWeatherIDsSharingFile(const WeatherEntry& entry) const
+{
+	std::vector<uint32_t> weatherIDs;
+	for (const auto& [sectionName, other] : weatherEntries) {
+		if (_stricmp(other.fileName.c_str(), entry.fileName.c_str()) == 0)
+			weatherIDs.insert(weatherIDs.end(), other.weatherIDs.begin(), other.weatherIDs.end());
+	}
+	return weatherIDs;
 }
 
 void WeatherManager::ParseWeatherIDs(const std::string& weatherIDsStr, std::vector<uint32_t>& weatherIDs)

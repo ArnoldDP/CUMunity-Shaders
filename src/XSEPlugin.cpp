@@ -1,3 +1,4 @@
+#include "CSEditor/EditorWindow.h"
 #include "Deferred.h"
 #include "Features/Skin.h"
 #include "Features/Upscaling.h"
@@ -15,6 +16,9 @@
 #include "State.h"
 #include "Utils/EditorIDCache.h"
 
+#include <fstream>
+#include <spdlog/sinks/ostream_sink.h>
+
 std::list<std::string> errors;
 
 bool Load();
@@ -30,7 +34,9 @@ void InitializeLog([[maybe_unused]] spdlog::level::level_enum a_level = spdlog::
 	}
 
 	*path /= "BottledShaders.log"sv;
-	auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path->string(), true);
+	Util::FileHelpers::EnsureDirectoryExists(path->parent_path());
+	auto file = std::make_shared<std::ofstream>(*path, std::ios::binary | std::ios::trunc);
+	spdlog::sink_ptr sink(new spdlog::sinks::ostream_sink_mt(*file), [file](auto* a_sink) { delete a_sink; });
 #endif
 
 #ifndef NDEBUG
@@ -160,6 +166,9 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 			break;
 		}
+	case SKSE::MessagingInterface::kSaveGame:
+		EditorWindow::GetSingleton()->ReleaseTimeForSave();
+		break;
 	case SKSE::MessagingInterface::kPostLoadGame:
 		{
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();

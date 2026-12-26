@@ -49,7 +49,21 @@ namespace VanillaBinding
 		context->VSSetConstantBuffers(5, 1, &sharedBuffer);
 		// The glare's DSV is kMAIN in third person and the z-prepass copy in first person; D3D nulls an SRV of the bound DSV, so read the other
 		const bool mainIsTarget = globals::game::shadowState->GetRuntimeData().depthStencil == RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN;
-		auto* depthSRV = REX::W32::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[mainIsTarget ? RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY : RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV);
+		const auto& depth = globals::game::renderer->GetDepthStencilData().depthStencils[mainIsTarget ? RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY : RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
+
+		// The engine binds its targets at the draw, so with no arms drawn before the glare the depth to read is still the bound DSV
+		winrt::com_ptr<ID3D11DepthStencilView> boundDSV;
+		context->OMGetRenderTargets(0, nullptr, boundDSV.put());
+		if (boundDSV) {
+			winrt::com_ptr<ID3D11Resource> boundDepth;
+			boundDSV->GetResource(boundDepth.put());
+			if (boundDepth.get() == REX::W32::AsReal(depth.texture)) {
+				context->OMSetRenderTargets(0, nullptr, nullptr);
+				globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
+			}
+		}
+
+		auto* depthSRV = REX::W32::AsReal(depth.depthSRV);
 		context->VSSetShaderResources(17, 1, &depthSRV);
 	}
 

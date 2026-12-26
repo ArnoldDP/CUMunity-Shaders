@@ -38,9 +38,9 @@ groupshared sh2 sharedB[TOTAL_SAMPLES];
 	sh2 contributionR = SphericalHarmonics::Zero();
 	sh2 contributionG = SphericalHarmonics::Zero();
 	sh2 contributionB = SphericalHarmonics::Zero();
-	[unroll] for (uint sy = 0; sy < AXIS_SUBSAMPLE_COUNT; ++sy)
+	[loop] for (uint sy = 0; sy < AXIS_SUBSAMPLE_COUNT; ++sy)
 	{
-		[unroll] for (uint sx = 0; sx < AXIS_SUBSAMPLE_COUNT; ++sx)
+		[loop] for (uint sx = 0; sx < AXIS_SUBSAMPLE_COUNT; ++sx)
 		{
 			float3 rayDir = SphericalHarmonics::GetUniformSphereCellSample(uint2(az, ze), uint2(sx, sy), AXIS_SAMPLE_COUNT, AXIS_SUBSAMPLE_COUNT);
 			float3 color = EnvTexture.SampleLevel(LinearSampler, -rayDir, 0).xyz;

@@ -111,10 +111,12 @@ std::vector<WaterCache::Instruction>* WaterCache::RuntimeCache::GetInstructions(
 	GetLODCoords(lodLevel, x, y, lodCellX, lodCellY);
 	GetLODCoords(lodLevel, bounds.minX, bounds.minY, lodMinX, lodMinY);
 	GetLODCoords(lodLevel, bounds.maxX, bounds.maxY, lodMaxX, lodMaxY);
-	const int32_t lodWidth = lodMaxX - lodMinX + 1;
+	if (lodCellX < lodMinX || lodCellX > lodMaxX || lodCellY < lodMinY || lodCellY > lodMaxY)
+		return nullptr;
 
+	const int32_t lodWidth = lodMaxX - lodMinX + 1;
 	const auto lodCellIndex = (lodCellY - lodMinY) * lodWidth + lodCellX - lodMinX;
-	if (lodCellIndex < 0 || lodCellIndex >= lodInstructions.size())
+	if (lodCellIndex >= lodInstructions.size())
 		return nullptr;
 
 	return &lodInstructions[lodCellIndex];
@@ -308,7 +310,12 @@ bool WaterCache::GenerateCaches()
 		async.pool->detach_task([this, worldSpace, editorID] {
 			DiskCache cache = {};
 			const auto name = std::format("{}_cache.wc", editorID);
-			const auto success = BuildDiskCache(worldSpace, cache) && TryWriteCacheToFile(name, cache.header, cache.instructions);
+			bool success = false;
+			try {
+				success = BuildDiskCache(worldSpace, cache) && TryWriteCacheToFile(name, cache.header, cache.instructions);
+			} catch (const std::exception& e) {
+				logger::error("[Unified Water] [Cache] {} generation threw: {}", editorID, e.what());
+			}
 			if (success) {
 				logger::debug("[Unified Water] [Cache] {} generation complete", editorID);
 			} else {
@@ -335,9 +342,14 @@ bool WaterCache::GenerateCaches()
 		buildProgress.Stop();
 
 		logger::info("[Unified Water] [Cache] Disk caches generated in {} ms  ({} / {} complete - {} failed)", buildProgress.ElapsedMs(), buildProgress.completed.load(), buildProgress.total.load(), buildProgress.failed.load());
-		// A failed build leaves incomplete files; loading them would publish partial caches.
-		if (!HasBuildFailed() && !LoadCaches())
+		// The loader skips a worldspace whose file is missing or incomplete; the others still work.
+		try {
+			if (!LoadCaches())
+				async.failed.store(true);
+		} catch (const std::exception& e) {
 			async.failed.store(true);
+			logger::error("[Unified Water] [Cache] Failed to load the new caches: {}", e.what());
+		}
 		async.running.store(false);
 	});
 
@@ -350,7 +362,7 @@ void WaterCache::BuildPreCache(RE::TESWorldSpace* worldSpace, PreCache& cache)
 	const auto& [minX, minY, maxX, maxY] = hdr.bounds;
 	auto& heights = cache.heights;
 
-	const auto files = worldSpace->sourceFiles.array;
+	const auto files = OpenFiles(worldSpace);
 
 	for (auto y = minY; y <= maxY; ++y) {
 		for (auto x = minX; x <= maxX; ++x) {
@@ -416,7 +428,7 @@ bool WaterCache::BuildDiskCache(RE::TESWorldSpace* worldSpace, DiskCache& diskCa
 
 	logger::info("[Unified Water] [Cache] {}: Building disk cache...", editorID.c_str());
 
-	const auto files = worldSpace->sourceFiles.array;
+	const auto files = OpenFiles(worldSpace);
 
 	auto cellData = std::vector<CellData>(hdr.width * hdr.height);
 
@@ -779,17 +791,30 @@ void WaterCache::GetLODCoords(const int32_t lodLevel, const int32_t x, const int
 	outY = y >= 0 ? y / lodLevel : (y - (lodLevel - 1)) / lodLevel;
 }
 
-bool WaterCache::TryGetCellData(RE::TESWorldSpace* worldSpace, RE::TESFileArray* files, const int32_t x, const int32_t y, RE::FormID& outFormID, float& outWaterHeight, float& outLandHeight, bool resolveFormID)
+std::vector<RE::TESFile*> WaterCache::OpenFiles(const RE::TESWorldSpace* worldSpace)
+{
+	static std::mutex mutex;
+	std::scoped_lock lock(mutex);
+
+	std::vector<RE::TESFile*> readers;
+	if (const auto* files = worldSpace->sourceFiles.array) {
+		readers.reserve(files->size());
+		for (auto* file : *files) {
+			if (auto* reader = file ? file->Duplicate() : nullptr)
+				readers.push_back(reader);
+		}
+	}
+	return readers;
+}
+
+bool WaterCache::TryGetCellData(RE::TESWorldSpace* worldSpace, const std::vector<RE::TESFile*>& files, const int32_t x, const int32_t y, RE::FormID& outFormID, float& outWaterHeight, float& outLandHeight, bool resolveFormID)
 {
 	outFormID = 0;
 	outWaterHeight = FLT_MAX;
 	outLandHeight = FLT_MAX;
 
-	const auto size = static_cast<int32_t>(files->size());
-	const auto arrayData = files->data();
-
-	int32_t fileIndex = size - 1;
-	RE::TESFile* file = arrayData[fileIndex]->Duplicate();
+	int32_t fileIndex = static_cast<int32_t>(files.size()) - 1;
+	RE::TESFile* file = fileIndex >= 0 ? files[fileIndex] : nullptr;
 	bool foundWaterData = false;
 	bool foundLandData = false;
 
@@ -800,21 +825,22 @@ bool WaterCache::TryGetCellData(RE::TESWorldSpace* worldSpace, RE::TESFileArray*
 			foundWaterData = true;
 			break;
 		}
-		file = --fileIndex >= 0 ? arrayData[fileIndex]->Duplicate() : nullptr;
+		file = --fileIndex >= 0 ? files[fileIndex] : nullptr;
 	} while (fileIndex >= 0);
 
 	if (resolveFormID && outFormID)
 		outFormID = file->GetRuntimeFormID(outFormID);
 
 	// Continue searching from the previous file to find the original record for the cell, this always has the landscape data - extract land height
-	do {
-		if (file && file->SeekCell(worldSpace, x, y) && file->SeekLandscapeForCurrentCell()) {
-			ReadMinLandHeightData(file, outLandHeight);
-			foundLandData = true;
-			break;
+	// Twice, because the engine's form type lookup is not thread-safe and can hide a cell's land while other workers read.
+	for (int attempt = 0; attempt < 2 && !foundLandData; ++attempt) {
+		for (int32_t i = fileIndex; i >= 0 && !foundLandData; --i) {
+			if (files[i]->SeekCell(worldSpace, x, y) && files[i]->SeekLandscapeForCurrentCell()) {
+				ReadMinLandHeightData(files[i], outLandHeight);
+				foundLandData = true;
+			}
 		}
-		file = --fileIndex >= 0 ? arrayData[fileIndex]->Duplicate() : nullptr;
-	} while (fileIndex >= 0);
+	}
 
 	if (!foundWaterData || !foundLandData) {
 		outFormID = 0;
@@ -898,7 +924,8 @@ bool WaterCache::TryWriteCacheToFile(const std::string& name, const WorldSpaceHe
 	ofs.write(reinterpret_cast<const char*>(&header), sizeof(header));
 	ofs.write(reinterpret_cast<const char*>(vec.data()), vec.size() * sizeof(T));
 
-	if (!ofs.good()) {
+	ofs.close();
+	if (!ofs) {
 		logger::error("[Unified Water] [Cache] Failed to write cache '{}'", path.string());
 		return false;
 	}

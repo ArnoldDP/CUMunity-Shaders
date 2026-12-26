@@ -1,8 +1,9 @@
 // LAND layers of the cells around the camera (C++: LodTerrain), bound for terrain virtual texture bakes.
 // LodTerrainData (t27), cell slot s = cell mod EM_LOD_TERRAIN_CELLS:
-//   [s * 34 + q * 17 + v]: vertex v (row 0 south) of quad q: x layer 0-3 weights, y weights 4-5,
+//   [s * 34 + q * 17 + v]: vertex v (row 0 south) of quad q: x layer 0-3 weights, y weights 4-7 (6-7 borrowed by LandscapeSeamsFix),
 //   z elevation (asfloat, world units; below -1e30 without LAND heights), w VCLR (RGB8, red lowest)
-//   [(s.x * 2 + q.x) * 2 + {0, 1}, EM_LOD_TERRAIN_CELLS * 34 + s.y * 2 + q.y]: palette slices of layers 0-5; cell key
+//   [(s.x * 2 + q.x) * 2 + 0, EM_LOD_TERRAIN_CELLS * 34 + s.y * 2 + q.y]: xy palette slices of layers 0-7, zw noise ids of layers 0-3
+//   [(s.x * 2 + q.x) * 2 + 1, same row]: x cell key, yz noise ids of layers 4-7, w EM_LOD_TERRAIN_QUAD_* flags
 
 #ifndef EM_LOD_TERRAIN_HLSLI
 #define EM_LOD_TERRAIN_HLSLI
@@ -11,19 +12,33 @@
 #define EM_LOD_TERRAIN_CELL_UNITS 4096.0
 #define EM_LOD_TERRAIN_QUAD_UNITS 2048.0
 #define EM_LOD_TERRAIN_VERTEX_UNITS 128.0
+// The quad's land is TruePBR, or legacy with Terrain Helper displacement.
+#define EM_LOD_TERRAIN_QUAD_PBR 1
+#define EM_LOD_TERRAIN_QUAD_DISPLACED 2
 
 Texture2D<uint4> LodTerrainData : register(t27);
 
 cbuffer LodTerrain : register(b13)
 {
-	float4 LodTerrainWindow;         // xy: window corner (absolute world units), z: 1 when the window holds data, w: 1 to height-blend
-	int4 LodTerrainCell;             // xy: absolute cell of the window corner
-	float4 LodBakeRect;              // xy: world min of the tile (border included), zw: world size
-	float4 VTBakeRect;               // LodBakeRect with xy minus the camera, for the replayed passes' vertex shader
-	float4 LodTerrainEye;            // xyz: the draws' camera offset (FrameBuffer::CameraPosAdjust), for LOD land's vertex shader; w: 1 to snap LOD land
-	float4 LodTerrainSpecPower[32];  // specular power of palette slice p in [p / 4][p % 4]
-	float4 LodTerrainPbr[128];       // TruePBR palette slice p: RMAOS as loaded TruePBR land scales it (map mean); 0 for a legacy set
+	float4 LodTerrainWindow;                            // xy: window corner (absolute world units), z: 1 when the window holds data, w: layer UV tiles across a quad
+	int4 LodTerrainCell;                                // xy: absolute cell of the window corner
+	float4 LodBakeRect;                                 // xy: world min of the tile (border included), zw: world size
+	float4 VTBakeRect;                                  // LodBakeRect with xy minus the camera, for the replayed passes' vertex shader
+	float4 LodTerrainEye;                               // xyz: the draws' camera offset (FrameBuffer::CameraPosAdjust), for LOD land's vertex shader; w: 1 to snap LOD land
+	float4 LodTerrainSpecPower[32];                     // specular power of palette slice p in [p / 4][p % 4]
+	float4 LodTerrainPbr[128];                          // TruePBR palette slice p: RMAOS as loaded TruePBR land scales it (map mean); 0 for a legacy set
+	uint4 LodTerrainHiddenQuads[EM_LOD_TERRAIN_CELLS];  // row: cell slot y; 4 bits per slot x, bit q set where the game hides quad q of a loaded cell
 };
+
+/// True where the game hides the loaded land at absolute `world`: a mesh such as a road stands in for it, often below the
+/// LAND heights.
+bool LodTerrainHidden(float2 world)
+{
+	const int2 quad = (int2)floor(world / EM_LOD_TERRAIN_QUAD_UNITS);
+	const uint2 slot = (uint2)((quad >> 1) & (EM_LOD_TERRAIN_CELLS - 1));
+	const uint2 q = (uint2)(quad & 1);
+	return (LodTerrainHiddenQuads[slot.y][slot.x >> 3] >> ((slot.x & 7) * 4 + q.y * 2 + q.x)) & 1;
+}
 
 /// Data texel of vertex `v` (0-16) of absolute quad `quad`, and the quad's layer slices; false when its cell is not loaded.
 bool LodTerrainQuad(int2 quad, uint2 v, out int2 vertexTexel, out uint2 slices)

@@ -3306,11 +3306,16 @@ namespace Util
 		return clicked;
 	}
 
-	bool LoadTextureFromFile(ID3D11Device* device, const char* filename, ID3D11ShaderResourceView** out_srv, ImVec2& out_size)
+	bool LoadTextureFromFile(ID3D11Device* device, const std::filesystem::path& path, ID3D11ShaderResourceView** out_srv, ImVec2& out_size)
 	{
+		FILE* file = nullptr;
+		if (_wfopen_s(&file, path.c_str(), L"rb") != 0) {
+			return false;
+		}
 		int image_width = 0;
 		int image_height = 0;
-		unsigned char* image_data = stbi_load(filename, &image_width, &image_height, nullptr, 4);
+		unsigned char* image_data = stbi_load_from_file(file, &image_width, &image_height, nullptr, 4);
+		fclose(file);
 		if (image_data == nullptr) {
 			return false;
 		}
@@ -3334,7 +3339,8 @@ namespace Util
 			stbi_image_free(image_data);
 			return false;
 		}
-		Util::SetResourceName(pTexture, "Util::LoadTextureFromFile %s", filename);
+		const auto name = PathHelpers::ToUtf8(path);
+		Util::SetResourceName(pTexture, "Util::LoadTextureFromFile %s", name.c_str());
 
 		ID3D11DeviceContext* context = nullptr;
 		device->GetImmediateContext(&context);
@@ -3356,7 +3362,7 @@ namespace Util
 				context->Release();
 			return false;
 		}
-		Util::SetResourceName(*out_srv, "Util::LoadTextureFromFile %s SRV", filename);
+		Util::SetResourceName(*out_srv, "Util::LoadTextureFromFile %s SRV", name.c_str());
 
 		if (context) {
 			context->GenerateMips(*out_srv);

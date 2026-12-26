@@ -297,6 +297,7 @@ namespace SIE
 		std::atomic<uint32_t> dispatchedTasksInFlight = 0;  // Admission budget enforced by TryTakeNext()
 		std::atomic<uint64_t> cacheHitTasks = 0;            // number of compiles of a previously seen shader combo
 		std::atomic<uint64_t> diskHitTasks = 0;             // tasks resolved from disk cache rather than compiled
+		std::atomic_bool sourceCompiled = false;            // current batch reached the compiler, not only the disk cache
 		std::atomic<uint64_t> slowTasks = 0;                // shaders taking >= 2s
 		std::atomic<uint64_t> verySlowTasks = 0;            // shaders taking >= 8s
 		std::atomic<uint32_t> heavyTasksInFlight = 0;       // number of dispatched heavy (>= kHeavyPriorityThreshold) tasks still running
@@ -355,7 +356,6 @@ namespace SIE
 	{
 		winrt::com_ptr<ID3DBlob> blob;
 		ShaderCompilationTask::Status status;
-		system_clock::time_point compileTime = system_clock::now();
 		bool loadedFromDisk = false; /**< true when the shader blob was read from the disk cache rather than compiled */
 		std::wstring diskPath;
 	};
@@ -463,30 +463,6 @@ namespace SIE
 		/** @brief Stops the filesystem watcher and releases its resources. */
 		void StopFileWatcher();
 
-		/**
-		 * @brief Updates the shader modification time for the given shader type.
-		 *
-		 * This function checks if the shader's file modification time has changed or
-		 * forces an update based on the a_forceUpdate flag. If the file does not exist,
-		 * or the shader type is invalid, the update is skipped.
-		 *
-		 * @param a_type The shader type as a string (case insensitive).
-		 * @param a_forceUpdate If true, forces an update regardless of the actual file modification time.
-		 * @return true if the shader modification time was updated, false otherwise.
-		 */
-		bool UpdateShaderModifiedTime(const std::string& a_type, boolean a_forceUpdate = false);
-		/**
-		 * @brief Checks if the shader has been modified since the given time.
-		 *
-		 * This function compares the shader's last modification time against the provided
-		 * time point to determine if it has been updated.
-		 *
-		 * @param a_type The shader type as a string (case insensitive).
-		 * @param a_current The time point to compare against.
-		 * @return true if the shader has been modified after the given time point, false otherwise.
-		 */
-		bool ShaderModifiedSince(const std::string& a_type, system_clock::time_point a_current);
-
 		void Clear();
 		void Reload(const std::function<void()>& activate);
 		void Clear(RE::BSShader::Type a_type);
@@ -528,9 +504,6 @@ namespace SIE
 		std::pair<ClaimResult, winrt::com_ptr<ID3DBlob>> ClaimCompilation(const std::string& key);
 		void ResolvePendingFailure(const std::string& key);
 
-		winrt::com_ptr<ID3DBlob> GetCompletedShader(const std::string& a_key);
-		winrt::com_ptr<ID3DBlob> GetCompletedShader(const SIE::ShaderCompilationTask& a_task);
-		winrt::com_ptr<ID3DBlob> GetCompletedShader(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor);
 		bool IsShaderLoadedFromDisk(const std::string& a_key);
 		std::wstring GetShaderDiskPath(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor);
 		ShaderCompilationTask::Status GetShaderStatus(const std::string& a_key);
@@ -635,6 +608,11 @@ namespace SIE
 		/** @brief Standalone compiles queued or running, which IsCompiling() does not count. */
 		uint32_t GetStandalonePending() const { return standalonePending.load(std::memory_order_relaxed); }
 		uint64_t GetDiskHitTasks();
+		/** @brief True once a shader of the current batch was compiled rather than loaded from disk. */
+		bool HasCompiledFromSource() const { return compilationSet.sourceCompiled.load(std::memory_order_relaxed); }
+		/** @brief HasCompiledFromSource() for the standalone compiles. */
+		bool HasStandaloneCompiledFromSource() const { return standaloneSourceCompiled.load(std::memory_order_relaxed); }
+		void MarkCompiledFromSource() { compilationSet.sourceCompiled.store(true, std::memory_order_relaxed); }
 		void IncCacheHitTasks();
 		void ToggleErrorMessages();
 		void DisableShaderBlocking();
@@ -658,8 +636,6 @@ namespace SIE
 		 * @param a_type The shader type (e.g., Grass, Sky, Water) to be cleared from the map.
 		 */
 		void ClearShaderMap(RE::BSShader::Type a_type);
-		void InsertModifiedShaderMap(const std::string& a_shader, std::chrono::time_point<std::chrono::system_clock> a_time);
-		std::chrono::time_point<std::chrono::system_clock> GetModifiedShaderMapTime(const std::string& a_shader);
 
 		ShaderFileDependencyTracker* GetDependencyTracker() { return dependencyTracker.get(); }
 
@@ -679,12 +655,14 @@ namespace SIE
 		// Background (in-game): half of P-cores only, to avoid starving the render thread.
 		int32_t compilationThreadCount = GetDefaultCompilationThreadCount();
 		int32_t backgroundCompilationThreadCount = std::max(static_cast<int32_t>(Util::GetPerformanceCoreCount()) / 2, 1);
-		BS::thread_pool<> compilationPool{ static_cast<std::size_t>(compilationThreadCount) };
+		// Never freed: at process exit its destructor would wait forever for a compile whose thread Windows has already killed.
+		BS::thread_pool<>& compilationPool = *new BS::thread_pool<>{ static_cast<std::size_t>(compilationThreadCount) };
 		std::jthread managementJthread;  // dedicated thread for ManageCompilationSet (not in pool)
 		/** @brief Switches compilation mode, dropping unstarted precompiles when entering background mode, and wakes the dispatcher. */
 		void SetBackgroundCompilation(bool value);
 		std::atomic_bool backgroundCompilation{ false };
 		std::atomic<uint32_t> standalonePending{ 0 };  ///< EnqueueStandaloneShaderCompile calls whose callback has not returned.
+		std::atomic_bool standaloneSourceCompiled{ false };
 		bool menuLoaded = false;
 
 		enum class LightingShaderTechniques
@@ -1010,8 +988,6 @@ namespace SIE
 		ankerl::unordered_dense::map<std::string, ShaderCacheResult> shaderMap{};
 		std::mutex mapMutex;                                                                      // guard for shaderMap
 		std::condition_variable mapCV;                                                            // signalled when a Pending entry transitions to Completed/Failed
-		ankerl::unordered_dense::map<std::string, system_clock::time_point> modifiedShaderMap{};  // hashmap when a shader source file last modified
-		std::mutex modifiedMapMutex;                                                              // guard for modifiedShaderMap
 		ankerl::unordered_dense::map<std::string, std::set<hlslRecord>> hlslToShaderMap{};        // hashmap linking specific hlsl files to shader keys in shaderMap
 		std::mutex hlslMapMutex;                                                                  // guard for hlslToShaderMap
 

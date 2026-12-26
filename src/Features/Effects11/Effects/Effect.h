@@ -214,6 +214,7 @@ public:
 	// UI technique selection (indexed by uint, only includes annotated techniques)
 	std::vector<UITechnique> uiTechniques;
 	uint32_t selectedTechniqueIndex = 0;
+	uint32_t defaultTechniqueIndex = 0;
 
 	// Error tracking
 	bool filePresent = false;

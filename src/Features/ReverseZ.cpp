@@ -1,6 +1,7 @@
 #include "ReverseZ.h"
 
 #include "Globals.h"
+#include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
@@ -87,15 +88,37 @@ namespace
 	UINT g_requestedViewportCount = 0;
 	float g_viewportBiasOffset = 0.0f;
 	float g_viewportBaseMaxDepth = 1.0f;
+	bool g_decalOffset = false;
 	bool g_skinnedGeometry = false;
+
+	/** Where the game's viewport depth offset is applied to the current draw. */
+	enum class OffsetStage
+	{
+		kViewport,
+		kRaster,
+		kVertexShader,
+	};
+	OffsetStage g_offsetStage = OffsetStage::kViewport;
 
 	constexpr float kMaxViewportBiasOffset = 1e-3f;
 	constexpr float kWorldDepthRangeThreshold = 0.5f;
 	constexpr float kRasterBiasUnitsPerDepth = 8388608.0f;
+	constexpr uint32_t kFirstDecalBiasMode = 6;
+	constexpr float kBlendedDecalOffset = 3e-5f;
+	constexpr float kMaxDecalOffsetDistance = 2.0f;
 
 	bool ShouldFlip()
 	{
 		return g_reverseTargetBound && g_projectionReversed;
+	}
+
+	/** Mirrors the techniques for which Utility.hlsl calls OffsetDecalDepth. */
+	bool IsShadowMaskDescriptor(uint32_t a_descriptor)
+	{
+		using enum SIE::ShaderCache::UtilityShaderFlags;
+		constexpr auto shadowMasks = static_cast<uint32_t>(RenderShadowmask) | static_cast<uint32_t>(RenderShadowmaskSpot) |
+		                             static_cast<uint32_t>(RenderShadowmaskPb) | static_cast<uint32_t>(RenderShadowmaskDpb);
+		return (a_descriptor & shadowMasks) != 0 && (a_descriptor & static_cast<uint32_t>(RenderDepth)) == 0;
 	}
 
 	D3D11_VIEWPORT CanonicalViewport(const D3D11_VIEWPORT& a_viewport)
@@ -132,6 +155,7 @@ namespace
 			return 0.0f;
 
 		a_baseMaxDepth = engineMaxDepth;
+		g_decalOffset = runtimeData.rasterStateDepthBiasMode >= kFirstDecalBiasMode;
 		return offset;
 	}
 
@@ -149,7 +173,7 @@ namespace
 			return a_viewport;
 		if (a_index != 0 || g_viewportBiasOffset <= 0.0f)
 			return MirrorViewportDepth(a_viewport, a_viewport.MaxDepth);
-		if (g_skinnedGeometry)
+		if (g_offsetStage != OffsetStage::kViewport)
 			return MirrorViewportDepth(a_viewport, g_viewportBaseMaxDepth);
 		const float nearRatio = g_viewportBaseMaxDepth > kWorldDepthRangeThreshold ? globals::features::reverseZ.GetNearPlaneRatio() : 1.0f;
 		return MirrorViewportDepth(a_viewport, a_viewport.MaxDepth + g_viewportBiasOffset * (1.0f - nearRatio));
@@ -157,7 +181,7 @@ namespace
 
 	int GetRasterBias()
 	{
-		if (!ShouldFlip() || !g_skinnedGeometry || g_viewportBiasOffset <= 0.0f)
+		if (!ShouldFlip() || g_offsetStage != OffsetStage::kRaster || g_viewportBiasOffset <= 0.0f)
 			return 0;
 		return std::max(1, static_cast<int>(std::lround(g_viewportBiasOffset * kRasterBiasUnitsPerDepth * globals::features::reverseZ.GetViewportBiasScale())));
 	}
@@ -396,6 +420,8 @@ void ReverseZ::SetupDepthTargets()
 	convertedTargetMask = 0;
 	size_t converted = 0;
 	for (auto target : kReverseTargets) {
+		if (target != RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN && !IsConvertedDepthTarget(static_cast<uint32_t>(RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN)))
+			break;
 		auto& data = renderer->GetDepthStencilData().depthStencils[target];
 		if (!data.texture) {
 			logger::debug("ReverseZ: depth target {} is not allocated on this runtime", static_cast<int>(target));
@@ -488,6 +514,12 @@ void ReverseZ::SetupDepthTargets()
 	}
 
 	depthTargetsConverted = converted > 0;
+	if (!depthTargetsConverted) {
+		conversionFailed = true;
+		activeThisBoot = false;
+		logger::error("ReverseZ: the main depth buffer could not be converted, falling back to the game's standard depth");
+		return;
+	}
 	logger::info("ReverseZ: converted {} depth targets to D32_FLOAT_S8X24_UINT", converted);
 	InstallRuntimeHooks();
 }
@@ -1015,18 +1047,40 @@ namespace
 
 void ReverseZ::SetSkinnedGeometry(bool a_skinned)
 {
-	if (g_skinnedGeometry == a_skinned)
-		return;
 	g_skinnedGeometry = a_skinned;
+}
+
+void ReverseZ::UpdateDecalOffset()
+{
+	auto* state = globals::state;
+	auto& permutation = state->permutationData;
+	permutation.DecalDepthOffset = 0.0f;
+	permutation.DecalDepthLimit = 0.0f;
+	if (g_viewportBiasOffset <= 0.0f || !ShouldFlip())
+		return;
+
+	auto stage = g_skinnedGeometry ? OffsetStage::kRaster : OffsetStage::kViewport;
+	if (!g_skinnedGeometry && g_decalOffset && g_viewportBaseMaxDepth > kWorldDepthRangeThreshold && state->currentShader && state->customVertexShader) {
+		const auto type = state->currentShader->shaderType.get();
+		if (type == RE::BSShader::Type::Lighting || (type == RE::BSShader::Type::Utility && IsShadowMaskDescriptor(state->modifiedVertexDescriptor)))
+			stage = OffsetStage::kVertexShader;
+	}
 
 	auto* context = globals::d3d::context;
-	if (!context || !ShouldFlip() || g_viewportBiasOffset <= 0.0f || g_requestedViewportCount == 0)
+	if (stage != g_offsetStage) {
+		g_offsetStage = stage;
+		g_mappedViewports[0] = MapViewport(0, g_requestedViewports[0]);
+		ID3D11DeviceContext_RSSetViewports::func(context, g_requestedViewportCount, g_mappedViewports);
+		if (g_requestedRasterState && GetRasterBias() != g_boundRasterBias)
+			BindRasterState(context);
+	}
+	if (stage != OffsetStage::kVertexShader)
 		return;
 
-	g_mappedViewports[0] = MapViewport(0, g_requestedViewports[0]);
-	ID3D11DeviceContext_RSSetViewports::func(context, g_requestedViewportCount, g_mappedViewports);
-	if (g_requestedRasterState && GetRasterBias() != g_boundRasterBias)
-		BindRasterState(context);
+	permutation.DecalDepthOffset = g_viewportBiasOffset * GetNearPlaneRatio();
+	permutation.DecalDepthLimit = kMaxDecalOffsetDistance * *globals::game::cameraNear * g_viewportBiasOffset / kBlendedDecalOffset;
+	auto* permutationBuffer = state->permutationCB->CB();
+	context->VSSetConstantBuffers(4, 1, &permutationBuffer);
 }
 
 void ReverseZ::InstallRuntimeHooks()
@@ -1068,10 +1122,10 @@ void ReverseZ::DrawSettings()
 		"Inverts the depth range so precision is spread evenly over the view distance.\n"
 		"Requires a game restart."));
 
-	if (settings.EnableReverseZ != activeThisBoot)
+	if (!conversionFailed && settings.EnableReverseZ != activeThisBoot)
 		ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f), "%s", T(TKEY("restart_required"), "Restart the game to apply."));
 
-	if (activeThisBoot && !depthTargetsConverted)
+	if (conversionFailed)
 		ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", T(TKEY("status_failed"), "The depth buffer could not be reallocated; see the log."));
 
 	{
@@ -1091,7 +1145,8 @@ void ReverseZ::DrawSettings()
 			"That offset already grows with distance instead of distance squared, so overlays stay behind "
 			"clothing at range. Raise this only if they still show through.\n"
 			"Step back one if overlays start to flicker. 0 keeps the full offset.\n"
-			"Decals on static meshes such as moss, hay and dirt always keep the game's own offset."));
+			"Decals on static meshes such as moss, hay and dirt keep the game's own offset up close. Far away it stops "
+			"growing at 2 units, so they no longer show through objects in front of them."));
 	}
 }
 

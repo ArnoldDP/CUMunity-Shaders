@@ -365,10 +365,20 @@ Skin::SkinData Skin::MakeData(const SkinMaterials::Material& a_material, bool a_
 	return data;
 }
 
+const Skin::SkinData& Skin::GetDefaultData(bool a_head)
+{
+	if (defaultDataRevision != revision) {
+		const auto material = Resolve({}, settings.DefaultProfile);
+		defaultData = { MakeData(material, false), MakeData(material, true) };
+		defaultDataRevision = revision;
+	}
+	return defaultData[a_head];
+}
+
 Skin::SkinData Skin::GetCommonBufferData()
 {
 	std::lock_guard lock(mutex);
-	return MakeData(Resolve({}, settings.DefaultProfile), false);
+	return GetDefaultData(false);
 }
 
 Skin::FaceWeights Skin::GetFaceWeights(RE::BSGeometry* a_geometry)
@@ -474,7 +484,7 @@ void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 	if (!PerGeometryCB)
 		return;
 	PerGeometryData data{};
-	data.profile = MakeData(Resolve({}, settings.DefaultProfile), false);
+	data.profile = GetDefaultData(false);
 	data.profile.skinParams.w = 0;
 	if (a_pass && a_pass->geometry && !SkinSurfaces::IsRaceMenuOverlay(a_pass->geometry, a_pass->shaderProperty)) {
 		// GetWetness walks the parent chain to find the actor; skip statics, which are never skinned.
@@ -504,7 +514,7 @@ void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 			auto& entry = Observe(a_pass->geometry, a_pass->shaderProperty);
 			data.condition = GetCondition(a_pass->geometry);
 			data.condition.w = entry.extremity;
-			data.profile = MakeData(Resolve({}, settings.DefaultProfile), entry.head);
+			data.profile = GetDefaultData(entry.head);
 			data.profile.skinDetailParams.w = 0;
 			// Wrinkles fade out over the last quarter of their distance, creases over the last quarter of 40% of it.
 			float wrinkleFade = 0, creaseFade = 0;

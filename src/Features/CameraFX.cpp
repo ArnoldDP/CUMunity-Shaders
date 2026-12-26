@@ -491,6 +491,8 @@ void CameraFX::SetupResources()
 
 void CameraFX::ClearShaderCache()
 {
+	shaders.Cancel();
+	shadersQueued = false;
 	vertexShader = nullptr;
 	scenePixelShader = nullptr;
 	lensPixelShader = nullptr;
@@ -498,13 +500,6 @@ void CameraFX::ClearShaderCache()
 	visibilityShader = nullptr;
 	dirtBakeShader = nullptr;
 	frostBakeShader = nullptr;
-	vertexShaderFailed = false;
-	sceneShaderFailed = false;
-	lensShaderFailed = false;
-	combatLensShaderFailed = false;
-	visibilityShaderFailed = false;
-	dirtBakeShaderFailed = false;
-	frostBakeShaderFailed = false;
 	dirtBakeFailed = false;
 	frostBakeFailed = false;
 	lensDirt.reset();
@@ -514,71 +509,22 @@ void CameraFX::ClearShaderCache()
 	sceneCopyFailed = false;
 }
 
-ID3D11VertexShader* CameraFX::GetVS()
-{
-	if (!vertexShader && !vertexShaderFailed) {
-		vertexShader.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\CameraFX\\FullscreenVS.hlsl", {}, "vs_5_0")));
-		vertexShaderFailed = !vertexShader;
-	}
-	return vertexShader.get();
-}
-
-ID3D11PixelShader* CameraFX::GetScenePS()
-{
-	if (!scenePixelShader && !sceneShaderFailed) {
-		scenePixelShader.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\CameraFX\\ScenePS.hlsl", {}, "ps_5_0")));
-		sceneShaderFailed = !scenePixelShader;
-	}
-	return scenePixelShader.get();
-}
-
-ID3D11PixelShader* CameraFX::GetLensPS()
-{
-	if (!lensPixelShader && !lensShaderFailed) {
-		lensPixelShader.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\CameraFX\\LensPS.hlsl", {}, "ps_5_0")));
-		lensShaderFailed = !lensPixelShader;
-	}
-	return lensPixelShader.get();
-}
-
-ID3D11PixelShader* CameraFX::GetCombatLensPS()
-{
-	if (!combatLensPixelShader && !combatLensShaderFailed) {
-		combatLensPixelShader.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\CameraFX\\LensPS.hlsl", { { "COMBAT_PASS", "" } }, "ps_5_0")));
-		combatLensShaderFailed = !combatLensPixelShader;
-	}
-	return combatLensPixelShader.get();
-}
-
-ID3D11ComputeShader* CameraFX::GetVisibilityCS()
-{
-	if (!visibilityShader && !visibilityShaderFailed) {
-		visibilityShader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\CameraFX\\LightVisibilityCS.hlsl", {}, "cs_5_0")));
-		visibilityShaderFailed = !visibilityShader;
-	}
-	return visibilityShader.get();
-}
-
-ID3D11ComputeShader* CameraFX::GetBakeCS(bool a_frost)
-{
-	auto& shader = a_frost ? frostBakeShader : dirtBakeShader;
-	bool& failed = a_frost ? frostBakeShaderFailed : dirtBakeShaderFailed;
-	if (!shader && !failed) {
-		shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\CameraFX\\LensBakeCS.hlsl", { { a_frost ? "BAKE_FROST" : "BAKE_DIRT", "" } }, "cs_5_0")));
-		failed = !shader;
-	}
-	return shader.get();
-}
-
 bool CameraFX::EnsurePipeline()
 {
-	pipelineReady = GetVS() && GetScenePS() && GetLensPS();
-	if (pipelineReady) {
-		GetVisibilityCS();
-		GetCombatLensPS();
-		GetBakeCS(false);
-		GetBakeCS(true);
+	if (!shadersQueued) {
+		shadersQueued = true;
+		shaders.Add(vertexShader, L"Data\\Shaders\\CameraFX\\FullscreenVS.hlsl");
+		shaders.Add(scenePixelShader, L"Data\\Shaders\\CameraFX\\ScenePS.hlsl");
+		shaders.Add(lensPixelShader, L"Data\\Shaders\\CameraFX\\LensPS.hlsl");
+		shaders.Add(combatLensPixelShader, L"Data\\Shaders\\CameraFX\\LensPS.hlsl", { { "COMBAT_PASS", "" } });
+		shaders.Add(visibilityShader, L"Data\\Shaders\\CameraFX\\LightVisibilityCS.hlsl");
+		shaders.Add(dirtBakeShader, L"Data\\Shaders\\CameraFX\\LensBakeCS.hlsl", { { "BAKE_DIRT", "" } });
+		shaders.Add(frostBakeShader, L"Data\\Shaders\\CameraFX\\LensBakeCS.hlsl", { { "BAKE_FROST", "" } });
 	}
+	shaders.Publish();
+	if (shaders.Pending())
+		return false;
+	pipelineReady = vertexShader && scenePixelShader && lensPixelShader;
 	if (!pipelineReady && !pipelineFailureLogged) {
 		pipelineFailureLogged = true;
 		logger::error("[CameraFX] Shaders failed to compile, leaving screen effects to the game");
@@ -781,7 +727,7 @@ void CameraFX::EnsureLensTextures(bool a_needFrost, float a_deltaTime)
 	auto bake = [&](eastl::unique_ptr<Texture2D>& a_texture, bool& a_failed, bool a_frost, UINT a_width, UINT a_height, DXGI_FORMAT a_format, const char* a_name) {
 		if (a_texture || a_failed)
 			return;
-		auto* shader = GetBakeCS(a_frost);
+		auto* shader = (a_frost ? frostBakeShader : dirtBakeShader).get();
 		if (!shader) {
 			a_failed = true;
 			return;
@@ -1275,7 +1221,7 @@ void CameraFX::DrawBeforeInterface()
 		return draw;
 	};
 	const PassDraw weatherDraw = plan(weatherPass, lensPixelShader.get());
-	const PassDraw combatDraw = plan(combatPass, GetCombatLensPS());
+	const PassDraw combatDraw = plan(combatPass, combatLensPixelShader.get());
 	const bool lensDraws = weatherDraw.overlay || weatherDraw.additive || combatDraw.overlay || combatDraw.additive;
 	const bool needsCopy = sceneActive || lensDraws;
 
@@ -1330,7 +1276,7 @@ void CameraFX::DrawBeforeInterface()
 		context->OMSetRenderTargets(0, nullptr, nullptr);
 
 	if (lightsActive && depthSRV && visibility && visibilityConstants) {
-		if (auto cs = GetVisibilityCS()) {
+		if (auto cs = visibilityShader.get()) {
 			const float alpha = 1.0f - std::exp(-kVisibilityRate * deltaTime);
 			for (auto& light : visibilityData.Lights)
 				light.w = alpha;

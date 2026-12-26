@@ -885,6 +885,8 @@ void SnowDeformation::SetupResources()
 void SnowDeformation::ClearShaderCache()
 {
 	EndLandscapeDraw();
+	asyncShaders.Cancel();
+	shadersQueued = false;
 	updateCS = nullptr;
 	copyCS = nullptr;
 	probeCS = nullptr;
@@ -905,32 +907,29 @@ bool SnowDeformation::EnsureShaders()
 {
 	if (shaderCompileFailed)
 		return false;
+	asyncShaders.Publish();
 	if (updateCS && copyCS && lightingHS && lightingDS && depthHS && depthDS)
 		return true;
 
-	const std::vector<std::pair<const char*, const char*>> lightingDefines;
-	const std::vector<std::pair<const char*, const char*>> depthDefines{ { "DEPTH_ONLY", "" } };
-	std::vector<std::pair<const char*, const char*>> updateDefines{ { "SNOW_COVER", "" } };
-	updateSkylighting = globals::features::skylighting.loaded;
-	if (updateSkylighting)
-		updateDefines.push_back({ "SKYLIGHTING", "" });
+	if (!shadersQueued) {
+		shadersQueued = true;
+		const Util::AsyncShaderSet::Defines depthDefines{ { "DEPTH_ONLY", "" } };
+		Util::AsyncShaderSet::Defines updateDefines{ { "SNOW_COVER", "" } };
+		updateSkylighting = globals::features::skylighting.loaded;
+		if (updateSkylighting)
+			updateDefines.push_back({ "SKYLIGHTING", "" });
 
-	if (!updateCS)
-		updateCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationUpdateCS.hlsl", updateDefines, "cs_5_0")));
-	if (!copyCS)
-		copyCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationCopyCS.hlsl", {}, "cs_5_0")));
-	if (!lightingHS)
-		lightingHS.attach(static_cast<ID3D11HullShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", lightingDefines, "hs_5_0")));
-	if (!lightingDS)
-		lightingDS.attach(static_cast<ID3D11DomainShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl", lightingDefines, "ds_5_0")));
-	if (!depthHS)
-		depthHS.attach(static_cast<ID3D11HullShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", depthDefines, "hs_5_0")));
-	if (!depthDS)
-		depthDS.attach(static_cast<ID3D11DomainShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl", depthDefines, "ds_5_0")));
-	if (!probeCS)
-		probeCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationProbeCS.hlsl", {}, "cs_5_0")));
-	if (!blanketCS)
-		blanketCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationBlanketCS.hlsl", updateDefines, "cs_5_0")));
+		asyncShaders.Add(updateCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationUpdateCS.hlsl", updateDefines);
+		asyncShaders.Add(copyCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationCopyCS.hlsl");
+		asyncShaders.Add(lightingHS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl");
+		asyncShaders.Add(lightingDS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl");
+		asyncShaders.Add(depthHS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", depthDefines);
+		asyncShaders.Add(depthDS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl", depthDefines);
+		asyncShaders.Add(probeCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationProbeCS.hlsl");
+		asyncShaders.Add(blanketCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationBlanketCS.hlsl", updateDefines);
+	}
+	if (asyncShaders.Pending())
+		return false;
 
 	shaderCompileFailed = !(updateCS && copyCS && lightingHS && lightingDS && depthHS && depthDS);
 	if (shaderCompileFailed)
@@ -2063,6 +2062,7 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		context->CSSetShaderResources(IceCover::LAND_SLOT, 1, &landView);
 
 		if (entryCount > 0) {
+			EnsureFieldTextures();
 			tileList->Update(entries.data(), sizeof(TileEntry) * entries.size());
 			{
 				constexpr uint32_t copyBlocks = (kTileTexels + 2 + 7) / 8;
@@ -2176,7 +2176,6 @@ void SnowDeformation::UpdateField()
 		return;
 	const RE::NiPoint3 position = player->GetPosition();
 	const RE::FormID worldspace = worldspaceForm->GetFormID();
-	EnsureFieldTextures();
 	if (!windowValid || worldspace != windowWorldspace)
 		ClearField();
 	windowValid = true;
@@ -3250,6 +3249,8 @@ void SnowDeformation::DataLoaded()
 		source->AddEventSink<RE::TESEquipEvent>(&equipSink);
 	}
 	LoadRoadTextures();
+	if (settings.Enabled)
+		EnsureShaders();
 }
 
 void SnowDeformation::LoadRoadTextures()

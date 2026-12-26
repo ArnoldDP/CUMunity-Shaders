@@ -87,13 +87,14 @@ public:
 		float PuddleWetness;
 		Settings settings;
 		uint pad0[3];
+		float4 LoadedArea;  // xy: world centre of the loaded cells, z: half their side
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
 	bool rainFlowLatched = false;
 	bool rainFlowAtBoot = false;
 	static_assert(sizeof(Settings) == 148);
 	static_assert(offsetof(PerFrame, settings) == 80);
-	static_assert(sizeof(PerFrame) == 240);
+	static_assert(sizeof(PerFrame) == 256);
 
 	struct DebugSettings
 	{

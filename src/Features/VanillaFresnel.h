@@ -35,13 +35,12 @@ struct VanillaFresnel : public Feature
 		uint Enable = true;
 		uint EnableGGX = false;
 		uint EnableDynamicCubemapsConversion = false;
-		uint EnableEyeSpecialHandling = true;
 		float RoughnessMultiplier = 1.0f;
 		float SpecularRoughnessBlend = 1.0f;
 		float BaseF0Multiplier = 0.32f;
 		float MinF0 = 0.02f;
 		float CubemapToF0Multiplier = 1.0f;
 		float ComplexMaterialF0Multiplier = 1.0f;
-		float pad[2];
+		float pad[3];
 	} settings;
 };
