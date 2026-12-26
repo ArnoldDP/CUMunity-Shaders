@@ -871,6 +871,11 @@ namespace WaterSurface
 
 			const float2 sampleUv = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(clamp(refractionUv, minUv, maxUv));
 			result.scene = PreExposure::Decode(RefractionTex.SampleLevel(RefractionSampler, sampleUv, 0).xyz);
+#		if defined(UNDERWATER)
+			// Waves scatter the sun disc into single glaring pixels, which flicker and flood bloom. Mirrors
+			// GetWaterDiffuseColor.
+			result.scene *= min(1.0, MaxUnderwaterExposedRadiance * PreExposure::InverseScale / max(max(result.scene.x, max(result.scene.y, result.scene.z)), 1e-6));
+#		endif
 		}
 #	endif
 		return result;
@@ -1364,7 +1369,19 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 surfaceColor = surfaceRadiance / max(opacity, 1e-3);
 #			if defined(SNOW_COVER)
 	[branch] if (iceSurface)
-		IceCover::Apply(ice, positionWS, viewDirection, reflection, dirShadow, skylightingDiffuse, Normals01Sampler, surfaceColor, opacity);
+	{
+		// The share of the sun that the sky and the fog let through to the ice. Mirrors Water.hlsl's.
+		float3 iceSunlight = dirShadow;
+#				if defined(PHYSICAL_SKY)
+		if (SharedData::physSkyData.enabled)
+			iceSunlight *= PhysSky::SampleDirLightTr(DepthSampler) * PhysSky::GetDirlightTransmittance(positionWS + FrameBuffer::CameraPosAdjust.xyz, DepthSampler, true);
+#				endif
+#				if defined(EXP_HEIGHT_FOG)
+		if (SharedData::exponentialHeightFogSettings.enabled)
+			iceSunlight *= ExponentialHeightFog::GetSunlightFogAttenuation(positionWS, FrameBuffer::CameraPosAdjust.xyz);
+#				endif
+		IceCover::Apply(ice, positionWS, viewDirection, reflection, iceSunlight, skylightingDiffuse, Normals01Sampler, surfaceColor, opacity);
+	}
 #			endif
 	surfaceColor = ApplyWaterSurfaceMedium(surfaceColor, input);
 
