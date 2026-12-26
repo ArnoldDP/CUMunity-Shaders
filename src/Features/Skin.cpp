@@ -130,11 +130,11 @@ void Skin::DrawSettings()
 	if (Util::Button(T("feature.skin.reload_skin_resources", "Reload skin resources")))
 		ReloadResources();
 	DrawGlobalSettings();
-	ImGui::SliderFloat(T("feature.skin.eyelid_shadow", "Eyelid shadow"), &settings.EyelidShadow, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	changed |= ImGui::SliderFloat(T("feature.skin.eyelid_shadow", "Eyelid shadow"), &settings.EyelidShadow, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T("feature.skin.eyelid_shadow_tooltip", "Darkens the eyeball towards the upper lid, and a little towards the lower one, as the lids and lashes shade it. 0 turns it off. Assumes the head is roughly upright."));
 	}
-	ImGui::SliderFloat(T("feature.skin.eye_smooth_normal", "Smooth eyeball shading"), &settings.EyeSmoothNormal, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	changed |= ImGui::SliderFloat(T("feature.skin.eye_smooth_normal", "Smooth eyeball shading"), &settings.EyeSmoothNormal, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T("feature.skin.eye_smooth_normal_tooltip", "At 1, eyes are lit as a perfect sphere around the centre of each eye, which gives a clean, round, wet highlight. At 0 they use their own mesh and normal map, as before."));
 	}
