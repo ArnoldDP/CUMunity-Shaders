@@ -1343,6 +1343,12 @@ struct TreeInstancing::Hooks
 	{
 		static void thunk(ID3D11DeviceContext* a_context, UINT a_indexCount, UINT a_startIndexLocation, INT a_baseVertexLocation)
 		{
+			// The detour is on the runtime's own function, so other plugins' devices draw through it too, on any thread.
+			// The held rows go up on the game's context, which only its own draws may use
+			if (a_context != globals::d3d::context) {
+				func(a_context, a_indexCount, a_startIndexLocation, a_baseVertexLocation);
+				return;
+			}
 			auto& feature = globals::features::treeInstancing;
 			if (feature.active.geometrySet) {
 				if (feature.OnDrawIndexed(a_context, a_indexCount, a_startIndexLocation, a_baseVertexLocation)) {

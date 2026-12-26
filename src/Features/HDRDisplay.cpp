@@ -1076,11 +1076,13 @@ namespace
 	// separate buffer. Mods using [InvSrcAlpha, Zero] (e.g. IED) write alpha*(1-alpha) instead
 	// of alpha, causing ~94% scene bleed through opaque windows in the HDROutputCS composite.
 	// Only states set while the UI target is bound are patched, so other passes keep the alpha they write.
+	// The detour is on the runtime's own function, so other plugins' devices come through it too, on any thread. Those
+	// calls go straight on: the state cache and the game's bound target belong to the game's context.
 	struct ID3D11DeviceContext_OMSetBlendState
 	{
 		static void WINAPI thunk(ID3D11DeviceContext* This, ID3D11BlendState* pBlendState, const FLOAT BlendFactor[4], UINT SampleMask)
 		{
-			if (pBlendState) {
+			if (This == globals::d3d::context && pBlendState) {
 				auto& hdr = globals::features::hdrDisplay;
 				const bool d3d11HdrCapture = hdr.loaded && hdr.settings.enableHDR && hdr.uiTexture;
 				const bool fgCapture = globals::features::upscaling.d3d12SwapChainActive;

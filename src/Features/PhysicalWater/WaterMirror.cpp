@@ -139,8 +139,10 @@ void WaterMirror::BSCubeMapCamera_SetFace::thunk(RE::BSCubeMapCamera* a_camera, 
 
 void WaterMirror::ID3D11DeviceContext_RSSetViewports::thunk(ID3D11DeviceContext* a_context, UINT a_count, const D3D11_VIEWPORT* a_viewports)
 {
-	// The engine sets a face's viewport to the whole face; the planar target's is smaller and not square
-	if (redirect && redirect->active && a_context == globals::d3d::context && a_viewports && a_count >= 1 &&
+	// The engine sets a face's viewport to the whole face; the planar target's is smaller and not square.
+	// The context goes first: other plugins' devices come through here on any thread, and redirect points into the
+	// stack of the thread that renders the face
+	if (a_context == globals::d3d::context && redirect && redirect->active && a_viewports && a_count >= 1 &&
 		a_count <= D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE) {
 		const D3D11_VIEWPORT& first = a_viewports[0];
 		if (first.TopLeftX == 0.0f && first.TopLeftY == 0.0f && first.Width == redirect->faceSize && first.Height == redirect->faceSize) {
