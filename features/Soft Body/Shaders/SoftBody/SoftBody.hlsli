@@ -37,8 +37,8 @@ namespace SoftBody
 	StructuredBuffer<uint> Contacts : register(t91);  // Pressure and stretch in the low 16 bits
 	StructuredBuffer<uint> Surfaces : register(t92);  // Rest normal and curve weight packed into four bytes
 
-	// Where the rows of the shape being drawn begin. All zero for a draw of anything else.
-	cbuffer Shape : register(b8)
+	// Where the rows of the shape being drawn begin
+	cbuffer Shape : register(b7)  // Skinned.hlsli takes b8
 	{
 		uint VertexCount;
 		uint Flags;

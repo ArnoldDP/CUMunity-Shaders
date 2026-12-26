@@ -25,7 +25,7 @@ namespace
 {
 	// Mirror SoftBody::Vertices, the two buffers after it and SoftBody::Shape in SoftBody.hlsli
 	constexpr UINT kRecordSlot = 90;
-	constexpr UINT kShapeSlot = 8;
+	constexpr UINT kShapeSlot = 7;  // b8 holds Better Deformation's bone strengths (Common/Skinned.hlsli)
 	constexpr uint32_t kHasVertices = 1 << 0;
 	constexpr uint32_t kHasContacts = 1 << 1;
 	constexpr uint32_t kHasSurfaces = 1 << 2;
@@ -551,6 +551,8 @@ void SoftBody::BeginDraw(const RE::BSShader& a_shader, const RE::BSRenderPass* a
 	auto* context = globals::d3d::context;
 	ID3D11Buffer* shapeBuffer = slot.shape->CB();
 	context->VSSetShaderResources(kRecordSlot, kKinds, views);
+	if (!bound)
+		context->VSGetConstantBuffers(kShapeSlot, 1, replacedConstants.put());
 	context->VSSetConstantBuffers(kShapeSlot, 1, &shapeBuffer);
 	context->VSSetShader(reinterpret_cast<ID3D11VertexShader*>(vertexShader->shader), nullptr, 0);
 	if (pixelShader)
@@ -662,9 +664,10 @@ void SoftBody::EndDraw()
 	auto* context = globals::d3d::context;
 	if (bound) {
 		ID3D11ShaderResourceView* views[kKinds] = {};
-		ID3D11Buffer* shape = nullptr;
+		ID3D11Buffer* replaced = replacedConstants.get();
 		context->VSSetShaderResources(kRecordSlot, kKinds, views);
-		context->VSSetConstantBuffers(kShapeSlot, 1, &shape);
+		context->VSSetConstantBuffers(kShapeSlot, 1, &replaced);
+		replacedConstants = nullptr;
 		bound = false;
 	}
 	if (variant) {

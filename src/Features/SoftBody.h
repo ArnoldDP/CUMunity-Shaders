@@ -190,6 +190,7 @@ private:
 	uint32_t sharedDrawsLastFrame = 0;
 	uint frame = UINT_MAX;
 	bool bound = false;
+	winrt::com_ptr<ID3D11Buffer> replacedConstants;  // what the shape's slot held before this draw (grass uses it too)
 	uint32_t variant = 0;       // descriptor bit of the SOFT_BODY variants bound for this draw, 0 when none are
 	bool pixelVariant = false;  // the pixel shader was switched too
 	bool curvePending = false;  // the shape bound for this draw has surface records
