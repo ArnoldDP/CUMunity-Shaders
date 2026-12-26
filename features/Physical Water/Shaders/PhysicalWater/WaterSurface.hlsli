@@ -425,8 +425,8 @@ namespace WaterSurface
 		const float path = distance - surfaceDistance;
 		const float depthBelow = abs(surfacePosition.z - surfacePosition.z * (distance / surfaceDistance));
 		float2 column = float2(path, path >= 0.0 ? depthBelow : -depthBelow);
-#	if defined(HORIZON_FIX)
-		if (HorizonFix::IsEmptyDepth(DepthTex.Load(float3(pixel, 0)).x))
+#	if defined(EXTENDED_HORIZON)
+		if (ExtendedHorizon::Enabled() && ExtendedHorizon::IsEmptyDepth(DepthTex.Load(float3(pixel, 0)).x))
 			column = kOpaquePath;
 #	endif
 		return column;
@@ -1147,7 +1147,7 @@ PS_OUTPUT main(PS_INPUT input)
 			// Water has no engine shadow mask, so only shadow casters with a cached local shadow can light it.
 			const bool localShadow = light.lightFlags & LightLimitFix::LightFlags::LocalShadow;
 			const bool specularBlocked = (light.lightFlags & LightLimitFix::LightFlags::ShadowCaster) && !localShadow;
-			if (LightLimitFix::IsLightIgnored(light) || (specularBlocked && !SharedData::InInterior))
+			if (LightLimitFix::IsLightIgnored(light) || (light.lightFlags & LightLimitFix::LightFlags::NoWater) || (specularBlocked && !SharedData::InInterior))
 				continue;
 
 			const float3 lightVector = light.positionWS.xyz - positionWS;
@@ -1391,8 +1391,8 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 finalColor = lerp(sceneColor, surfaceColor, opacity);
 
-#			if defined(HORIZON_FIX) && (defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG))
-	if (SharedData::PostWaterComposite && inWorld && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
+#			if defined(EXTENDED_HORIZON) && (defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG))
+	if (ExtendedHorizon::Enabled() && SharedData::PostWaterComposite && inWorld && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
 		finalColor = ApplyFarWaterMedium(finalColor, positionWS, input.HPosition.z, screenUV);
 #			endif
 #		endif
