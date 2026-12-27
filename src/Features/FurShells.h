@@ -53,7 +53,7 @@ struct FurShells : Feature
 	virtual void RestoreDefaultSettings() override;
 	virtual void SetupResources() override;
 	virtual void PostPostLoad() override;
-	/** @brief Installs the geometry hooks, outside Soft Body's so that the shells use the shader variants it selects. */
+	/** @brief Installs the geometry hooks. */
 	virtual void DataLoaded() override;
 	virtual void Reset() override;
 	virtual void GenerateShaderPermutations(RE::BSShader* a_shader) override;
@@ -63,8 +63,6 @@ struct FurShells : Feature
 	bool DrawShells(UINT a_indexCount, UINT a_startIndexLocation, INT a_baseVertexLocation);
 	void RenderDeferredShells();
 	bool IsDrawing() const { return instanceCount != 0 || replaying; }
-	/** @brief Descriptor bits of the vertex shader bound for the coming draw that State's descriptor lacks. */
-	uint32_t GetBoundVertexFlags() const;
 
 private:
 	struct Hooks;

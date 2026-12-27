@@ -113,10 +113,9 @@ namespace
 		Bit(UtilityFlags::GrayscaleMask) | Bit(UtilityFlags::RenderShadowmask) | Bit(UtilityFlags::RenderShadowmaskSpot) |
 		Bit(UtilityFlags::RenderShadowmaskPb) | Bit(UtilityFlags::RenderShadowmaskDpb) | Bit(UtilityFlags::RenderBaseTexture) |
 		Bit(UtilityFlags::LodObject) | Bit(UtilityFlags::LocalMapFogOfWar) | Bit(UtilityFlags::OpaqueEffect) |
-		Bit(UtilityFlags::TruePbr) | Bit(UtilityFlags::SoftBody);
+		Bit(UtilityFlags::TruePbr);
 
 	// Bits that mean a Lighting vertex shader is not the plain tree shader the instanced variant stands in for.
-	// WorldMap shares its bit with SoftBody.
 	constexpr std::uint32_t kLightingRejectedBits =
 		Bit(LightingFlags::Skinned) | Bit(LightingFlags::FurShells) | Bit(LightingFlags::FurShellsDepth) |
 		Bit(LightingFlags::Reflections) | Bit(LightingFlags::WorldMap) | Bit(LightingFlags::TreeInstancing);

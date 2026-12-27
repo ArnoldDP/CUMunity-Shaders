@@ -23,7 +23,6 @@
 #include "Features/RenderDoc.h"
 #include "Features/ReverseZ.h"
 #include "Features/SnowCover.h"
-#include "Features/SoftBody.h"
 #include "Features/TreeWind.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/WetnessEffects.h"
@@ -192,13 +191,11 @@ namespace SIE
 		static void GetLightingShaderDefines(uint32_t descriptor, std::span<D3D_SHADER_MACRO> defines)
 		{
 			static REL::Relocation<void(uint32_t, D3D_SHADER_MACRO*)> VanillaGetLightingShaderDefines(RELOCATION_ID(101631, 108698));
-			constexpr uint32_t softBodyBits = static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Skinned) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::SoftBody);
-			const bool softBody = (descriptor & softBodyBits) == softBodyBits;
 			constexpr uint32_t treeInstancingBit = static_cast<uint32_t>(ShaderCache::LightingShaderFlags::TreeInstancing);
 			const bool treeInstancing = (descriptor & treeInstancingBit) != 0 && ShaderCache::GetLightingTechnique(descriptor) == ShaderCache::LightingShaderTechniques::TreeAnim;
 			constexpr auto pbrMatoBit = static_cast<uint32_t>(ShaderCache::LightingShaderFlags::PbrMato);
 			const bool pbrMato = (descriptor & pbrMatoBit) && (descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::ProjectedUV)) && !(descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::TruePbr));
-			VanillaGetLightingShaderDefines(descriptor & ~((softBody ? static_cast<uint32_t>(ShaderCache::LightingShaderFlags::SoftBody) : 0u) | (treeInstancing ? treeInstancingBit : 0u) | (pbrMato ? pbrMatoBit : 0u) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Reflections) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoWetness)), defines.data());
+			VanillaGetLightingShaderDefines(descriptor & ~((treeInstancing ? treeInstancingBit : 0u) | (pbrMato ? pbrMatoBit : 0u) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Reflections) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoWetness)), defines.data());
 
 			size_t lastIndex = std::ranges::find_if(defines, [](const D3D_SHADER_MACRO& macro) { return macro.Name == nullptr; }) - defines.begin();
 
@@ -227,9 +224,6 @@ namespace SIE
 				if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::FurShellsDepth)) != 0) {
 					defines[lastIndex++] = { "FUR_SHELLS_DEPTH", nullptr };
 				}
-			}
-			if (softBody) {
-				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
 			}
 			if (treeInstancing) {
 				defines[lastIndex++] = { "TREE_INSTANCING", nullptr };
@@ -574,9 +568,6 @@ namespace SIE
 			if (descriptor & static_cast<uint32_t>(ShaderCache::EffectShaderFlags::Deferred)) {
 				defines[lastIndex++] = { "DEFERRED", nullptr };
 			}
-			if (descriptor & static_cast<uint32_t>(ShaderCache::EffectShaderFlags::SoftBody)) {
-				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
-			}
 
 			for (auto* feature : Feature::GetFeatureList()) {
 				if (feature->loaded && feature->HasShaderDefine(RE::BSShader::Type::Effect)) {
@@ -785,12 +776,6 @@ namespace SIE
 			}
 			if (descriptor & static_cast<uint32_t>(TruePbr)) {
 				defines[lastIndex++] = { "TRUE_PBR", nullptr };
-			}
-			if (descriptor & static_cast<uint32_t>(SoftBody)) {
-				defines[lastIndex++] = { globals::features::softBody.GetShaderDefineName().data(), nullptr };
-				if (::SoftBody::CanCurveUtility(descriptor)) {
-					defines[lastIndex++] = { "SOFT_BODY_UTILITY_CURVE", nullptr };
-				}
 			}
 
 			if (hasShadowMask) {
