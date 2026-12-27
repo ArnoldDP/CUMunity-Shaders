@@ -56,7 +56,6 @@ struct PostProcessing;
 struct ScreenshotFeature;
 struct Skin;
 struct SnowCover;
-struct SoftBody;
 struct SoftSkin;
 struct ParticleSim;
 struct ProceduralLightning;
@@ -184,7 +183,6 @@ namespace globals
 		extern PostProcessing postProcessing;
 		extern Skin skin;
 		extern SnowCover snowCover;
-		extern SoftBody softBody;
 		extern SoftSkin softSkin;
 		extern ParticleSim particleSim;
 		extern ProceduralLightning proceduralLightning;

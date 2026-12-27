@@ -583,16 +583,6 @@ namespace SIE
 		static std::string GetDefinesString(const RE::BSShader& shader, uint32_t descriptor);
 		/** @brief Returns the engine and feature defines for compiling a matching shader technique. */
 		static std::vector<std::pair<const char*, const char*>> GetTechniqueDefines(const RE::BSShader& shader, uint32_t descriptor);
-		/** @brief GetTechniqueDefines with an empty value for valueless defines, as Util::CompileShader takes them. */
-		static std::vector<std::pair<const char*, const char*>> GetDefinePairs(const RE::BSShader& shader, uint32_t descriptor)
-		{
-			auto defines = GetTechniqueDefines(shader, descriptor);
-			for (auto& define : defines) {
-				if (!define.second)
-					define.second = "";
-			}
-			return defines;
-		}
 
 		uint64_t GetCachedHitTasks();
 		uint64_t GetCompletedTasks();
@@ -731,8 +721,6 @@ namespace SIE
 			AnisoLighting = 1 << 16,  // Reused for glint with PBR
 			AmbientSpecular = 1 << 17,
 			WorldMap = 1 << 18,
-			// Shares the world map bit on skinned draws: the world map never draws skinned geometry
-			SoftBody = 1 << 18,
 			BaseObjectIsSnow = 1 << 19,
 			DoAlphaTest = 1 << 20,
 			Snow = 1 << 21,
@@ -858,8 +846,7 @@ namespace SIE
 			SkyObject = 1 << 24,
 			MsnSpuSkinned = 1 << 25,
 			MotionVectorsNormals = 1 << 26,
-			Deferred = 1 << 27,
-			SoftBody = 1 << 29,
+			Deferred = 1 << 27
 		};
 
 		enum class UtilityShaderFlags : uint64_t
@@ -896,7 +883,6 @@ namespace SIE
 			LocalMapFogOfWar = 1 << 28,
 			OpaqueEffect = 1 << 29,
 			TruePbr = 1 << 30,
-			SoftBody = 1u << 31,
 		};
 
 		// Shader blocking data for developer mode

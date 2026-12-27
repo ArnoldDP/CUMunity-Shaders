@@ -898,13 +898,6 @@ namespace SharedData
 		float2 pad0;
 	};
 
-	struct SoftBodySettings
-	{
-		float PressureBlanch;  // 0 .. 1: how pale fully pressed skin turns
-		uint DebugView;        // 0 off, 1 pressure, 2 stretch, 3 curve weight
-		float2 pad;
-	};
-
 	struct SnowBlanketSettings
 	{
 		float4 Fade;  // Blanket centre in world units, then the player fade's scale and offset; zero while off
@@ -958,7 +951,6 @@ namespace SharedData
 		WaterEffectsSettings waterEffectsSettings;
 		RadianceCascadesSettings radianceCascadesSettings;
 		PhysicalWaterSettings physicalWaterSettings;
-		SoftBodySettings softBodySettings;
 		ProceduralSunSettings proceduralSunSettings;
 		AtmosphericOpticsSettings atmosphericOpticsSettings;
 		SnowBlanketSettings snowBlanketSettings;
