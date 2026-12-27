@@ -127,7 +127,7 @@ float2 SmoothSaturate(float2 value)
 #	endif
 
 #	if defined(SKINNED)
-#		include "Common/SoftSkin.hlsli"
+#		include "Common/SoftBody.hlsli"
 #	endif
 
 #	if defined(SKINNED) || defined(TREE_WIND_VS)
@@ -203,8 +203,8 @@ VS_OUTPUT main(VS_INPUT input)
 	precise float4 positionWS = float4(mul(positionMS, transpose(worldMatrix)), 1);
 
 	// Same deformation as Lighting.hlsl, so depth and shadow passes match the lit shape
-	const SoftSkin::Deformation softSkin = SoftSkin::Load(vertexID);
-	positionWS.xyz += softSkin.Offset;
+	const SoftBody::Deformation softBody = SoftBody::Load(vertexID);
+	positionWS.xyz += softBody.Offset;
 
 	positionCS = mul(FrameBuffer::CameraViewProj, positionWS);
 #		else
@@ -243,7 +243,7 @@ VS_OUTPUT main(VS_INPUT input)
 	float3 normalVS = float3(1, 1, 1);
 #			if defined(SKINNED)
 	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, boneIndices, input.BoneWeights);
-	boneRSMatrix = mul(softSkin.Rotation, boneRSMatrix);
+	boneRSMatrix = mul(softBody.Rotation, boneRSMatrix);
 	normalMS = normalize(mul(normalMS, transpose(boneRSMatrix)));
 	normalVS = mul(FrameBuffer::CameraView, float4(normalMS, 0)).xyz;
 #			else

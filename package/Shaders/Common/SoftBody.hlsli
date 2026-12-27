@@ -1,12 +1,12 @@
-#ifndef __SOFT_SKIN_DEPENDENCY_HLSL__
-#define __SOFT_SKIN_DEPENDENCY_HLSL__
+#ifndef __SOFT_BODY_DEPENDENCY_HLSL__
+#define __SOFT_BODY_DEPENDENCY_HLSL__
 
-// Soft skin. SoftSkin/Cage.cpp solves a sparse cage of nodes on a body, and every skinned vertex blends the few nodes
-// around it. SoftSkin/Bodies.cpp binds the buffers for the draws of that body only. With nothing bound every read below is skipped and the vertex keeps its skinned position and frame.
+// Soft skin. SoftBody/Cage.cpp solves a sparse cage of nodes on a body, and every skinned vertex blends the few nodes
+// around it. SoftBody/Bodies.cpp binds the buffers for the draws of that body only. With nothing bound every read below is skipped and the vertex keeps its skinned position and frame.
 
-namespace SoftSkin
+namespace SoftBody
 {
-	static const uint kStride = 32;  // SkinCage::Binding in SoftSkin/Cage.h: eight uint16 nodes, then eight unorm16 weights
+	static const uint kStride = 32;  // SkinCage::Binding in SoftBody/Cage.h: eight uint16 nodes, then eight unorm16 weights
 
 	ByteAddressBuffer Bindings : register(t93);
 	Buffer<float4> Nodes : register(t94);          // per node: world offset, then rotation vector
@@ -67,4 +67,4 @@ namespace SoftSkin
 	}
 }
 
-#endif  // __SOFT_SKIN_DEPENDENCY_HLSL__
+#endif  // __SOFT_BODY_DEPENDENCY_HLSL__

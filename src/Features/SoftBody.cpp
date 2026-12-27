@@ -1,4 +1,4 @@
-#include "SoftSkin.h"
+#include "SoftBody.h"
 
 #include "Globals.h"
 #include "ShaderCache.h"
@@ -7,7 +7,7 @@
 #include "Utils/VersionedRelocation.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-	SoftSkin::Settings,
+	SoftBody::Settings,
 	Enabled,
 	MaxBodies,
 	Range,
@@ -24,9 +24,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	FitToBody,
 	Strength)
 
-#define I18N_KEY_PREFIX "feature.soft_skin."
+#define I18N_KEY_PREFIX "feature.soft_body."
 
-struct SoftSkin::Hooks
+struct SoftBody::Hooks
 {
 	template <RE::BSShader::Type Type>
 	struct SetupGeometry
@@ -35,7 +35,7 @@ struct SoftSkin::Hooks
 		{
 			func(a_shader, a_pass, a_renderFlags);
 			if (a_pass)
-				globals::features::softSkin.bodies.BeginDraw(a_pass->geometry, Type != RE::BSShader::Type::Effect);
+				globals::features::softBody.bodies.BeginDraw(a_pass->geometry, Type != RE::BSShader::Type::Effect);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -45,7 +45,7 @@ struct SoftSkin::Hooks
 	{
 		static void thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, uint32_t a_renderFlags)
 		{
-			globals::features::softSkin.bodies.EndDraw();
+			globals::features::softBody.bodies.EndDraw();
 			func(a_shader, a_pass, a_renderFlags);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -58,7 +58,7 @@ struct SoftSkin::Hooks
 		static void thunk(void* a_this)
 		{
 			func(a_this);
-			globals::features::softSkin.Update();
+			globals::features::softBody.Update();
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -71,7 +71,7 @@ struct SoftSkin::Hooks
 	}
 };
 
-void SoftSkin::Clamp()
+void SoftBody::Clamp()
 {
 	const auto clamp = [](float& a_value, float a_low, float a_high, float a_default) {
 		a_value = std::isfinite(a_value) ? std::clamp(a_value, a_low, a_high) : a_default;
@@ -90,34 +90,34 @@ void SoftSkin::Clamp()
 	clamp(settings.Strength, 0.0f, 2.0f, defaults.Strength);
 }
 
-void SoftSkin::RestoreDefaultSettings()
+void SoftBody::RestoreDefaultSettings()
 {
 	settings = {};
 }
 
-void SoftSkin::LoadSettings(json& o_json)
+void SoftBody::LoadSettings(json& o_json)
 {
 	settings = o_json;
 	Clamp();
 }
 
-void SoftSkin::SaveSettings(json& o_json)
+void SoftBody::SaveSettings(json& o_json)
 {
 	o_json = settings;
 }
 
-void SoftSkin::DataLoaded()
+void SoftBody::DataLoaded()
 {
 	if (REL::Module::IsVR())
 		return;
 	const std::uintptr_t site = REL::RelocationID(35565, 36564).address() + Util::VersionedRelocation::Select(0x56D, 0x9DC, 0x9EE);
 	constexpr std::size_t kTrampolineBytes = 14;
 	if (!Util::VersionedRelocation::GetCallTarget(site)) {
-		logger::warn("[Soft Skin] The main update is not laid out as expected on this game version. The feature stays off.");
+		logger::warn("[Soft Body] The main update is not laid out as expected on this game version. The feature stays off.");
 		return;
 	}
 	if (SKSE::GetTrampoline().free_size() < kTrampolineBytes) {
-		logger::warn("[Soft Skin] No trampoline space left for the update hook. The feature stays off.");
+		logger::warn("[Soft Body] No trampoline space left for the update hook. The feature stays off.");
 		return;
 	}
 	stl::write_thunk_call<Hooks::Main_Update_BeforeRender>(site);
@@ -125,15 +125,15 @@ void SoftSkin::DataLoaded()
 	Hooks::Install<RE::BSShader::Type::Utility>(RE::VTABLE_BSUtilityShader[0]);
 	Hooks::Install<RE::BSShader::Type::Effect>(RE::VTABLE_BSEffectShader[0]);
 	hooked = true;
-	logger::info("[Soft Skin] Installed hooks");
+	logger::info("[Soft Body] Installed hooks");
 }
 
-void SoftSkin::GameReset()
+void SoftBody::GameReset()
 {
 	bodies.Release();
 }
 
-void SoftSkin::Update()
+void SoftBody::Update()
 {
 	SkinCage::Options options;
 	options.enabled = settings.Enabled && globals::shaderCache->IsEnabled();
@@ -158,14 +158,14 @@ void SoftSkin::Update()
 	bodies.Update(options, still ? 0.0f : RE::GetSecondsSinceLastFrame());
 }
 
-void SoftSkin::DrawSettings()
+void SoftBody::DrawSettings()
 {
 	if (!hooked) {
 		Util::Text::WrappedSecondary("%s", T(TKEY("not_hooked"), "This game version is not supported, so the feature stays off. The log says why."));
 		return;
 	}
 
-	ImGui::Checkbox(T(TKEY("enabled"), "Soft Skin"), &settings.Enabled);
+	ImGui::Checkbox(T(TKEY("enabled"), "Soft Body"), &settings.Enabled);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("enabled_tooltip"), "Nude bodies near the camera get skin that dents where it is pressed and swings with movement. Each body shape is prepared in the background in well under a second."));
 
@@ -224,7 +224,7 @@ void SoftSkin::DrawSettings()
 		ImGui::Text("%s", T(TKEY("jiggle_shape_tooltip"), "How much the swinging skin stretches, flattens and trails behind. 0 moves each area without changing its shape. Above 1 the outer skin trails further."));
 }
 
-void SoftSkin::DrawDebugSection()
+void SoftBody::DrawDebugSection()
 {
 	Util::DebugSection section;
 	if (!section)

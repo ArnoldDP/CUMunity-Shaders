@@ -1,14 +1,16 @@
 #pragma once
 
-#include "SoftSkin/Bodies.h"
+#include "SoftBody/Bodies.h"
 
 /// Soft skin on nude bodies: hands and limbs press dents into it, the skin around a dent bulges, and breasts, butt, belly
-/// and thighs swing. A sparse cage of nodes on the skin is solved on the CPU (SoftSkin/Cage.h). The vertex shaders only
-/// blend the nodes around each vertex (Common/SoftSkin.hlsli), so no mesh is written and every pass draws the same shape.
-struct SoftSkin : public Feature
+/// and thighs swing. A sparse cage of nodes on the skin is solved on the CPU (SoftBody/Cage.h). The vertex shaders only
+/// blend the nodes around each vertex (Common/SoftBody.hlsli), so no mesh is written and every pass draws the same shape.
+struct SoftBody : public Feature
 {
-	virtual inline std::string GetName() override { return "Soft Skin"; }
-	virtual inline std::string GetShortName() override { return "SoftSkin"; }
+	virtual inline std::string GetName() override { return "Soft Body"; }
+	virtual inline std::string GetShortName() override { return "SoftBody"; }
+	/// Its settings were saved under this name in test builds.
+	virtual LegacyNames GetLegacyNames() const override { return { "Soft Skin", "SoftSkin" }; }
 	virtual inline std::string_view GetCategory() const override { return FeatureCategories::kCharacters; }
 	virtual inline std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{

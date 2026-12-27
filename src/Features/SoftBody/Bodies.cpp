@@ -9,8 +9,8 @@ namespace SkinCage
 {
 	namespace
 	{
-		constexpr UINT kBindingSlot = 93;   // Common/SoftSkin.hlsli
-		constexpr UINT kPreviousSlot = 96;  // Common/SoftSkin.hlsli
+		constexpr UINT kBindingSlot = 93;   // Common/SoftBody.hlsli
+		constexpr UINT kPreviousSlot = 96;  // Common/SoftBody.hlsli
 		constexpr uint32_t kSearchFrames = 30;
 		constexpr uint32_t kSettleFrames = 15;     // body morphs arrive over several frames
 		constexpr float kBodyHeight = 40.0f;       // only shapes this tall are bodies; hands, feet and small parts are not
@@ -265,7 +265,7 @@ namespace SkinCage
 			// Whichever buffer is drawn from first, the other is read as last frame's offsets, so both start with none
 			const std::vector<Float4> still(a_elements, Float4{ 0, 0, 0, 0 });
 			D3D11_SUBRESOURCE_DATA data{ still.data(), 0, 0 };
-			auto buffer = std::make_unique<::Buffer>(desc, &data, "SoftSkin::Nodes");
+			auto buffer = std::make_unique<::Buffer>(desc, &data, "SoftBody::Nodes");
 			D3D11_SHADER_RESOURCE_VIEW_DESC view{};
 			view.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
 			view.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
@@ -282,7 +282,7 @@ namespace SkinCage
 			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 			desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
 			D3D11_SUBRESOURCE_DATA data{ a_bindings.data(), 0, 0 };
-			auto buffer = std::make_unique<::Buffer>(desc, &data, "SoftSkin::Bindings");
+			auto buffer = std::make_unique<::Buffer>(desc, &data, "SoftBody::Bindings");
 			D3D11_SHADER_RESOURCE_VIEW_DESC view{};
 			view.Format = DXGI_FORMAT_R32_TYPELESS;
 			view.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
@@ -576,14 +576,14 @@ namespace SkinCage
 				build->bones = {};
 				build->weights = {};
 			} catch (const std::exception& e) {
-				logger::error("[Soft Skin] Could not prepare a body: {}", e.what());
+				logger::error("[Soft Body] Could not prepare a body: {}", e.what());
 			}
 			build->state.store(result, std::memory_order_release);
 		};
 		try {
 			std::thread(prepare).detach();
 		} catch (const std::system_error& e) {
-			logger::error("[Soft Skin] Could not start preparing a body: {}", e.what());
+			logger::error("[Soft Body] Could not start preparing a body: {}", e.what());
 			build->state.store(2, std::memory_order_release);
 		}
 		return true;
@@ -620,7 +620,7 @@ namespace SkinCage
 			for (uint32_t r = 0; r < kRegions; ++r)
 				a_body.sway[r].fresh = a_body.outer[r].fresh = true;
 		} catch (const std::exception& e) {
-			logger::error("[Soft Skin] Could not create a body's buffers: {}", e.what());
+			logger::error("[Soft Body] Could not create a body's buffers: {}", e.what());
 			a_body.cage.reset();
 			a_body.rejected = true;
 			return;
