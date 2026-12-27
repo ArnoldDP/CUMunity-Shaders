@@ -143,12 +143,6 @@ namespace SkinCage
 		std::vector<Float4> position, normal, dent, shown, rotation, target, dentLocal, shownLocal;
 		std::vector<BoneMatrix> skin;
 		std::vector<float> bulge, source;
-		/// How much of the lag, and of the field that keeps the volume, a swaying node takes this frame.
-		struct Give
-		{
-			float lag = 1, field = 0;
-		};
-		std::vector<Give> give;
 		std::vector<int32_t> contactOf;
 		std::vector<Contact> contacts;
 		std::vector<uint32_t> active;
@@ -173,6 +167,7 @@ namespace SkinCage
 		std::vector<Sway> sways;
 		int32_t anchor[kRegions] = {};
 		Size sizes[kRegions];
+		std::vector<float> shifts;      // per cluster, the square of the furthest its sway moves a node
 		std::vector<uint64_t> inReach;  // per cluster, the colliders that can touch it
 		std::vector<std::pair<float, uint32_t>> nearest;
 		uint32_t contactCount = 0;

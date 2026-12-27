@@ -88,6 +88,7 @@ namespace SkinCage
 
 			// The mesh the cage was made for. Body morphs replace it.
 			uint64_t fingerprint = 0;
+			const void* vertexData = nullptr;
 			uint32_t stillFrames = 0;
 			uint32_t vertexCount = 0;
 			std::shared_ptr<Build> build;
@@ -116,6 +117,7 @@ namespace SkinCage
 			std::array<std::unique_ptr<::Buffer>, 2> nodeBuffer;
 			std::array<bool, 2> nodeBufferMoved{}, nodeBufferClear{};
 			uint32_t current = 0, drawnSerial = 0, drawnFrame = 0;
+			uint32_t seenFrame = 0;    ///< Last frame it was drawn in, or taken up
 			uint32_t missedFrame = 0;  ///< Last frame in which a pass had no shader of ours to move it with
 			bool previousValid = false;
 		};
@@ -132,6 +134,7 @@ namespace SkinCage
 		bool Refresh(Body& a_body);
 		void Adopt(Body& a_body);
 		bool ReadPalette(Body& a_body, const RE::NiPoint3& a_origin);
+		void Rest(Body& a_body);
 		void StepBreasts(Body& a_body, const Options& a_options, float a_deltaTime);
 		void GatherColliders(Body& a_body, const Options& a_options, const RE::NiPoint3& a_origin);
 		void TakeBreasts(Body& a_body);

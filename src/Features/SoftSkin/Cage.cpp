@@ -87,6 +87,7 @@ namespace SkinCage
 		/// Projection of each region, or radius of a thigh, whose skin gives as deep as kTissue says, in game units.
 		constexpr float kFullness[kRegions] = { 3.8f, 3.8f, 1.3f, 6.5f, 6.5f, 4.8f, 4.8f };
 
+		constexpr float kLeastSway = 0.01f;      // 0.14 mm; anything less, such as breathing, is not worth a solve
 		constexpr float kMinDepth = 0.03f;       // softer than this counts as soft
 		constexpr float kBorderFade = 3.0f;      // units over which softness fades in from an open edge
 		constexpr float kThickness = 1.2f;       // how deep a swaying region reaches, in units of its own spread
@@ -784,10 +785,10 @@ namespace SkinCage
 		bentAt.assign(nodeCount, 0);
 		posedAt.assign(nodeCount, 0);
 		bulge.assign(nodeCount, 0.0f);
-		give.assign(nodeCount, {});
 		source.assign(nodeCount, 0.0f);
 		contactOf.assign(nodeCount, -1);
 		inReach.assign(clusters.size(), 0);
+		shifts.assign(clusters.size(), 0.0f);
 		return true;
 	}
 
@@ -853,11 +854,8 @@ namespace SkinCage
 		};
 		// The square of the scale a matrix holds, taken as uniform
 		auto scale2Of = [](const BoneMatrix& m) {
-			float sum = 0;
-			for (int r = 0; r < 3; ++r)
-				for (int column = 0; column < 3; ++column)
-					sum += m.m[r][column] * m.m[r][column];
-			return std::max(sum / 3, 1e-6f);
+			const XMVECTOR a = XMLoadFloat4A(reinterpret_cast<const Float4*>(m.m[0])), b = XMLoadFloat4A(reinterpret_cast<const Float4*>(m.m[1])), c = XMLoadFloat4A(reinterpret_cast<const Float4*>(m.m[2]));
+			return std::max((Dot3(a, a) + Dot3(b, b) + Dot3(c, c)) / 3, 1e-6f);
 		};
 		auto transformBack = [&](const BoneMatrix& m, FXMVECTOR v) {
 			XMVECTOR r = XMVectorMultiply(XMVectorSplatX(v), XMLoadFloat4A(reinterpret_cast<const Float4*>(m.m[0])));
@@ -888,36 +886,46 @@ namespace SkinCage
 		};
 		XMVECTOR swayNow[kRegions], lagNow[kRegions];
 		bool swings[kRegions], swaying = false;
+		float widest = 0;  // the furthest any region is off its pose
 		for (uint32_t r = 0; r < kRegions; ++r) {
 			swayNow[r] = sway ? XMLoadFloat3(&sway[r]) : XMVectorZero();
 			lagNow[r] = lag ? XMVectorScale(XMLoadFloat3(&lag[r]), settings.shape) : XMVectorZero();
-			swings[r] = Dot3(swayNow[r], swayNow[r]) + Dot3(lagNow[r], lagNow[r]) > 1e-8f;
+			swings[r] = Dot3(swayNow[r], swayNow[r]) + Dot3(lagNow[r], lagNow[r]) > kLeastSway * kLeastSway;
 			swaying = swaying || swings[r];
+			widest = std::max(widest, std::sqrt(Dot3(swayNow[r], swayNow[r])));
 		}
-		if (moved)
+		if (moved) {
 			std::fill(offset.begin(), offset.end(), Float4{ 0, 0, 0, 0 });
-		// What a region's motion comes to at a node, in bind-pose axes. The lag reaches skin by the square of the share, so it
-		// belongs to the outermost skin. Its field is the same curl with that square for the share, which comes to the one
-		// field for sway + 2 * share * lag.
-		const auto drive = [&](const Sway& s) {
-			return transformBack(skin[s.node], XMVectorMultiplyAdd(lagNow[s.region], XMVectorReplicate(2 * s.share * give[s.node].lag), swayNow[s.region]));
-		};
-		if (swaying)
+			std::fill(turn.begin(), turn.end(), Float4{ 0, 0, 0, 0 });
+		}
+		if (swaying) {
+			std::fill(shifts.begin(), shifts.end(), 0.0f);
 			for (size_t first = 0, last; first < sways.size(); first = last) {
 				const uint32_t k = sways[first].node;
 				// Skin the sway already squeezes, ahead of the motion, has little left to give before it folds. There the lag eases
 				// off first, then the fields of all the regions the node belongs to.
 				float bySway = 0, byLag = 0;
 				bool any = false;
+				XMMATRIX back = {};                                    // from world axes to bind-pose axes
+				float shrink = 1;                                      // one over the scale of the bones
+				XMVECTOR swayIn[kRegions] = {}, lagIn[kRegions] = {};  // of the regions this node belongs to, in bind-pose axes
 				for (last = first; last < sways.size() && sways[last].node == k; ++last) {
 					const Sway& s = sways[last];
 					if (!swings[s.region])
 						continue;
-					if (!any)
+					if (!any) {
 						bend(k);
+						const float inverse2 = 1 / scale2Of(skin[k]);
+						shrink = std::sqrt(inverse2);
+						const XMVECTOR size = XMVectorReplicate(inverse2);
+						for (int r = 0; r < 3; ++r)
+							back.r[r] = XMVectorMultiply(XMLoadFloat4A(reinterpret_cast<const Float4*>(skin[k].m[r])), size);
+					}
 					any = true;
-					bySway += Dot3(Load(s.slope), transformBack(skin[k], swayNow[s.region]));
-					byLag += 2 * s.share * Dot3(Load(s.slope), transformBack(skin[k], lagNow[s.region]));
+					swayIn[s.region] = XMVector3TransformNormal(swayNow[s.region], back);
+					lagIn[s.region] = XMVector3TransformNormal(lagNow[s.region], back);
+					bySway += Dot3(Load(s.slope), swayIn[s.region]);
+					byLag += 2 * s.share * Dot3(Load(s.slope), lagIn[s.region]);
 				}
 				if (!any)
 					continue;
@@ -927,48 +935,50 @@ namespace SkinCage
 					const float ratio2 = strain * strain / (room * room);
 					return 1.0f / std::sqrt(std::sqrt(1.0f + ratio2 * ratio2));
 				};
-				give[k].lag = eased(bySway, std::min(byLag, 0.0f));
+				const float trailing = eased(bySway, std::min(byLag, 0.0f));
+				// What a region's motion comes to here. The lag reaches skin by the square of the share, so it belongs to the
+				// outermost skin. Its field is the same curl with that square for the share, which comes to the one field for
+				// sway + 2 * share * lag.
 				float strain = 0;
-				for (size_t i = first; i < last; ++i)
-					if (swings[sways[i].region])
-						strain += sways[i].swellSlope.w * XMVectorGetX(XMVector3Length(drive(sways[i])));
-				give[k].field = 0.5f * std::min(settings.shape, 1.0f) * eased(bySway + give[k].lag * byLag, strain);
-				XMVECTOR kept = XMVectorZero(), moves = XMVectorZero();
 				for (size_t i = first; i < last; ++i) {
 					const Sway& s = sways[i];
 					if (!swings[s.region])
 						continue;
-					const XMVECTOR local = drive(s);
-					kept = XMVectorAdd(kept, XMVectorSubtract(XMVectorScale(local, s.swell), XMVectorMultiply(Load(s.arm), XMVector3Dot(Load(s.growth), local))));
-					moves = XMVectorMultiplyAdd(lagNow[s.region], XMVectorReplicate(s.share * s.share * give[k].lag), moves);
-					if (s.region < kBreastLeft)
-						moves = XMVectorMultiplyAdd(swayNow[s.region], XMVectorReplicate(s.share), moves);
+					swayIn[s.region] = XMVectorMultiplyAdd(lagIn[s.region], XMVectorReplicate(2 * s.share * trailing), swayIn[s.region]);
+					strain += s.swellSlope.w * std::sqrt(Dot3(swayIn[s.region], swayIn[s.region]));
 				}
-				Store(offset[k], XMVectorMultiplyAdd(transform(skin[k], XMVectorAndInt(kept, g_XMMask3)), XMVectorReplicate(give[k].field), moves));
-			}
-		// Dents and sway together, as the mesh is drawn
-		auto finish = [&](bool dented) {
-			if (moved)
-				std::fill(turn.begin(), turn.end(), Float4{ 0, 0, 0, 0 });
-			if (dented)
-				for (uint32_t k : active) {
-					Store(offset[k], XMVectorAdd(Load(offset[k]), Load(shown[k])));
-					turn[k] = rotation[k];
-				}
-			if (swaying)
-				for (const Sway& s : sways) {
+				const float field = 0.5f * std::min(settings.shape, 1.0f) * eased(bySway + trailing * byLag, strain);
+				const XMVECTOR n = Load(restNormal[k]);
+				XMVECTOR kept = XMVectorZero(), moves = XMVectorZero(), rise = XMVectorZero();
+				for (size_t i = first; i < last; ++i) {
+					const Sway& s = sways[i];
 					if (!swings[s.region])
 						continue;
-					// Skin displaced by u tips its normal n by minus the slope of u . n
-					const XMVECTOR local = drive(s), n = Load(restNormal[s.node]);
+					const XMVECTOR local = swayIn[s.region], arm = Load(s.arm);
+					kept = XMVectorAdd(kept, XMVectorSubtract(XMVectorScale(local, s.swell), XMVectorMultiply(arm, XMVector3Dot(Load(s.growth), local))));
+					moves = XMVectorMultiplyAdd(lagNow[s.region], XMVectorReplicate(s.share * s.share * trailing), moves);
+					if (s.region < kBreastLeft)
+						moves = XMVectorMultiplyAdd(swayNow[s.region], XMVectorReplicate(s.share), moves);
+					// How fast the skin rises along itself. Displaced by u it tips its normal n by minus the slope of u . n.
 					const XMVECTOR out = XMVector3Dot(local, n);
 					XMVECTOR along = XMVectorMultiply(XMVectorSplatX(local), Load(s.growthSlope[0]));
 					along = XMVectorMultiplyAdd(XMVectorSplatY(local), Load(s.growthSlope[1]), along);
 					along = XMVectorMultiplyAdd(XMVectorSplatZ(local), Load(s.growthSlope[2]), along);
-					const XMVECTOR kept = XMVectorSubtract(XMVectorMultiply(Load(s.swellSlope), out), XMVectorMultiply(along, XMVector3Dot(Load(s.arm), n)));
-					const XMVECTOR rise = XMVectorMultiplyAdd(kept, XMVectorReplicate(give[s.node].field), XMVectorMultiply(Load(s.slope), out));
-					const XMVECTOR tip = XMVectorScale(transform(skin[s.node], XMVectorAndInt(rise, g_XMMask3)), -1 / std::sqrt(scale2Of(skin[s.node])));
-					Store(turn[s.node], XMVectorAdd(Load(turn[s.node]), XMVector3Cross(Load(normal[s.node]), tip)));
+					const XMVECTOR swells = XMVectorSubtract(XMVectorMultiply(Load(s.swellSlope), out), XMVectorMultiply(along, XMVector3Dot(arm, n)));
+					rise = XMVectorAdd(rise, XMVectorMultiplyAdd(swells, XMVectorReplicate(field), XMVectorMultiply(Load(s.slope), out)));
+				}
+				Store(offset[k], XMVectorMultiplyAdd(transform(skin[k], XMVectorAndInt(kept, g_XMMask3)), XMVectorReplicate(field), moves));
+				Store(turn[k], XMVector3Cross(Load(normal[k]), XMVectorScale(transform(skin[k], XMVectorAndInt(rise, g_XMMask3)), -shrink)));
+				const float shift2 = Dot3(Load(offset[k]), Load(offset[k]));
+				shifts[k / kCluster] = std::max(shifts[k / kCluster], shift2);
+			}
+		}
+		// Dents and sway together, as the mesh is drawn
+		auto finish = [&](bool dented) {
+			if (dented)
+				for (uint32_t k : active) {
+					Store(offset[k], XMVectorAdd(Load(offset[k]), Load(shown[k])));
+					Store(turn[k], XMVectorAdd(Load(turn[k]), Load(rotation[k])));
 				}
 			moved = dented || swaying;
 		};
@@ -1019,7 +1029,17 @@ namespace SkinCage
 			const XMVECTOR centre = Load(position[cluster.centre]);
 			const uint32_t first = c * kCluster, last = std::min(first + kCluster, count);
 			float radius = cluster.radius;
-			if (cluster.mixed || (cluster.sways && swaying))
+			bool measure = cluster.mixed;
+			if (cluster.sways && swaying && !measure) {
+				// Its size is worked out only when something could be in reach. Two of its nodes part by no more than each is moved
+				// by the cage and by the bones that swing.
+				const float bound = radius + 2 * (std::sqrt(shifts[c]) + widest) + kBand + std::max(kMargin, cluster.depth);
+				for (uint32_t i = 0; i < colliderCount && !measure; ++i) {
+					const XMVECTOR gap = XMVectorSubtract(centre, AxisPoint(centre, axes[i].a, axes[i].axis, axes[i].inverseLength2));
+					measure = Dot3(gap, gap) < (bound + axes[i].radius) * (bound + axes[i].radius);
+				}
+			}
+			if (measure)
 				for (uint32_t k = first; k < last; ++k) {
 					place(k);
 					const XMVECTOR away = XMVectorSubtract(Load(position[k]), centre);

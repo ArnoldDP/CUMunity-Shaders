@@ -12,12 +12,14 @@ namespace SkinCage
 		constexpr UINT kBindingSlot = 93;   // Common/SoftSkin.hlsli
 		constexpr UINT kPreviousSlot = 96;  // Common/SoftSkin.hlsli
 		constexpr uint32_t kSearchFrames = 30;
-		constexpr uint32_t kSettleFrames = 15;    // body morphs arrive over several frames
-		constexpr float kBodyHeight = 40.0f;      // only shapes this tall are bodies; hands, feet and small parts are not
-		constexpr float kTeleport = 60.0f;        // a target that jumps this far was moved, not swung
-		constexpr float kTakeoverSeconds = 5.0f;  // body mods switch their physics back on by script
+		constexpr uint32_t kSettleFrames = 15;     // body morphs arrive over several frames
+		constexpr float kBodyHeight = 40.0f;       // only shapes this tall are bodies; hands, feet and small parts are not
+		constexpr float kTeleport = 60.0f;         // a target that jumps this far was moved, not swung
+		constexpr float kTakeoverSeconds = 30.0f;  // body mods switch their physics back on by script; ours is written last, so there is no hurry
 		constexpr uint32_t kForgetFrames = 120;
-		constexpr float kFlesh = 20.0f;  // skin reaches at most this far from the nearest bone that moves it
+		constexpr uint32_t kUnseenFrames = 3;   // a body no pass drew for this long is left at rest
+		constexpr uint32_t kCompareFrames = 8;  // how often a settled mesh is compared with the one its cage was made for
+		constexpr float kFlesh = 20.0f;         // skin reaches at most this far from the nearest bone that moves it
 		constexpr size_t kRecentCages = 8;
 		constexpr uint64_t kHashSeed = 14695981039346656037ull;
 
@@ -167,15 +169,21 @@ namespace SkinCage
 
 		/// Whether anything worn lies on the skin that moves. Cloth has vertices of its own, so it would not follow the skin's
 		/// offsets. Underwear and stockings leave the body slot free, so the bones a piece is weighted to tell.
-		bool IsDressed(RE::Actor& a_actor)
+		bool IsDressed(RE::Actor& a_actor, bool a_known)
 		{
-			// Many outfits carry a body of their own under the cloth
-			if (a_actor.GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody, true))
-				return true;
 			const auto& biped = a_actor.GetBiped(false);
+			const RE::TESForm* skin = a_actor.GetSkin();
+			if (biped) {
+				// Many outfits carry a body of their own under the cloth, so anything in the body slot counts
+				const auto* body = biped->objects[RE::BIPED_OBJECTS::kBody].item;
+				if (body && body != skin && body->Is(RE::FormType::Armor))
+					return true;
+			}
+			// The inventory is slow to go through. A body already found bare needs only what it is seen to wear.
+			if ((!a_known || !biped) && a_actor.GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kBody, true))
+				return true;
 			if (!biped)
 				return false;
-			const RE::TESForm* skin = a_actor.GetSkin();
 			for (uint32_t slot = 0; slot < RE::BIPED_OBJECTS::kEditorTotal; ++slot) {
 				// Tails, cloaks and backpacks hang off the body
 				if (slot == RE::BIPED_OBJECTS::kTail || slot == RE::BIPED_OBJECTS::kModChestPrimary || slot == RE::BIPED_OBJECTS::kModBack)
@@ -213,6 +221,13 @@ namespace SkinCage
 				return {};
 			const float ratio = a_offset.Length() / a_travel;
 			return a_offset * (1.0f / std::cbrt(1.0f + ratio * ratio * ratio));
+		}
+
+		/// A rest pose at the scale the bone has now, which body mods change at any time.
+		RE::NiTransform WithScale(RE::NiTransform a_rest, float a_scale)
+		{
+			a_rest.scale = a_scale;
+			return a_rest;
 		}
 
 		/// Moves what hangs from a bone along with it. Chained breast bones follow in their own turn.
@@ -397,7 +412,7 @@ namespace SkinCage
 			const float distance = eye.GetDistance(a_actor->GetPosition()) * (keep ? 0.8f : 1.0f);
 			if (!a_player && distance > a_options.range)
 				return;
-			if (IsDressed(*a_actor)) {
+			if (IsDressed(*a_actor, keep)) {
 				++dressed;
 				return;
 			}
@@ -457,6 +472,7 @@ namespace SkinCage
 			body->actor = entry.actor->GetHandle();
 			body->root = RE::NiPointer<RE::NiAVObject>(entry.root);
 			body->geometry = RE::NiPointer<RE::BSGeometry>(entry.geometry);
+			body->seenFrame = globals::state->frameCount;
 			bodies.push_back(std::move(body));
 		}
 	}
@@ -480,6 +496,10 @@ namespace SkinCage
 			a_body.bindingBuffer.reset();
 			a_body.moved = false;
 		}
+		const bool settled = a_body.stillFrames > kSettleFrames && vertices.data == a_body.vertexData;
+		if (settled && frame % kCompareFrames)
+			return true;
+		a_body.vertexData = vertices.data;
 		const uint64_t fingerprint = vertices.Fingerprint();
 		if (fingerprint != a_body.fingerprint) {
 			a_body.fingerprint = fingerprint;
@@ -536,7 +556,7 @@ namespace SkinCage
 		recent.emplace_back(build->hash, build);
 		if (recent.size() > kRecentCages)
 			recent.erase(recent.begin());
-		std::thread([build] {
+		const auto prepare = [build] {
 			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 			int result = 2;
 			try {
@@ -559,7 +579,13 @@ namespace SkinCage
 				logger::error("[Soft Skin] Could not prepare a body: {}", e.what());
 			}
 			build->state.store(result, std::memory_order_release);
-		}).detach();
+		};
+		try {
+			std::thread(prepare).detach();
+		} catch (const std::system_error& e) {
+			logger::error("[Soft Skin] Could not start preparing a body: {}", e.what());
+			build->state.store(2, std::memory_order_release);
+		}
 		return true;
 	}
 
@@ -587,7 +613,7 @@ namespace SkinCage
 			a_body.nodeBuffer = std::move(nodeBuffers);
 			a_body.nodeBufferMoved = {};
 			a_body.nodeBufferClear = { true, true };
-			a_body.missedFrame = globals::state->frameCount;
+			a_body.missedFrame = a_body.seenFrame = globals::state->frameCount;
 			a_body.nodes.assign(elements, Float4{ 0, 0, 0, 0 });
 			a_body.moved = false;
 			a_body.previousValid = false;
@@ -622,7 +648,6 @@ namespace SkinCage
 				a_body.breastRest[i] = {};
 				a_body.breastRest[i].translate = { i < 3 ? -1.120f : 1.120f, 3.091f, -0.538f };
 			}
-			a_body.breastRest[i].scale = bone->local.scale;
 			if (!a_body.breastBone[i / 3 * 3] && !(i % 3 == 2 && a_body.breastBone[i - 1]))
 				a_body.breastBind[i / 3] = data->GetBoneDataSkinToBone(own);
 			a_body.breastBone[i] = RE::NiPointer<RE::NiAVObject>(bone);
@@ -685,7 +710,7 @@ namespace SkinCage
 			return;
 		for (size_t i = 0; i < a_body.breastBone.size(); ++i)
 			if (auto& bone = a_body.breastBone[i])
-				bone->local = a_body.breastRest[i];
+				bone->local = WithScale(a_body.breastRest[i], bone->local.scale);
 		if (auto* tasks = SKSE::GetTaskInterface())
 			tasks->AddTask([takeover = a_body.takeover] {
 				takeover->released = true;
@@ -693,6 +718,21 @@ namespace SkinCage
 			});
 		a_body.takeover.reset();
 		a_body.sinceTakeover = FLT_MAX;
+	}
+
+	/// Leaves the skin unmoved. Every swing starts over once the body is stepped again.
+	void Bodies::Rest(Body& a_body)
+	{
+		for (auto* springs : { &a_body.sway, &a_body.outer })
+			for (auto& spring : *springs)
+				spring.fresh = true;
+		for (auto& spring : a_body.breast)
+			spring.fresh = true;
+		if (!a_body.moved)
+			return;
+		std::ranges::fill(a_body.nodes, Float4{ 0, 0, 0, 0 });
+		a_body.moved = false;
+		++a_body.serial;
 	}
 
 	void Bodies::StepBreasts(Body& a_body, const Options& a_options, float a_deltaTime)
@@ -721,7 +761,8 @@ namespace SkinCage
 			const Swing swing{ feel.swing.hertz * a_options.breastStiffness, feel.swing.damping * a_options.breastDamping, feel.swing.travel * a_options.breastTravel * a_options.strength };
 
 			// The breast as a whole swings about the middle of its skin. The bones follow as one piece.
-			const RE::NiTransform pose = bones[first]->parent->world * rests[first];
+			const RE::NiTransform rest = WithScale(rests[first], bones[first]->local.scale);
+			const RE::NiTransform pose = bones[first]->parent->world * rest;
 			const float scale = pose.scale;
 			const RE::NiTransform place = pose * a_body.breastBind[side];
 			const Size& size = a_body.cage->RegionSize(region);
@@ -747,7 +788,7 @@ namespace SkinCage
 				if (!bone || !bone->parent)
 					continue;
 				// Other physics mods read local as the pose to rest in, so the swing goes into world alone
-				bone->local = rests[i];
+				bone->local = i == first ? rest : WithScale(rests[i], bone->local.scale);
 				if (i == first) {
 					bone->world = pose;
 					bone->world.translate = pivot + turn * (pose.translate - pivot) + point(motion.shift);
@@ -755,7 +796,7 @@ namespace SkinCage
 				} else {
 					// Parents come first, so each bone hangs from where its parent is now
 					const Swing& tip = kTipSwing[i - 1];
-					bone->world = bone->parent->world * rests[i];
+					bone->world = bone->parent->world * bone->local;
 					const RE::NiPoint3 trailing = a_body.breast[side * 3 + i].Step(bone->world.translate, a_deltaTime, swing.hertz * tip.hertz, swing.damping * tip.damping, swing.travel * tip.travel * feel.trail * scale);
 					bone->world.translate += trailing;
 					// The middle bone of the chain speaks for the skin, which hangs from all three
@@ -859,19 +900,17 @@ namespace SkinCage
 			// A paused game draws the same frame again
 			if (!body.cage || a_deltaTime <= 0.0f)
 				continue;
+			// No camera or light sees it
+			if (globals::state->frameCount - body.seenFrame > kUnseenFrames) {
+				Rest(body);
+				continue;
+			}
 			StepBreasts(body, a_options, a_deltaTime);
 
 			// Everything is worked out near the body, where floats are precise wherever it is in the world
 			const RE::NiPoint3 origin = body.root->world.translate;
 			if (!ReadPalette(body, origin)) {
-				// Without a pose the skin goes unmoved, and everything starts over once there is one
-				for (uint32_t r = 0; r < kRegions; ++r)
-					body.sway[r].fresh = body.outer[r].fresh = true;
-				if (body.moved) {
-					std::ranges::fill(body.nodes, Float4{ 0, 0, 0, 0 });
-					body.moved = false;
-					++body.serial;
-				}
+				Rest(body);
 				continue;
 			}
 			GatherColliders(body, a_options, origin);
@@ -945,7 +984,7 @@ namespace SkinCage
 	{
 		// Last frame's offsets were on screen only if the body was drawn with them
 		const bool continued = a_body.drawnFrame + 1 == a_frame && a_frame - a_body.missedFrame > 2;
-		a_body.drawnFrame = a_frame;
+		a_body.drawnFrame = a_body.seenFrame = a_frame;
 		if (a_body.serial == a_body.drawnSerial) {
 			// Nothing stepped since it was last drawn: it did not move
 			a_body.previousValid = false;
