@@ -183,7 +183,11 @@ float GetProjectedV(float3 worldPosition)
 #		include "SoftBody/SoftBody.hlsli"
 #	endif
 
-#	if defined(SOFT_BODY_VS)
+#	if defined(SKINNED)
+#		include "Common/SoftSkin.hlsli"
+#	endif
+
+#	if defined(SKINNED)
 VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
 #	else
 VS_OUTPUT main(VS_INPUT input)
@@ -225,6 +229,11 @@ VS_OUTPUT main(VS_INPUT input)
 	previousWorldPosition.xyz += softBody.PreviousOffset;
 #			endif
 #		endif
+	const SoftSkin::Deformation softSkin = SoftSkin::Load(vertexID);
+	worldPosition.xyz += softSkin.Offset;
+#		if defined(MOTIONVECTORS_NORMALS)
+	previousWorldPosition.xyz += softSkin.PreviousOffset;
+#		endif
 	float4 viewPos = mul(viewProj, worldPosition);
 #	else
 	precise float4 worldPosition = float4(mul(World, inputPosition), 1);
@@ -240,6 +249,7 @@ VS_OUTPUT main(VS_INPUT input)
 #		if defined(SOFT_BODY_VS)
 	boneRSMatrix = mul(softBody.Rotation, boneRSMatrix);
 #		endif
+	boneRSMatrix = mul(softSkin.Rotation, boneRSMatrix);
 	float3x3 boneRSMatrixTr = transpose(boneRSMatrix);
 #	endif
 

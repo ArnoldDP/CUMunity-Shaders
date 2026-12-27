@@ -155,6 +155,7 @@ cbuffer PerTechnique : register(b0)
 // Soft Body Physics: a deformed shape's vertices as drawn last frame, behind a header (stride, valid). Bound only for those
 // shapes' draws; unbound reads as size 0, so every other skinned draw keeps its own previous position
 ByteAddressBuffer SoftBodyPrevVertices : register(t121);
+#		include "Common/SoftSkin.hlsli"
 #	endif
 
 cbuffer PerMaterial : register(b1)
@@ -314,6 +315,10 @@ VS_OUTPUT main(VS_INPUT input
 	worldPosition.xyz += softBody.Offset;
 #		endif
 
+	const SoftSkin::Deformation softSkin = SoftSkin::Load(vertexID);
+	previousWorldPosition.xyz += softSkin.PreviousOffset;
+	worldPosition.xyz += softSkin.Offset;
+
 #		if defined(FUR_SHELLS)
 	float furDroop = FurShells::GetDroop(furShell);
 	worldPosition.z -= furDroop;
@@ -322,6 +327,7 @@ VS_OUTPUT main(VS_INPUT input
 #			if defined(SOFT_BODY_VS)
 	furRootWorldPosition.xyz += softBody.Offset;
 #			endif
+	furRootWorldPosition.xyz += softSkin.Offset;
 	float4 furRootViewPos = mul(ViewProj, furRootWorldPosition);
 #		endif
 
@@ -377,6 +383,7 @@ VS_OUTPUT main(VS_INPUT input
 	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, actualIndices, input.BoneWeights);
 	boneRSMatrix = mul(boneRSMatrix, Skinned::DeformRotation(input.Position.w));  // OTouch: soft-body skin turns its normals (identity without OTouch)
 #		endif
+	boneRSMatrix = mul(softSkin.Rotation, boneRSMatrix);
 #	endif
 
 #	if !defined(MODELSPACENORMALS)

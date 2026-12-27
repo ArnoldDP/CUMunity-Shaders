@@ -55,6 +55,7 @@
 #include "Features/SnowCover.h"
 #include "Features/SnowDeformation.h"
 #include "Features/SoftBody.h"
+#include "Features/SoftSkin.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
@@ -150,6 +151,7 @@ namespace globals
 		Skin skin{};
 		SnowCover snowCover{};
 		SoftBody softBody{};
+		SoftSkin softSkin{};
 		ParticleSim particleSim{};
 		ProceduralLightning proceduralLightning{};
 		ProceduralNightSky proceduralNightSky{};

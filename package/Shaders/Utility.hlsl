@@ -139,7 +139,11 @@ float2 SmoothSaturate(float2 value)
 #		include "ExtendedMaterials/ExtendedMaterialsLodTerrain.hlsli"
 #	endif
 
-#	if defined(SOFT_BODY_VS) || defined(TREE_WIND_VS)
+#	if defined(SKINNED)
+#		include "Common/SoftSkin.hlsli"
+#	endif
+
+#	if defined(SKINNED) || defined(TREE_WIND_VS)
 VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
 #	elif defined(TREE_INSTANCING)
 VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
@@ -224,6 +228,8 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.SoftBodyWorldPosition = positionWS.xyz;
 #				endif
 #			endif
+	const SoftSkin::Deformation softSkin = SoftSkin::Load(vertexID);
+	positionWS.xyz += softSkin.Offset;
 
 	positionCS = mul(FrameBuffer::CameraViewProj, positionWS);
 #		else
@@ -266,6 +272,7 @@ VS_OUTPUT main(VS_INPUT input)
 #				else
 	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, boneIndices, input.BoneWeights);
 #				endif
+	boneRSMatrix = mul(softSkin.Rotation, boneRSMatrix);
 	normalMS = normalize(mul(normalMS, transpose(boneRSMatrix)));
 	normalVS = mul(FrameBuffer::CameraView, float4(normalMS, 0)).xyz;
 #			else
