@@ -20,6 +20,7 @@
         "ReverseZ",
         "SnowCover",
         "SnowDeformation",
+        "SoftBody",
         "TreeInstancing",
         "VanillaFresnel",
         "WaterCustomization",

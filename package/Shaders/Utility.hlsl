@@ -126,7 +126,11 @@ float2 SmoothSaturate(float2 value)
 #		include "ExtendedMaterials/ExtendedMaterialsLodTerrain.hlsli"
 #	endif
 
-#	if defined(TREE_WIND_VS)
+#	if defined(SKINNED)
+#		include "Common/SoftBody.hlsli"
+#	endif
+
+#	if defined(SKINNED) || defined(TREE_WIND_VS)
 VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
 #	elif defined(TREE_INSTANCING)
 VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
@@ -198,6 +202,10 @@ VS_OUTPUT main(VS_INPUT input)
 	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(Bones, boneIndices, FrameBuffer::CameraPosAdjust.xyz, input.BoneWeights);
 	precise float4 positionWS = float4(mul(positionMS, transpose(worldMatrix)), 1);
 
+	// Same deformation as Lighting.hlsl, so depth and shadow passes match the lit shape
+	const SoftBody::Deformation softBody = SoftBody::Load(vertexID);
+	positionWS.xyz += softBody.Offset;
+
 	positionCS = mul(FrameBuffer::CameraViewProj, positionWS);
 #		else
 #			if defined(TREE_INSTANCING)
@@ -235,6 +243,7 @@ VS_OUTPUT main(VS_INPUT input)
 	float3 normalVS = float3(1, 1, 1);
 #			if defined(SKINNED)
 	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, boneIndices, input.BoneWeights);
+	boneRSMatrix = mul(softBody.Rotation, boneRSMatrix);
 	normalMS = normalize(mul(normalMS, transpose(boneRSMatrix)));
 	normalVS = mul(FrameBuffer::CameraView, float4(normalMS, 0)).xyz;
 #			else

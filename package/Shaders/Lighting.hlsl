@@ -137,6 +137,10 @@ cbuffer PerTechnique : register(b0)
 	float4 FogFarColor : packoffset(c3);
 };
 
+#	if defined(SKINNED)
+#		include "Common/SoftBody.hlsli"
+#	endif
+
 cbuffer PerMaterial : register(b1)
 {
 	float4 LeftEyeCenter : packoffset(c0);
@@ -197,7 +201,7 @@ VS_OUTPUT main(VS_INPUT input
 #	if defined(FUR_SHELLS) || defined(TREE_INSTANCING)
 	, uint instanceID : SV_InstanceID
 #	endif
-#	if defined(TREE_WIND_VS)
+#	if defined(SKINNED) || defined(TREE_WIND_VS)
 	, uint vertexID : SV_VertexID
 #	endif
 )
@@ -279,11 +283,16 @@ VS_OUTPUT main(VS_INPUT input
 	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot, input.BoneWeights);
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(worldMatrix)), 1);
 
+	const SoftBody::Deformation softBody = SoftBody::Load(vertexID);
+	previousWorldPosition.xyz += softBody.PreviousOffset;
+	worldPosition.xyz += softBody.Offset;
+
 #		if defined(FUR_SHELLS)
 	float furDroop = FurShells::GetDroop(furShell);
 	worldPosition.z -= furDroop;
 	previousWorldPosition.z -= furDroop;
 	float4 furRootWorldPosition = float4(mul(furRootPosition, transpose(worldMatrix)), 1);
+	furRootWorldPosition.xyz += softBody.Offset;
 	float4 furRootViewPos = mul(ViewProj, furRootWorldPosition);
 #		endif
 
@@ -334,6 +343,7 @@ VS_OUTPUT main(VS_INPUT input
 
 #	if defined(SKINNED)
 	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, actualIndices, input.BoneWeights);
+	boneRSMatrix = mul(softBody.Rotation, boneRSMatrix);
 #	endif
 
 #	if !defined(MODELSPACENORMALS)
