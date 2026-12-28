@@ -22,8 +22,8 @@ namespace
 	// The base game's and DLCs' water types by what they are used for. Lava, blood, Blackreach, Shadowmere's pool and
 	// Apocrypha are left out, so they keep their own colours.
 	constexpr std::array kAssignments = {
-		Assignment{ "Skyrim.esm", 0x000018, Preset::Lake, true },                 // DefaultWater: the sea and most lakes
-		Assignment{ "Skyrim.esm", 0x10639F, Preset::Lake, true },                 // DefaultWaterNW
+		Assignment{ "Skyrim.esm", 0x000018, Preset::ClearFresh, true },           // DefaultWater: the sea and most lakes
+		Assignment{ "Skyrim.esm", 0x10639F, Preset::ClearFresh, true },           // DefaultWaterNW
 		Assignment{ "Skyrim.esm", 0x10CC8E, Preset::OpenSea, false },             // DefaultWaterKatariahWorld
 		Assignment{ "Skyrim.esm", 0x015427, Preset::ClearFresh, false },          // DefaultCreekWater
 		Assignment{ "Skyrim.esm", 0x015429, Preset::ClearFresh, false },          // CreekWaterFlow
@@ -65,7 +65,7 @@ namespace
 		Assignment{ "Dawnguard.esm", 0x006AEB, Preset::ClearFresh, false },       // DLC1DungeonWaterFlow
 		Assignment{ "Dawnguard.esm", 0x006AFD, Preset::ClearFresh, false },       // DLC1WaterFastFlow
 		Assignment{ "Dawnguard.esm", 0x00C7C2, Preset::ClearFresh, false },       // DLC01DarkFallCaveDarkStillWater
-		Assignment{ "Dragonborn.esm", 0x028644, Preset::Lake, true },             // DLC2DefaultWater: Solstheim's sea and lakes
+		Assignment{ "Dragonborn.esm", 0x028644, Preset::ClearFresh, true },       // DLC2DefaultWater: Solstheim's sea and lakes
 		Assignment{ "Dragonborn.esm", 0x0173B6, Preset::ClearFresh, false },      // DLC2_MQDwarven_AnimWaterType
 		Assignment{ "Dragonborn.esm", 0x03805D, Preset::ClearFresh, false },      // DLC2StandingStoneWater
 		Assignment{ "ccbgssse025-advdsgs.esm", 0x000AC8, Preset::Marsh, false },  // ccBGSSSE025_MurkyWaterFlow
