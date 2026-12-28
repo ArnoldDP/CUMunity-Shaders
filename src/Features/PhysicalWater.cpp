@@ -2,7 +2,6 @@
 
 #include "EngineFixes/WaterReflectionCubemapFix.h"
 #include "Features/SnowCover.h"
-#include "Features/UnifiedWater.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "PhysicalWater/WaterTypes.h"
@@ -61,8 +60,14 @@ namespace
 	constexpr float kVonKarman = 0.41f;
 	/** @brief How far a water draw's centre may lie from the sea level and still count as the sea, game units. */
 	constexpr float kSeaLevelTolerance = 16.0f;
-	/** @brief How far a water draw's centre may lie from its cell's water level and still be that cell's water, game units. */
-	constexpr float kCellWaterTolerance = 16.0f;
+	/** @brief Frames a water type stays in the menu after it was last drawn. */
+	constexpr uint32_t kMenuFrames = 300;
+	/** @brief Name of the extra data that holds a water's type, its FormID, on the object the game registered as water. */
+	const RE::BSFixedString& WaterTypeKey()
+	{
+		static const RE::BSFixedString key("CS_WaterType");
+		return key;
+	}
 	/** @brief Peak period of a wind sea, seconds per root metre of significant wave height (Pierson and Moskowitz 1964). */
 	constexpr float kPeriodPerRootHeight = 5.0f;
 	/** @brief Seconds between the waves coming ashore, at least and at most. */
@@ -184,6 +189,7 @@ namespace
 void PhysicalWater::RestoreDefaultSettings()
 {
 	settings = {};
+	waterTypes.clear();
 	ApplyMirrorSettings();
 }
 
@@ -229,6 +235,7 @@ void PhysicalWater::LoadSettings(json& o_json)
 	std::erase_if(settings.WaterTypePresets, [](const auto& entry) {
 		return entry.first.empty() || entry.second < 0 || entry.second >= static_cast<int>(PhysicalWaterOptics::kPresetCount);
 	});
+	waterTypes.clear();
 }
 
 void PhysicalWater::SaveSettings(json& o_json)
@@ -391,11 +398,19 @@ void PhysicalWater::DrawWaterTypeSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("water_tint_tooltip"), "Tints all the water as a dye would: deep water takes on this colour, and so does what you see through the water,\nthe more the deeper it lies. Darker colours make the water darker and less clear. White leaves the water as its preset makes it."));
 
-	if (nearbyWaterTypes.empty()) {
-		ImGui::TextDisabled("%s", T(TKEY("no_water_nearby"), "No water is loaded nearby."));
+	std::vector<const RE::TESWaterForm*> shownTypes;
+	for (const auto& [formID, type] : waterTypes) {
+		if (globals::state->frameCount - type.lastFrame > kMenuFrames)
+			continue;
+		if (const auto* form = RE::TESForm::LookupByID<RE::TESWaterForm>(formID))
+			shownTypes.push_back(form);
+	}
+	std::ranges::sort(shownTypes, {}, [](const RE::TESWaterForm* a_form) { return a_form->GetFormID(); });
+	if (shownTypes.empty()) {
+		ImGui::TextDisabled("%s", T(TKEY("no_water_nearby"), "No water is in view."));
 		return;
 	}
-	ImGui::TextWrapped("%s", T(TKEY("water_types_help"), "Presets of the water types loaded around you. A preset sets the water's colour and clarity, and the size of the water body, which limits how large the wind's waves grow on it. Water types added by other mods keep their own colours and waves until you pick a preset."));
+	ImGui::TextWrapped("%s", T(TKEY("water_types_help"), "Presets of the water types in view. A preset sets the water's colour and clarity, and the size of the water body, which limits how large the wind's waves grow on it. A mod's copy of one of the game's water types uses that type's preset; other water types added by mods keep their own colours and waves until you pick a preset."));
 
 	const auto names = PresetNames();
 	if (!ImGui::BeginTable("##PhysicalWaterTypes", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
@@ -403,7 +418,7 @@ void PhysicalWater::DrawWaterTypeSettings()
 	ImGui::TableSetupColumn(T(TKEY("water_type"), "Water Type"));
 	ImGui::TableSetupColumn(T(TKEY("water_preset"), "Preset"));
 	ImGui::TableHeadersRow();
-	for (const auto* form : nearbyWaterTypes) {
+	for (const auto* form : shownTypes) {
 		const std::string key = PhysicalWaterTypes::GetKey(form);
 		ImGui::PushID(key.c_str());
 		ImGui::TableNextRow();
@@ -414,8 +429,9 @@ void PhysicalWater::DrawWaterTypeSettings()
 			ImGui::TextUnformatted(key.c_str());
 
 		ImGui::TableNextColumn();
-		const auto inland = static_cast<size_t>(PhysicalWaterTypes::GetAutomaticPreset(form, false));
-		const auto sea = static_cast<size_t>(PhysicalWaterTypes::GetAutomaticPreset(form, true));
+		const auto* original = PhysicalWaterTypes::GetOriginal(form);
+		const auto inland = static_cast<size_t>(PhysicalWaterTypes::GetAutomaticPreset(original, false));
+		const auto sea = static_cast<size_t>(PhysicalWaterTypes::GetAutomaticPreset(original, true));
 		const std::string automatic = inland == sea ?
 		                                  I18n::GetSingleton()->Format(TKEY("automatic_preset"), { { "preset", names[inland] } }, "Automatic: {preset}") :
 		                                  I18n::GetSingleton()->Format(TKEY("automatic_preset_sea"), { { "sea", names[sea] }, { "inland", names[inland] } }, "Automatic: {sea} at sea level, {inland} inland");
@@ -423,11 +439,15 @@ void PhysicalWater::DrawWaterTypeSettings()
 		const int current = chosen != settings.WaterTypePresets.end() ? chosen->second : -1;
 		ImGui::SetNextItemWidth(-FLT_MIN);
 		if (ImGui::BeginCombo("##preset", current >= 0 ? names[current] : automatic.c_str())) {
-			if (ImGui::Selectable(automatic.c_str(), current < 0))
+			if (ImGui::Selectable(automatic.c_str(), current < 0)) {
 				settings.WaterTypePresets.erase(key);
+				waterTypes.clear();
+			}
 			for (int index = 0; index < static_cast<int>(names.size()); ++index) {
-				if (ImGui::Selectable(names[index], current == index))
+				if (ImGui::Selectable(names[index], current == index)) {
 					settings.WaterTypePresets[key] = index;
+					waterTypes.clear();
+				}
 			}
 			ImGui::EndCombo();
 		}
@@ -483,10 +503,9 @@ void PhysicalWater::DrawDebugSection()
 		ImGui::Text("%s", T(TKEY("displaced_passes_tooltip"), "Which water passes the waves move. The surface pass draws the water you see; the motion pass writes the water's motion vectors and the mask the temporal blend reads. Leaving one flat shows which of them an artifact comes from."));
 
 	ImGui::SeparatorText(T(TKEY("water_types_section"), "Water Types"));
-	const auto& sources = lastDrawStats.sources;
-	ImGui::Text(T(TKEY("debug_water_sources"), "Water types from loaded cells: %u, other loaded water: %u, Unified Water tiles: %u, distant fallback: %u"), sources[static_cast<size_t>(WaterSource::Cell)], sources[static_cast<size_t>(WaterSource::Loaded)], sources[static_cast<size_t>(WaterSource::Tile)], sources[static_cast<size_t>(WaterSource::Distant)]);
+	ImGui::Text(T(TKEY("debug_water_sources"), "Water draws by type found: %u registered, %u wading, %u unknown"), lastDrawStats.tagged, lastDrawStats.wading, lastDrawStats.unknown);
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("debug_water_sources_tooltip"), "Where last frame's water draws found their water type: the loaded cell a draw lies in, at that cell's water level; the loaded\nwater object it belongs to; the tile Unified Water built for the distant cells; or the worldspace's LOD water when none applies."));
+		ImGui::Text("%s", T(TKEY("debug_water_sources_tooltip"), "Where last frame's water draws found their water type: the type the game registered the water with, or that of the water\nthe player wades in. Unknown water keeps its own colours."));
 	const auto names = PresetNames();
 	for (size_t index = 0; index < PhysicalWaterOptics::kPresetCount; ++index) {
 		const uint32_t draws = lastDrawStats.presets[index];
@@ -944,7 +963,7 @@ void PhysicalWater::Prepass()
 	lastDrawStats = drawStats;
 	drawStats = {};
 	UpdateOptics();
-	UpdateWaterTypes();
+	UpdateSeaLevel();
 
 	const float timer = globals::state->timer;
 	const float deltaTime = std::clamp(timer - lastTimer, 0.0f, 0.25f);
@@ -1239,118 +1258,74 @@ void PhysicalWater::SetupGeometry(RE::BSRenderPass* a_pass, bool a_effectShader)
 
 void PhysicalWater::UpdateOptics()
 {
-	for (size_t channel = 0; channel < waterTint.size(); ++channel)
-		waterTint[channel] = Util::ColorSpace::SRGBToLinear(settings.WaterTint[channel]);
-	if (settings.Turbidity == opticsTurbidity)
+	if (settings.Turbidity == opticsTurbidity && settings.WaterTint == opticsTint)
 		return;
 	opticsTurbidity = settings.Turbidity;
+	opticsTint = settings.WaterTint;
+	for (size_t channel = 0; channel < waterTint.size(); ++channel)
+		waterTint[channel] = Util::ColorSpace::SRGBToLinear(settings.WaterTint[channel]);
 	for (size_t index = 0; index < PhysicalWaterOptics::kPresetCount; ++index)
-		presetOptics[index] = PhysicalWaterOptics::Compute(static_cast<Preset>(index), opticsTurbidity);
+		presetOptics[index] = PhysicalWaterOptics::Dye(PhysicalWaterOptics::Compute(static_cast<Preset>(index), opticsTurbidity), waterTint);
 }
 
-PhysicalWater::PresetPair PhysicalWater::GetPresets(const RE::TESWaterForm* a_form) const
+void PhysicalWater::UpdateSeaLevel()
 {
-	if (!settings.WaterTypePresets.empty()) {
-		if (const auto chosen = settings.WaterTypePresets.find(PhysicalWaterTypes::GetKey(a_form)); chosen != settings.WaterTypePresets.end()) {
-			const auto preset = static_cast<Preset>(chosen->second);
-			return { preset, preset };
+	seaLevel.reset();
+	if (Util::IsInterior())
+		return;
+	const auto* player = RE::PlayerCharacter::GetSingleton();
+	const auto* worldSpace = player ? player->GetWorldspace() : nullptr;
+	if (PhysicalWaterTypes::HasSea(worldSpace))
+		seaLevel = worldSpace->GetDefaultWaterHeight();
+}
+
+RE::FormID PhysicalWater::GetDrawWaterType(const RE::NiAVObject* a_geometry)
+{
+	// AddWater was given the drawn mesh or a node above it
+	for (const auto* object = a_geometry; object; object = object->parent) {
+		if (const auto* tag = object->GetExtraData<RE::NiIntegerExtraData>(WaterTypeKey())) {
+			drawStats.tagged++;
+			return static_cast<RE::FormID>(tag->value);
 		}
 	}
-	return { PhysicalWaterTypes::GetAutomaticPreset(a_form, false), PhysicalWaterTypes::GetAutomaticPreset(a_form, true) };
-}
 
-void PhysicalWater::UpdateWaterTypes()
-{
-	formPresets.clear();
-	drawPresets.clear();
-	drawWater.clear();
-	cellWater.clear();
-	nearbyWaterTypes.clear();
-	distantPresets = { Preset::WaterType, Preset::WaterType };
-	hasSeaLevel = false;
-
-	auto* waterSystem = RE::TESWaterSystem::GetSingleton();
-	if (!waterSystem)
-		return;
-
-	// The player's worldspace, which TESWaterSystem::worldSpace does not always hold
-	const RE::TESWorldSpace* worldSpace = nullptr;
-	if (!Util::IsInterior()) {
-		const auto* player = RE::PlayerCharacter::GetSingleton();
-		worldSpace = player ? player->GetWorldspace() : nullptr;
-		if (!worldSpace)
-			worldSpace = waterSystem->worldSpace;
-	}
-
-	RE::BSSpinLockGuard guard(waterSystem->lock);
-	for (const auto& object : waterSystem->waterObjects) {
-		if (!object || !object->shape || !object->waterType)
-			continue;
-		if (const auto* property = object->shape->GetGeometryRuntimeData().shaderProperty.get())
-			drawPresets[property] = PresetsOf(object->waterType);
-	}
-	if (worldSpace) {
-		seaLevel = worldSpace->GetDefaultWaterHeight();
-		hasSeaLevel = true;
-		if (auto* distantWater = worldSpace->lodWater ? worldSpace->lodWater : worldSpace->worldWater)
-			distantPresets = PresetsOf(distantWater);
-
-		// Each loaded cell's water, of its own water type or else the worldspace's
-		const auto* tes = globals::game::tes;
-		if (const auto* grid = tes ? tes->gridCells : nullptr) {
-			for (uint32_t x = 0; x < grid->length; ++x) {
-				for (uint32_t y = 0; y < grid->length; ++y) {
-					auto* cell = grid->GetCell(x, y);
-					if (!cell || !cell->IsAttached() || cell->cellFlags.none(RE::TESObjectCELL::Flag::kHasWater))
-						continue;
-					const auto* coordinates = cell->GetCoordinates();
-					const auto* extraWater = cell->extraList.GetByType<RE::ExtraCellWaterType>();
-					auto* waterType = extraWater && extraWater->water ? extraWater->water : worldSpace->worldWater;
-					if (!coordinates || !waterType)
-						continue;
-					cellWater.push_back({ coordinates->cellX, coordinates->cellY, cell->GetExteriorWaterHeight(), PresetsOf(waterType) });
-				}
+	// The mesh around the player that ripples as they wade is the water system's own, and shows the water they stand in
+	if (auto* waterSystem = RE::TESWaterSystem::GetSingleton()) {
+		RE::BSSpinLockGuard guard(waterSystem->lock);
+		for (const auto& displacement : waterSystem->waterDisplacement) {
+			if (displacement && displacement->waterType && displacement->displacementGeometry.get() == a_geometry) {
+				drawStats.wading++;
+				return displacement->waterType->GetFormID();
 			}
 		}
 	}
+	drawStats.unknown++;
+	return 0;
 }
 
-const PhysicalWater::PresetPair& PhysicalWater::PresetsOf(RE::TESWaterForm* a_form)
+Preset PhysicalWater::GetDrawPreset(const RE::NiAVObject* a_geometry)
 {
-	const auto [entry, added] = formPresets.try_emplace(a_form);
-	if (added) {
-		entry->second = GetPresets(a_form);
-		nearbyWaterTypes.push_back(a_form);
-	}
-	return entry->second;
-}
+	const RE::FormID formID = a_geometry ? GetDrawWaterType(a_geometry) : 0;
+	if (!formID)
+		return Preset::WaterType;
 
-const PhysicalWater::PresetPair& PhysicalWater::GetDrawPresets(const RE::BSRenderPass* a_pass)
-{
-	const auto [entry, added] = drawWater.try_emplace(a_pass->geometry);
+	const auto [entry, added] = waterTypes.try_emplace(formID);
+	WaterType& type = entry->second;
 	if (added) {
-		DrawWater& water = entry->second;
-		const RE::NiPoint3 center = a_pass->geometry ? a_pass->geometry->worldBound.center : RE::NiPoint3{};
-		int32_t cellX = 0;
-		int32_t cellY = 0;
-		Util::WorldToCell(center, cellX, cellY);
-		const auto cell = std::find_if(cellWater.begin(), cellWater.end(), [&](const CellWater& a_cell) {
-			return a_cell.x == cellX && a_cell.y == cellY && std::abs(center.z - a_cell.level) < kCellWaterTolerance;
-		});
-		// A loaded cell's water plane draws its cell's water type. A water object names a single mesh while every loaded
-		// cell draws its own plane, so the cell is asked first.
-		if (a_pass->geometry && cell != cellWater.end())
-			water = { cell->presets, WaterSource::Cell };
-		else if (const auto found = drawPresets.find(a_pass->shaderProperty); found != drawPresets.end())
-			water = { found->second, WaterSource::Loaded };
-		// Unified Water's tiles replace the distant water, each with the water type of the cells it covers
-		else if (auto* waterType = UnifiedWater::GetTileWaterType(a_pass->geometry))
-			water = { PresetsOf(waterType), WaterSource::Tile };
-		else
-			water = { distantPresets, WaterSource::Distant };
+		if (const auto* form = RE::TESForm::LookupByID<RE::TESWaterForm>(formID)) {
+			const auto* original = PhysicalWaterTypes::GetOriginal(form);
+			type.inland = PhysicalWaterTypes::GetAutomaticPreset(original, false);
+			type.sea = PhysicalWaterTypes::GetAutomaticPreset(original, true);
+			// A preset picked for the type itself goes before one picked for the type it copies
+			for (const auto* candidate : { original, form }) {
+				if (const auto chosen = settings.WaterTypePresets.find(PhysicalWaterTypes::GetKey(candidate)); chosen != settings.WaterTypePresets.end())
+					type.inland = type.sea = static_cast<Preset>(chosen->second);
+			}
+		}
 	}
-	drawStats.sources[static_cast<size_t>(entry->second.source)]++;
-	return entry->second.presets;
+	type.lastFrame = globals::state->frameCount;
+	const bool atSeaLevel = seaLevel && std::abs(a_geometry->worldBound.center.z - *seaLevel) < kSeaLevelTolerance;
+	return atSeaLevel ? type.sea : type.inland;
 }
 
 void PhysicalWater::SetDrawWaterBody(const RE::BSRenderPass* a_pass)
@@ -1365,9 +1340,7 @@ void PhysicalWater::SetDrawWaterBody(const RE::BSRenderPass* a_pass)
 		mirror.NoteWaterDraw(bound);
 		mirrorDraw = mirror.Covers(bound) && mirror.GetSRV();
 	}
-	const PresetPair& presets = GetDrawPresets(a_pass);
-	const bool atSeaLevel = hasSeaLevel && a_pass->geometry && std::abs(a_pass->geometry->worldBound.center.z - seaLevel) < kSeaLevelTolerance;
-	const Preset preset = presets[atSeaLevel ? 1 : 0];
+	const Preset preset = GetDrawPreset(a_pass->geometry);
 	const auto index = static_cast<size_t>(preset);
 	drawStats.presets[index]++;
 
@@ -1381,7 +1354,7 @@ void PhysicalWater::SetDrawWaterBody(const RE::BSRenderPass* a_pass)
 		drawWaves = CalmnessWaves(calmness, cascadeWaves.ripples);
 		shoreKey = (uint64_t{ 1 } << 32) | std::bit_cast<uint32_t>(calmness);
 	} else {
-		const auto optics = PhysicalWaterOptics::Dye(presetOptics[index], waterTint);
+		const auto& optics = presetOptics[index];
 		data.DeepAlbedo = float4(optics.deepAlbedo[0], optics.deepAlbedo[1], optics.deepAlbedo[2], 1.0f);
 		data.Beam = float4(optics.beam[0], optics.beam[1], optics.beam[2], 0.0f);
 		data.Diffuse = float4(optics.diffuse[0], optics.diffuse[1], optics.diffuse[2], 0.0f);
@@ -1613,8 +1586,22 @@ void PhysicalWater::PostPostLoad()
 	stl::write_vfunc<0x3, Hooks::BSWaterShader_RestoreTechnique>(RE::VTABLE_BSWaterShader[0]);
 	stl::write_vfunc<0x6, Hooks::BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
 	stl::write_vfunc<0x7, Hooks::BSWaterShader_RestoreGeometry>(RE::VTABLE_BSWaterShader[0]);
+	stl::detour_thunk<Hooks::TESWaterSystem_AddWater>(REL::RelocationID(31388, 32179));
 	WaterMirror::InstallHooks();
 	logger::info("[Physical Water] Installed hooks");
+}
+
+void PhysicalWater::Hooks::TESWaterSystem_AddWater::thunk(RE::TESWaterSystem* a_waterSystem, RE::NiAVObject* a_water, RE::TESWaterForm* a_waterType, float a_waterHeight, const RE::BSTArray<RE::NiPointer<RE::BSMultiBoundAABB>>* a_multiBounds, bool a_noDisplacement, bool a_isProcedural)
+{
+	// Neither the mesh nor its material keeps the water type, so it is recorded here for the draws
+	if (a_water && a_waterType) {
+		const auto formID = static_cast<std::int32_t>(a_waterType->GetFormID());
+		if (auto* tag = a_water->GetExtraData<RE::NiIntegerExtraData>(WaterTypeKey()))
+			tag->value = formID;
+		else
+			a_water->AddExtraData(RE::NiIntegerExtraData::Create(WaterTypeKey(), formID));
+	}
+	func(a_waterSystem, a_water, a_waterType, a_waterHeight, a_multiBounds, a_noDisplacement, a_isProcedural);
 }
 
 bool PhysicalWater::Hooks::BSWaterShader_SetupTechnique::thunk(RE::BSShader* This, uint32_t Technique)

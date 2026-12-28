@@ -35,8 +35,7 @@
  *
  * The water column's colour and clarity, and the fetch, come from a preset per water type
  * (PhysicalWater/WaterOptics.h, PhysicalWater/WaterTypes.h), uploaded for each water draw. A
- * draw's water type is its loaded water's, or for Unified Water's distant tiles the one each
- * tile was built for, so near and distant water of one type shade alike.
+ * draw's water type is the one the game registered the water with, near and distant alike.
  */
 struct PhysicalWater : Feature
 {
@@ -334,9 +333,6 @@ struct PhysicalWater : Feature
 	void ApplyDrawState();
 
 private:
-	/** @brief A water type's preset inland ([0]) and at sea level ([1]). */
-	using PresetPair = std::array<PhysicalWaterOptics::Preset, 2>;
-
 	enum class TessellationVariant : uint8_t
 	{
 		Surface,
@@ -353,16 +349,14 @@ private:
 	bool IsDrawShaderValid() const;
 	void BeginWaterDraw(const RE::BSRenderPass* a_pass);
 	void EndWaterDraw();
-	/** @brief Records the water type of each loaded cell and of each loaded water's shader property, and the sea level, for this frame's draws. */
-	void UpdateWaterTypes();
-	/** @brief A water type's presets, cached for the frame; lists the type in the menu the first time it is seen. */
-	const PresetPair& PresetsOf(RE::TESWaterForm* a_form);
-	/** @brief The presets of the water type a draw shows: its loaded cell's, a loaded water's, a Unified Water tile's, else the distant water's. */
-	const PresetPair& GetDrawPresets(const RE::BSRenderPass* a_pass);
-	/** @brief Recomputes the presets' optics when the turbidity has changed. */
+	/** @brief Finds the sea level of the worldspace the player is in, if it has a sea. */
+	void UpdateSeaLevel();
+	/** @brief FormID of the water type a draw shows, 0 when unknown. */
+	RE::FormID GetDrawWaterType(const RE::NiAVObject* a_geometry);
+	/** @brief The preset a draw is shaded with: the user's choice for its water type, else the type's automatic one. */
+	PhysicalWaterOptics::Preset GetDrawPreset(const RE::NiAVObject* a_geometry);
+	/** @brief Recomputes the presets' optics when the turbidity or the tint has changed. */
 	void UpdateOptics();
-	/** @brief The preset a water type uses inland and at sea level: the user's choice, else its automatic ones. */
-	PresetPair GetPresets(const RE::TESWaterForm* a_form) const;
 	/** @brief Uploads the optics and waves of the water body a draw shows, from its water type's preset. */
 	void SetDrawWaterBody(const RE::BSRenderPass* a_pass);
 	void DrawWaterTypeSettings();
@@ -493,9 +487,10 @@ private:
 	float4 AdvanceShoreClock(uint64_t a_key, float a_waveHeight);
 	Waterfalls waterfalls;
 
-	/** @brief Each preset's optics at opticsTurbidity. */
+	/** @brief Each preset's optics at opticsTurbidity, tinted with opticsTint. */
 	std::array<PhysicalWaterOptics::Coefficients, PhysicalWaterOptics::kPresetCount> presetOptics{};
 	float opticsTurbidity = -1.0f;
+	std::array<float, 3> opticsTint{};
 	/** @brief Settings::WaterTint, linear. */
 	std::array<float, 3> waterTint{ 1.0f, 1.0f, 1.0f };
 	/** @brief What waterBodyCB holds, so draws of the same water body skip the upload. */
@@ -507,45 +502,17 @@ private:
 	WaveScales seaWaves = { { 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f }, 0.0f };
 	/** @brief The current draw's waves, from SetDrawWaterBody for BeginWaterDraw. */
 	WaveScales drawWaves{};
-	/** @brief Presets of each water type seen this frame. */
-	std::unordered_map<const RE::TESWaterForm*, PresetPair> formPresets;
-	/** @brief Presets of each loaded water's shader property, rebuilt every frame. */
-	std::unordered_map<const RE::BSShaderProperty*, PresetPair> drawPresets;
-	/** @brief Where a water draw's water type came from. */
-	enum class WaterSource : uint8_t
+	/** @brief A water type's presets, resolved the first time it is drawn. */
+	struct WaterType
 	{
-		Cell,     // the loaded cell it lies in, at that cell's water level
-		Loaded,   // the loaded water object whose mesh it is
-		Tile,     // the Unified Water tile it is
-		Distant,  // none of those: the worldspace's LOD water
-		Count
+		PhysicalWaterOptics::Preset inland = PhysicalWaterOptics::Preset::WaterType;
+		PhysicalWaterOptics::Preset sea = PhysicalWaterOptics::Preset::WaterType;  // at the sea level
+		uint32_t lastFrame = 0;                                                    // when it was last drawn, for the menu
 	};
-	static constexpr size_t kWaterSourceCount = static_cast<size_t>(WaterSource::Count);
-	/** @brief The presets of a water draw, and where its water type came from. */
-	struct DrawWater
-	{
-		PresetPair presets{};
-		WaterSource source = WaterSource::Distant;
-	};
-	/** @brief Water draws seen this frame, by geometry. */
-	std::unordered_map<const RE::NiAVObject*, DrawWater> drawWater;
-	/** @brief A loaded exterior cell's water: its grid position, level and water type's presets. */
-	struct CellWater
-	{
-		int32_t x = 0;
-		int32_t y = 0;
-		float level = 0.0f;
-		PresetPair presets{};
-	};
-	/** @brief The loaded cells that have water, rebuilt every frame. */
-	std::vector<CellWater> cellWater;
-	/** @brief Presets of draws whose water type is unknown, such as vanilla LOD water: those of the worldspace's LOD water. */
-	PresetPair distantPresets{};
-	/** @brief Water types in the order first found this frame (loaded water, the worldspace's LOD water, then Unified Water tiles), for the menu. */
-	std::vector<RE::TESWaterForm*> nearbyWaterTypes;
-	/** @brief The worldspace's sea level, game units; only meaningful while hasSeaLevel. */
-	float seaLevel = 0.0f;
-	bool hasSeaLevel = false;
+	/** @brief The water types drawn so far, by FormID; cleared when the settings change. */
+	std::unordered_map<RE::FormID, WaterType> waterTypes;
+	/** @brief The worldspace's sea level, game units; empty indoors and where the water is no sea. */
+	std::optional<float> seaLevel;
 
 	/** @brief Tessellation stages of the technique being drawn. */
 	TessellationVariant techniqueVariant = TessellationVariant::None;
@@ -576,8 +543,10 @@ private:
 	{
 		uint32_t displaced = 0;
 		uint32_t rejected = 0;
-		/** @brief Water draws by where their water type came from. */
-		std::array<uint32_t, kWaterSourceCount> sources{};
+		/** @brief Water draws whose type came from the registered water, from the wading mesh, and from neither. */
+		uint32_t tagged = 0;
+		uint32_t wading = 0;
+		uint32_t unknown = 0;
 		/** @brief Water draws per preset they were shaded with. */
 		std::array<uint32_t, PhysicalWaterOptics::kPresetCount> presets{};
 	};
@@ -615,6 +584,13 @@ private:
 
 	struct Hooks
 	{
+		/** @brief Records the water type on every water the game registers: cell planes, placed water, LOD water and Unified Water's tiles. */
+		struct TESWaterSystem_AddWater
+		{
+			static void thunk(RE::TESWaterSystem* a_waterSystem, RE::NiAVObject* a_water, RE::TESWaterForm* a_waterType, float a_waterHeight, const RE::BSTArray<RE::NiPointer<RE::BSMultiBoundAABB>>* a_multiBounds, bool a_noDisplacement, bool a_isProcedural);
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
 		struct BSWaterShader_SetupTechnique
 		{
 			static bool thunk(RE::BSShader* This, uint32_t Technique);
