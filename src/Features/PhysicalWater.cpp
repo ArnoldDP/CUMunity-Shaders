@@ -430,8 +430,13 @@ void PhysicalWater::DrawWaterTypeSettings()
 
 		ImGui::TableNextColumn();
 		const auto* original = PhysicalWaterTypes::GetOriginal(form);
-		const auto inland = static_cast<size_t>(PhysicalWaterTypes::GetAutomaticPreset(original, false));
-		const auto sea = static_cast<size_t>(PhysicalWaterTypes::GetAutomaticPreset(original, true));
+		auto inland = static_cast<size_t>(PhysicalWaterTypes::GetAutomaticPreset(original, false));
+		auto sea = static_cast<size_t>(PhysicalWaterTypes::GetAutomaticPreset(original, true));
+		// A copy without a choice of its own follows the one made for its original, as GetDrawPreset does
+		if (original != form) {
+			if (const auto followed = settings.WaterTypePresets.find(PhysicalWaterTypes::GetKey(original)); followed != settings.WaterTypePresets.end())
+				inland = sea = static_cast<size_t>(followed->second);
+		}
 		const std::string automatic = inland == sea ?
 		                                  I18n::GetSingleton()->Format(TKEY("automatic_preset"), { { "preset", names[inland] } }, "Automatic: {preset}") :
 		                                  I18n::GetSingleton()->Format(TKEY("automatic_preset_sea"), { { "sea", names[sea] }, { "inland", names[inland] } }, "Automatic: {sea} at sea level, {inland} inland");

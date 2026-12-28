@@ -162,7 +162,7 @@ struct PhysicalWater : Feature
 		bool SimulateRapids = true;
 		/** @brief Draws falling water along the game's waterfall meshes instead of their own look. */
 		bool DrawWaterfalls = true;
-		/** @brief Presets the user picked, by PhysicalWaterTypes::GetKey; water types not listed use their automatic preset. */
+		/** @brief Presets the user picked, by PhysicalWaterTypes::GetKey; a mod's copy not listed follows its original, other types not listed use their automatic preset. */
 		std::map<std::string, int> WaterTypePresets;
 		/** @brief Face size of the game's reflection cubemap, and so of the mirror, texels; read once, when the game creates it at startup. */
 		uint32_t ReflectionCubeSize = 256;
