@@ -17061,6 +17061,15 @@ shaders:
                         - VC
                         - PROJECTED_UV
                         - TREE_ANIM
+                  - entry: Lighting:Vertex:400001
+                    defines:
+                        - VC
+                        - TREE_INSTANCING
+                  - entry: Lighting:Vertex:408001
+                    defines:
+                        - VC
+                        - PROJECTED_UV
+                        - TREE_INSTANCING
                   - entry: Lighting:Vertex:C400001
                     defines:
                         - VC

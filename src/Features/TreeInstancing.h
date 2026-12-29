@@ -45,11 +45,12 @@ public:
 	struct Settings
 	{
 		bool Enabled = true;
-		bool Shadows = true;       // the sun shadow cascades
-		bool LightShadows = true;  // the shadow maps of local lights: torches, fires and spotlights
-		bool AllStatics = true;    // every repeated static object in the shadow maps, not only solid ones that repeat a lot
-		bool DepthPrepass = true;  // the main depth prepass
-		bool MainPass = true;      // the main deferred pass
+		bool Shadows = true;           // the sun shadow cascades
+		bool LightShadows = true;      // the shadow maps of local lights: torches, fires and spotlights
+		bool AllStatics = true;        // every repeated static object in the shadow maps, not only solid ones that repeat a lot
+		bool DepthPrepass = true;      // the main depth prepass
+		bool MainPass = true;          // the main deferred pass
+		bool MainPassStatics = false;  // repeated static objects in the main deferred pass
 	};
 
 	Settings settings;
@@ -92,6 +93,7 @@ private:
 	static constexpr std::size_t kSkipSize = 1024;
 	static constexpr std::size_t kRepeatSize = 4096;
 	static constexpr std::size_t kWindCacheSize = 8192;
+	static constexpr std::size_t kStaticCacheSize = 16384;
 	static constexpr std::uint32_t kWindowRows = 4096;  // the most a shader sees at once. Mirrors Rows in TreeInstancing.hlsli
 	static constexpr std::uint32_t kRingRows = kWindowRows * 16;
 
@@ -126,6 +128,7 @@ private:
 		Key key{};
 		EntryState entry;
 		std::uint64_t meshHash = 0;
+		std::uint64_t hash = 0;  // of the key
 		std::uint32_t technique = 0;
 		std::uint32_t renderFlags = 0;
 		std::uint32_t noBlend = 0;  // Terrain Blending's TerrainNoBlend bit, as it was when the passes were queued
@@ -185,6 +188,21 @@ private:
 		std::uint32_t firstPerson = 0;
 	};
 
+	// What the engine's Lighting setup last gave a static object. Objects whose signatures matched share a token, and
+	// until an entry is due for another check they draw together without the engine setting each one up.
+	struct StaticEntry
+	{
+		const RE::BSGeometry* geometry = nullptr;
+		std::uint64_t key = 0;        // hash of the group key it was checked with
+		RE::NiTransform world;        // where it stood then
+		std::uint32_t token = 0;      // zero when it has not matched a group
+		std::uint32_t frame = 0;      // when it was checked
+		std::uint32_t restFrame = 0;  // the first frame it may be queued again after it did not fit
+		std::array<Row, 3> textureProj{};
+		RE::NiPoint3 textureProjEye;     // the eye position textureProj was read with
+		bool textureProjStable = false;  // read again from another eye position, textureProj came out the same
+	};
+
 	struct Member
 	{
 		RE::BSRenderPass* pass = nullptr;
@@ -225,6 +243,7 @@ private:
 		std::uint32_t draws = 0;       // groups drawn with one instanced draw
 		std::uint32_t instances = 0;   // passes drawn by those draws
 		std::uint32_t single = 0;      // passes replayed as normal passes
+		std::uint32_t setups = 0;      // passes in those draws the engine still set up one by one
 		std::uint32_t mismatched = 0;  // of those, whose constants or state did not fit their group
 	};
 
@@ -260,6 +279,10 @@ private:
 	std::vector<Signature> signatures;
 	std::vector<std::uint8_t> usable;  // per member, whether it fits
 	std::vector<WindEntry> windCache;
+	std::vector<StaticEntry> staticCache;
+	std::uint32_t nextToken = 0;
+	bool staticsQueued = false;           // the queue holds static objects of the main pass
+	bool staticPredictionFailed = false;  // the engine's World did not come out as predicted, so every object is set up by it
 
 	Active active;
 	Intercept intercept;
@@ -325,6 +348,19 @@ private:
 	void SetupUtilityGroup(RE::BSShader* a_shader, std::uint32_t a_renderFlags);
 	/** @brief Lighting SetupGeometry for a group's first member: runs every member's, and gathers their constants. */
 	void SetupLightingGroup(RE::BSShader* a_shader, std::uint32_t a_renderFlags);
+	/** @brief Lighting SetupGeometry for a static group's first member: runs the engine's setup only for members due a check. */
+	void SetupStaticLighting(RE::BSShader* a_shader, std::uint32_t a_renderFlags, bool a_projected);
+	/** @brief Runs the engine's Lighting setup for a member into scratch, and stores its rows and signature. */
+	void RunLightingSetup(RE::BSShader* a_shader, std::uint32_t a_renderFlags, std::size_t a_member, bool a_projected);
+	/** @brief Fills a static member's Lighting rows without the engine. */
+	void PredictStaticRows(std::size_t a_member, const RE::NiPoint3& a_previousEye, bool a_projected);
+	/** @brief The cache slot of a static object, which may hold another object's entry. */
+	[[nodiscard]] StaticEntry& StaticEntryOf(const RE::BSGeometry* a_geometry);
+	/** @brief True while a static object's last check still stands for a group with this key. */
+	[[nodiscard]] bool IsStaticEntryCurrent(const StaticEntry& a_entry, const RE::BSGeometry* a_geometry, std::uint64_t a_key, bool a_projected) const;
+	/** @brief The smallest static group worth an instanced draw in the current view, outside the all-statics mode. */
+	[[nodiscard]] std::uint32_t MinStaticInstances() const;
+	[[nodiscard]] static bool SignaturesMatch(const Signature& a_left, const Signature& a_right);
 	/** @brief The World rows the engine writes for a pass. */
 	[[nodiscard]] static std::array<Row, 3> PredictWorld(const RE::BSRenderPass* a_pass);
 	/** @brief What the engine works a tree's wind constants out from. */

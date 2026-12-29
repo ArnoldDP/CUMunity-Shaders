@@ -190,7 +190,8 @@ float2 GetTreeShiftVector(float4 position, float4 color, float4 treeParams, floa
 }
 #	endif  // TREE_ANIM
 
-#	if defined(TREE_WIND) && defined(VC) && !defined(TREE_ANIM) && !defined(LOD) && !defined(LODLANDSCAPE) && !defined(LANDSCAPE) && !defined(SKINNED) && !defined(EYE)
+// Tree Instancing never groups the LOD draws Tree Wind sways, and its instance constants share b3 with the wind buffer
+#	if defined(TREE_WIND) && defined(VC) && !defined(TREE_ANIM) && !defined(LOD) && !defined(LODLANDSCAPE) && !defined(LANDSCAPE) && !defined(SKINNED) && !defined(EYE) && !defined(TREE_INSTANCING)
 #		define TREE_WIND_VS
 #		include "TreeWind/TreeWind.hlsli"
 #	endif
@@ -210,7 +211,7 @@ VS_OUTPUT main(VS_INPUT input
 	VS_OUTPUT vsout;
 
 #	if defined(TREE_INSTANCING)
-	// One draw covers a group of trees, and each instance reads its own constants
+	// One draw covers a group of trees or static objects, and each instance reads its own constants
 	const TreeInstancing::LightingInstance treeInstance = TreeInstancing::LoadLighting(instanceID);
 	const float3x4 geometryWorld = treeInstance.World;
 	const float3x4 geometryPreviousWorld = treeInstance.PreviousWorld;

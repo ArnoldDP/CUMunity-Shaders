@@ -2,8 +2,8 @@
 #define __TREE_INSTANCING_HLSLI__
 
 // Per-instance constants for Tree Instancing's vertex shaders, which draw one group of trees or static objects with one
-// draw. Each instance is a run of float4 rows, in the order below (Mirrors kStaticRows, kUtilityTreeRows, kLightingRows
-// and kLightingProjectedRows in TreeInstancing.cpp). TREE_INSTANCING is defined only for those variants.
+// draw. Each instance is a run of float4 rows, in the order below (Mirrors kStaticRows, kUtilityTreeRows,
+// kLightingRows, kLightingStaticRows and their projected counterparts in TreeInstancing.cpp). TREE_INSTANCING is defined only for those variants.
 namespace TreeInstancing
 {
 	// The draw's window into a larger buffer, bound by offset. SV_InstanceID starts at zero for every draw.
@@ -77,25 +77,35 @@ namespace TreeInstancing
 	{
 		if (FirstVisible)
 			instanceID = VisibleInstances[FirstVisible - 1 + instanceID];
-#if defined(PROJECTED_UV)
-		const uint first = instanceID * 8;
+#if defined(TREE_ANIM)
+		const uint sharedRows = 5;
 #else
-		const uint first = instanceID * 5;
+		const uint sharedRows = 4;
+#endif
+#if defined(PROJECTED_UV)
+		const uint first = instanceID * (sharedRows + 3);
+#else
+		const uint first = instanceID * sharedRows;
 #endif
 		const float4 previous = Rows[first + 3];
 
 		LightingInstance instance;
 		instance.World = float3x4(Rows[first], Rows[first + 1], Rows[first + 2]);
-		// Only trees whose rotation and scale held since the last frame are grouped
+		// Only objects whose rotation and scale held since the last frame are grouped
 		instance.PreviousWorld = float3x4(
 			float4(instance.World[0].xyz, previous.x),
 			float4(instance.World[1].xyz, previous.y),
 			float4(instance.World[2].xyz, previous.z));
+#if defined(TREE_ANIM)
 		// The timers come multiplied by the engine's y and w, which is all the shader reads those for
 		instance.TreeParams = float4(0, 1, previous.w, 1);
 		instance.WindTimers = Rows[first + 4].xy;
+#else
+		instance.TreeParams = 0;
+		instance.WindTimers = 0;
+#endif
 #if defined(PROJECTED_UV)
-		instance.TextureProj = float3x4(Rows[first + 5], Rows[first + 6], Rows[first + 7]);
+		instance.TextureProj = float3x4(Rows[first + sharedRows], Rows[first + sharedRows + 1], Rows[first + sharedRows + 2]);
 #else
 		instance.TextureProj = (float3x4)0;
 #endif

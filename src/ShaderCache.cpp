@@ -192,7 +192,7 @@ namespace SIE
 		{
 			static REL::Relocation<void(uint32_t, D3D_SHADER_MACRO*)> VanillaGetLightingShaderDefines(RELOCATION_ID(101631, 108698));
 			constexpr uint32_t treeInstancingBit = static_cast<uint32_t>(ShaderCache::LightingShaderFlags::TreeInstancing);
-			const bool treeInstancing = (descriptor & treeInstancingBit) != 0 && ShaderCache::GetLightingTechnique(descriptor) == ShaderCache::LightingShaderTechniques::TreeAnim;
+			const bool treeInstancing = (descriptor & treeInstancingBit) != 0 && ShaderCache::SupportsInstancing(descriptor);
 			constexpr auto pbrMatoBit = static_cast<uint32_t>(ShaderCache::LightingShaderFlags::PbrMato);
 			const bool pbrMato = (descriptor & pbrMatoBit) && (descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::ProjectedUV)) && !(descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::TruePbr));
 			VanillaGetLightingShaderDefines(descriptor & ~((treeInstancing ? treeInstancingBit : 0u) | (pbrMato ? pbrMatoBit : 0u) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::Reflections) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover) | static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoWetness)), defines.data());

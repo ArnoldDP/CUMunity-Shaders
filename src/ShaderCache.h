@@ -694,6 +694,20 @@ namespace SIE
 			return GetLightingTechnique(a_passEnum - LightingTechniqueStart);
 		}
 
+		/** @brief Whether Tree Instancing has a batched vertex shader for a Lighting descriptor's technique. ModifyShaderLookup turns the other plain techniques into None for vertex shaders. */
+		static constexpr bool SupportsInstancing(uint32_t a_descriptor)
+		{
+			switch (GetLightingTechnique(a_descriptor)) {
+			case LightingShaderTechniques::None:
+			case LightingShaderTechniques::Envmap:
+			case LightingShaderTechniques::MultilayerParallax:
+			case LightingShaderTechniques::TreeAnim:
+				return true;
+			default:
+				return false;
+			}
+		}
+
 		enum class LightingShaderFlags : uint32_t
 		{
 			VC = 1 << 0,
@@ -726,7 +740,7 @@ namespace SIE
 			Snow = 1 << 21,
 			CharacterLight = 1 << 22,
 			// CS: Tree Instancing's batched vertex shader. Shares CharacterLight, which ModifyShaderLookup clears from
-			// every lookup, and means this only on the TreeAnim technique
+			// every lookup, and means this only on the techniques SupportsInstancing lists
 			TreeInstancing = 1 << 22,
 			AdditionalAlphaMask = 1 << 23,
 			NoWetness = 1u << 29,
@@ -972,10 +986,10 @@ namespace SIE
 		std::mutex computeShadersMutex;
 		CompilationSet compilationSet;
 		ankerl::unordered_dense::map<std::string, ShaderCacheResult> shaderMap{};
-		std::mutex mapMutex;                                                                      // guard for shaderMap
-		std::condition_variable mapCV;                                                            // signalled when a Pending entry transitions to Completed/Failed
-		ankerl::unordered_dense::map<std::string, std::set<hlslRecord>> hlslToShaderMap{};        // hashmap linking specific hlsl files to shader keys in shaderMap
-		std::mutex hlslMapMutex;                                                                  // guard for hlslToShaderMap
+		std::mutex mapMutex;                                                                // guard for shaderMap
+		std::condition_variable mapCV;                                                      // signalled when a Pending entry transitions to Completed/Failed
+		ankerl::unordered_dense::map<std::string, std::set<hlslRecord>> hlslToShaderMap{};  // hashmap linking specific hlsl files to shader keys in shaderMap
+		std::mutex hlslMapMutex;                                                            // guard for hlslToShaderMap
 
 		// efsw file watcher
 		efsw::FileWatcher* fileWatcher = nullptr;

@@ -1,12 +1,15 @@
 #include "TreeInstancing.h"
 
+#include "Deferred.h"
 #include "Features/HiZOcclusion/SunCascades.h"
 #include "Features/LightLimitFix.h"
 #include "Features/ReverseZ.h"
 #include "Features/TerrainBlending.h"
+#include "Features/WetnessEffects.h"
 #include "HiZPyramid.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "TruePBR.h"
 #include "Util.h"
 #include "Utils/DebugSection.h"
 #include "Utils/UI.h"
@@ -25,7 +28,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	LightShadows,
 	AllStatics,
 	DepthPrepass,
-	MainPass)
+	MainPass,
+	MainPassStatics)
 
 #define I18N_KEY_PREFIX "feature.tree_instancing."
 
@@ -37,19 +41,31 @@ namespace
 	constexpr std::uint32_t kVolumetricPass = 0x100;
 
 	// Rows per instance. Mirrors LoadUtility and LoadLighting in TreeInstancing.hlsli.
-	constexpr std::uint32_t kStaticRows = 3;             // World
-	constexpr std::uint32_t kUtilityTreeRows = 4;        // World, wind
-	constexpr std::uint32_t kLightingRows = 5;           // World, previous position and wind strength, wind timers
-	constexpr std::uint32_t kLightingProjectedRows = 8;  // the same and TextureProj
+	constexpr std::uint32_t kStaticRows = 3;                   // World
+	constexpr std::uint32_t kUtilityTreeRows = 4;              // World, wind
+	constexpr std::uint32_t kLightingRows = 5;                 // World, previous position and wind strength, wind timers
+	constexpr std::uint32_t kLightingProjectedRows = 8;        // the same and TextureProj
+	constexpr std::uint32_t kLightingStaticRows = 4;           // World, previous position
+	constexpr std::uint32_t kLightingStaticProjectedRows = 7;  // the same and TextureProj
 
 	// Smallest groups worth an instanced draw. A Lighting group runs the engine's setup for every member, so it pays
 	// off later than a Utility group, and a static mesh outside the all-statics mode has to repeat often.
 	constexpr std::uint32_t kMinUtilityInstances = 2;
 	constexpr std::uint32_t kMinLightingInstances = 3;
 	constexpr std::uint32_t kMinStaticInstances = 8;
+	constexpr std::uint32_t kMinLightingStaticInstances = 4;
+
+	// How long a static object in the main pass draws without the engine setting it up again. The second number spreads
+	// the checks over frames.
+	constexpr std::uint32_t kStaticCheckFrames = 32;
+	constexpr std::uint32_t kStaticCheckSpread = 32;
 	// How many frames a static mesh stays queued after it last repeated. Hi-Z's staggered sun cascades redraw the mid
 	// and far cascades every other frame, so this has to cover a skipped frame.
 	constexpr std::uint32_t kRepeatFrames = 4;
+
+	// What a static member of the main pass was filled from
+	constexpr std::uint8_t kSetUp = 1;      // the engine's own setup
+	constexpr std::uint8_t kPredicted = 2;  // its last check
 
 	constexpr std::uint32_t kSkipFrames = 120;         // how long a mesh that did not group is left to the engine
 	constexpr std::uint32_t kWaitingFlushLimit = 300;  // flushes without a shader, and nothing compiling, that mean it failed
@@ -101,6 +117,39 @@ namespace
 	constexpr std::uint32_t kLightingRejectedBits =
 		Bit(LightingFlags::Skinned) | Bit(LightingFlags::FurShells) | Bit(LightingFlags::FurShellsDepth) |
 		Bit(LightingFlags::Reflections) | Bit(LightingFlags::WorldMap) | Bit(LightingFlags::TreeInstancing);
+
+	// Lighting techniques whose vertex shader reads nothing per object but World, PreviousWorld and TextureProj
+	bool IsStaticLightingPass(std::uint32_t a_technique)
+	{
+		using Technique = SIE::ShaderCache::LightingShaderTechniques;
+		if (globals::features::truePBR.IsHybridPass(a_technique - SIE::ShaderCache::LightingTechniqueStart)) {
+			return false;  // binds a constant buffer per geometry
+		}
+		switch (SIE::ShaderCache::GetLightingPassTechnique(a_technique)) {
+		case Technique::None:
+		case Technique::Envmap:
+		case Technique::Glowmap:
+		case Technique::Parallax:
+		case Technique::MultilayerParallax:
+		case Technique::MultiIndexSparkle:
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	// TextureProj holds no camera position when it comes out the same, but for rounding, from two eye positions
+	bool NearlyEqual(const std::array<std::array<float, 4>, 3>& a_left, const std::array<std::array<float, 4>, 3>& a_right)
+	{
+		for (std::size_t row = 0; row < a_left.size(); ++row) {
+			for (std::size_t i = 0; i < a_left[row].size(); ++i) {
+				if (!(std::abs(a_left[row][i] - a_right[row][i]) <= 1e-4f * std::max(1.0f, std::abs(a_left[row][i])))) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
 
 	// Terrain and distant LOD are one mesh per cell, and decals, faces, hair and refraction carry per-object state the
 	// group key does not cover
@@ -1495,13 +1544,20 @@ bool TreeInstancing::TryQueue(RE::BSRenderPass* a_pass, std::uint32_t a_techniqu
 	}
 
 	auto* property = a_pass->shaderProperty;
-	// Static objects group only in the Utility views, where their vertex shader reads nothing but World
 	const bool tree = property->flags.any(PropertyFlag::kTreeAnim);
-	if (!tree && (lighting || HasExcludedFlag(property))) {
+	if (!tree && HasExcludedFlag(property)) {
+		// A decal blends over the surface under it, so that has to be drawn first
+		if (lighting && staticsQueued && property->flags.any(PropertyFlag::kDecal, PropertyFlag::kDynamicDecal)) {
+			Flush();
+		}
 		return false;
 	}
-	const bool isStatic = !tree && !LeafNode(a_pass);
-	if (isStatic && !scopeStatics && (scopeView == View::LightShadow || IsCutout(a_technique, a_alphaTest))) {
+	if (!tree && lighting && (!settings.MainPassStatics || !globals::deferred->deferredPass || !IsStaticLightingPass(a_technique))) {
+		return false;
+	}
+	// In the main pass everything that is not leaves draws with a plain vertex shader, trunks included
+	const bool isStatic = !tree && (lighting || !LeafNode(a_pass));
+	if (isStatic && !lighting && !scopeStatics && (scopeView == View::LightShadow || IsCutout(a_technique, a_alphaTest))) {
 		return false;
 	}
 
@@ -1523,12 +1579,19 @@ bool TreeInstancing::TryQueue(RE::BSRenderPass* a_pass, std::uint32_t a_techniqu
 		}
 	}
 
+	if (isStatic && lighting) {
+		const auto& cached = StaticEntryOf(geometry);
+		if (cached.geometry == geometry && static_cast<std::int32_t>(frameIndex - cached.restFrame) < 0) {
+			return false;
+		}
+	}
+
 	if (isStatic && (!batchStatics || (!scopeStatics && !IsRepeated(meshHash)))) {
 		return false;
 	}
 
 	const auto entry = ReadEntryState();
-	if (isStatic && (!IsPlainDepth(entry) || HasColorTarget())) {
+	if (isStatic && (lighting ? entry.alphaBlendMode != 0 : !IsPlainDepth(entry) || HasColorTarget())) {
 		return false;
 	}
 	const auto lodMode = std::bit_cast<std::uint8_t>(a_pass->LODMode);
@@ -1567,6 +1630,11 @@ bool TreeInstancing::TryQueue(RE::BSRenderPass* a_pass, std::uint32_t a_techniqu
 				key[15] = Mix(key[15], reinterpret_cast<std::uintptr_t>(a_pass->sceneLights[i]));
 			}
 		}
+		// State::UpdateLightingVariant picks the pixel shader without wetness by each object's height over the water
+		const auto& wetnessEffects = globals::features::wetnessEffects;
+		if (isStatic && wetnessEffects.loaded && wetnessEffects.IsDry(a_pass, a_technique - SIE::ShaderCache::LightingTechniqueStart)) {
+			key[14] |= 1ull << 16;
+		}
 	}
 
 	std::uint64_t hash = 0;
@@ -1583,6 +1651,7 @@ bool TreeInstancing::TryQueue(RE::BSRenderPass* a_pass, std::uint32_t a_techniqu
 			group.key = key;
 			group.entry = entry;
 			group.meshHash = meshHash;
+			group.hash = hash;
 			group.technique = a_technique;
 			group.renderFlags = a_renderFlags;
 			group.alphaTest = a_alphaTest;
@@ -1609,6 +1678,7 @@ bool TreeInstancing::TryQueue(RE::BSRenderPass* a_pass, std::uint32_t a_techniqu
 		queue[group.last].next = index;
 	}
 	group.last = index;
+	staticsQueued |= isStatic && lighting;
 	++StatsOf(scopeView).queued;
 	return true;
 }
@@ -1617,6 +1687,7 @@ void TreeInstancing::ClearQueue()
 {
 	queue.clear();
 	groups.clear();
+	staticsQueued = false;
 	if (++generation == 0) {
 		std::ranges::fill(table, Slot{});
 		generation = 1;
@@ -1668,6 +1739,16 @@ void TreeInstancing::ReplayGroup(const Group& a_group)
 	}
 	for (const auto key : memberOrder) {
 		members.push_back({ queue[static_cast<std::uint32_t>(key)].pass, std::nullopt });
+	}
+	if (scopeView == View::World && a_group.isStatic) {
+		// The others are matched to the first member, so it has to be one whose own check still stands
+		const auto current = std::ranges::find_if(members, [&](const Member& a_member) {
+			const auto* geometry = a_member.pass->geometry;
+			return IsStaticEntryCurrent(StaticEntryOf(geometry), geometry, a_group.hash, a_member.pass->shaderProperty->flags.any(PropertyFlag::kProjectedUV));
+		});
+		if (current != members.end()) {
+			std::iter_swap(members.begin(), current);
+		}
 	}
 
 	active = {};
@@ -1726,6 +1807,9 @@ void TreeInstancing::PrepareChunks()
 	bool started = false;
 	for (std::size_t i = 0; i < groups.size(); ++i) {
 		const auto& group = groups[i];
+		if (group.isStatic) {
+			continue;  // only leaves are split into chunks
+		}
 		if (group.count < kMinLightingInstances || group.count > kWindowRows / kLightingProjectedRows) {
 			Report(SkipResult::TooFew);
 			continue;
@@ -1870,6 +1954,11 @@ std::uint64_t TreeInstancing::RepeatKey(std::uint64_t a_meshHash) const
 	return key;
 }
 
+std::uint32_t TreeInstancing::MinStaticInstances() const
+{
+	return scopeView == View::World ? kMinLightingStaticInstances : kMinStaticInstances;
+}
+
 bool TreeInstancing::IsRepeated(std::uint64_t a_meshHash)
 {
 	const auto key = RepeatKey(a_meshHash);
@@ -1884,7 +1973,7 @@ bool TreeInstancing::IsRepeated(std::uint64_t a_meshHash)
 		repeat.scope = scopeIndex;
 		repeat.count = 0;
 	}
-	if (++repeat.count >= kMinStaticInstances) {
+	if (++repeat.count >= MinStaticInstances()) {
 		repeat.repeatFrame = frameIndex;
 	}
 	return frameIndex - repeat.repeatFrame <= kRepeatFrames && static_cast<std::int32_t>(frameIndex - repeat.restFrame) >= 0;
@@ -1893,7 +1982,7 @@ bool TreeInstancing::IsRepeated(std::uint64_t a_meshHash)
 void TreeInstancing::RestShortGroups()
 {
 	for (const auto& group : groups) {
-		if (group.isStatic && group.count < kMinStaticInstances) {
+		if (group.isStatic && group.count < MinStaticInstances()) {
 			const auto key = RepeatKey(group.meshHash);
 			auto& repeat = repeats[key % kRepeatSize];
 			if (repeat.mesh == key) {
@@ -1902,7 +1991,7 @@ void TreeInstancing::RestShortGroups()
 		}
 	}
 	for (const auto& group : groups) {
-		if (group.isStatic && group.count >= kMinStaticInstances) {
+		if (group.isStatic && group.count >= MinStaticInstances()) {
 			const auto key = RepeatKey(group.meshHash);
 			auto& repeat = repeats[key % kRepeatSize];
 			if (repeat.mesh == key) {
@@ -2011,7 +2100,7 @@ void TreeInstancing::Flush()
 		const auto& group = groups[static_cast<std::uint32_t>(key)];
 		auto minInstances = viewMinimum;
 		if (group.isStatic && !scopeStatics) {
-			minInstances = kMinStaticInstances;
+			minInstances = MinStaticInstances();
 		}
 		if (group.count >= minInstances && !shaderUnavailable[KindOf(scopeView)]) {
 			ReplayGroup(group);
@@ -2361,6 +2450,13 @@ bool TreeInstancing::StoreLightingRows(std::size_t a_member, const RE::BSGraphic
 
 	auto* out = &rows[a_member * active.rowsPerInstance];
 	std::ranges::copy(world, out);
+	if (active.group->isStatic) {
+		out[3] = { previous[0][3], previous[1][3], previous[2][3], 0.0f };
+		if (a_projected) {
+			std::memcpy(out + 4, vertexScratch.data() + offsets[kLightingTextureProjIndex], 3 * sizeof(Row));
+		}
+		return true;
+	}
 	const float speed = Multiply(tree[3], tree[1]);
 	out[3] = { previous[0][3], previous[1][3], previous[2][3], tree[2] };
 	out[4] = { Multiply(speed, timers[0]), Multiply(speed, timers[1]), 0.0f, 0.0f };
@@ -2368,6 +2464,146 @@ bool TreeInstancing::StoreLightingRows(std::size_t a_member, const RE::BSGraphic
 		std::memcpy(out + 5, vertexScratch.data() + offsets[kLightingTextureProjIndex], 3 * sizeof(Row));
 	}
 	return true;
+}
+
+bool TreeInstancing::SignaturesMatch(const Signature& a_left, const Signature& a_right)
+{
+	return a_left.permutation == a_right.permutation &&
+	       a_left.textures == a_right.textures && a_left.samplers == a_right.samplers &&
+	       a_left.pixelConstants == a_right.pixelConstants && a_left.cullMode == a_right.cullMode &&
+	       a_left.depthMode == a_right.depthMode && a_left.alphaBlendMode == a_right.alphaBlendMode &&
+	       a_left.alphaTestRef == a_right.alphaTestRef && a_left.roomIndex == a_right.roomIndex &&
+	       a_left.shadowBitMask == a_right.shadowBitMask && a_left.firstPerson == a_right.firstPerson;
+}
+
+void TreeInstancing::RunLightingSetup(RE::BSShader* a_shader, std::uint32_t a_renderFlags, std::size_t a_member, bool a_projected)
+{
+	auto* vertexShader = *globals::game::currentVertexShader;
+	auto* pixelShader = *globals::game::currentPixelShader;
+	auto& member = members[a_member];
+	if (const auto* node = LeafNode(member.pass)) {
+		member.previousTimer = node->GetLeafAnimRuntimeData().previousTimer;
+	}
+	BeginIntercept(vertexShader, pixelShader);
+	Hooks::BSLightingShader_SetupGeometry::func(a_shader, member.pass, a_renderFlags);
+	usable[a_member] = StoreLightingRows(a_member, vertexShader, a_projected);
+	signatures[a_member] = ReadSignature();
+	EndIntercept(a_member == 0);
+	if (a_member > 0) {
+		a_shader->RestoreGeometry(member.pass, a_renderFlags);
+	}
+	++StatsOf(scopeView).setups;
+}
+
+TreeInstancing::StaticEntry& TreeInstancing::StaticEntryOf(const RE::BSGeometry* a_geometry)
+{
+	return staticCache[Mix(0, reinterpret_cast<std::uintptr_t>(a_geometry)) % kStaticCacheSize];
+}
+
+bool TreeInstancing::IsStaticEntryCurrent(const StaticEntry& a_entry, const RE::BSGeometry* a_geometry, std::uint64_t a_key, bool a_projected) const
+{
+	if (staticPredictionFailed || a_entry.geometry != a_geometry || a_entry.key != a_key || !a_entry.token) {
+		return false;
+	}
+	const auto spread = static_cast<std::uint32_t>(Mix(1, reinterpret_cast<std::uintptr_t>(a_geometry)) % kStaticCheckSpread);
+	if (frameIndex - a_entry.frame > kStaticCheckFrames + spread) {
+		return false;
+	}
+	const auto same = [](const RE::NiTransform& a_left, const RE::NiTransform& a_right) {
+		return std::memcmp(&a_left.rotate, &a_right.rotate, sizeof(a_left.rotate)) == 0 && a_left.scale == a_right.scale;
+	};
+	// PreviousWorld is sent as a position, so the object must not have turned or grown
+	if (!same(a_entry.world, a_geometry->world) || !(a_entry.world.translate == a_geometry->world.translate) || !same(a_geometry->previousWorld, a_geometry->world)) {
+		return false;
+	}
+	return !a_projected || a_entry.textureProjStable || a_entry.textureProjEye == globals::game::shadowState->GetRuntimeData().posAdjust.getEye();
+}
+
+void TreeInstancing::PredictStaticRows(std::size_t a_member, const RE::NiPoint3& a_previousEye, bool a_projected)
+{
+	const auto* pass = members[a_member].pass;
+	auto* out = &rows[a_member * active.rowsPerInstance];
+	std::ranges::copy(PredictWorld(pass), out);
+	const auto& previous = pass->geometry->previousWorld.translate;
+	out[3] = { previous.x - a_previousEye.x, previous.y - a_previousEye.y, previous.z - a_previousEye.z, 0.0f };
+	if (a_projected) {
+		std::ranges::copy(StaticEntryOf(pass->geometry).textureProj, out + 4);
+	}
+}
+
+void TreeInstancing::SetupStaticLighting(RE::BSShader* a_shader, std::uint32_t a_renderFlags, bool a_projected)
+{
+	// The engine sets up the first member every frame, and the others' state is known to match it while they hold the
+	// same token
+	const auto key = active.group->hash;
+	const auto token = [&](std::size_t a_member) {
+		const auto* geometry = members[a_member].pass->geometry;
+		const auto& entry = StaticEntryOf(geometry);
+		return IsStaticEntryCurrent(entry, geometry, key, a_projected) ? entry.token : 0u;
+	};
+	const auto reference = token(0);
+
+	for (std::size_t i = members.size(); i-- > 0;) {
+		usable[i] = kPredicted;
+		if (i == 0 || !reference || token(i) != reference) {
+			RunLightingSetup(a_shader, a_renderFlags, i, a_projected);
+			usable[i] = usable[i] ? kSetUp : 0;
+		}
+	}
+	if (!usable[0]) {
+		StaticEntryOf(members[0].pass->geometry) = { .geometry = members[0].pass->geometry, .restFrame = frameIndex + kSkipFrames };
+		return;
+	}
+
+	// The first member checks the prediction bit for bit, as the main pass tests its depth for equality
+	const auto world = PredictWorld(members[0].pass);
+	if (!staticPredictionFailed && !std::equal(world.begin(), world.end(), rows.begin())) {
+		staticPredictionFailed = true;
+		logger::warn("[Tree Instancing] Object positions did not come out as the game computes them, the main pass sets every object up");
+	}
+
+	auto& runtime = globals::game::shadowState->GetRuntimeData();
+	const auto eye = runtime.posAdjust.getEye();
+	const auto& previous = members[0].pass->geometry->previousWorld.translate;
+	RE::NiPoint3 previousEye = runtime.previousPosAdjust.getEye();
+	if (const Row row{ previous.x - previousEye.x, previous.y - previousEye.y, previous.z - previousEye.z, 0.0f }; row != rows[3]) {
+		previousEye = { previous.x - rows[3][0], previous.y - rows[3][1], previous.z - rows[3][2] };
+	}
+
+	const auto newToken = reference ? reference : (++nextToken ? nextToken : ++nextToken);
+	for (std::size_t i = 0; i < members.size(); ++i) {
+		const auto* geometry = members[i].pass->geometry;
+		auto& entry = StaticEntryOf(geometry);
+		if (usable[i] == kPredicted) {
+			// Another member may have taken the slot since, or the prediction just failed
+			if (staticPredictionFailed || token(i) != reference) {
+				usable[i] = 0;
+				continue;
+			}
+			PredictStaticRows(i, previousEye, a_projected);
+			continue;
+		}
+		if (i == 0 && reference) {
+			continue;  // its own check comes from being compared with another member
+		}
+		if (!usable[i] || !SignaturesMatch(signatures[i], signatures[0])) {
+			usable[i] = 0;
+			entry = { .geometry = geometry, .restFrame = frameIndex + kSkipFrames };
+			continue;
+		}
+
+		const bool known = entry.geometry == geometry && entry.key == key && entry.token;
+		StaticEntry checked{ .geometry = geometry, .key = key, .world = geometry->world, .token = newToken, .frame = frameIndex, .restFrame = frameIndex };
+		if (a_projected) {
+			std::copy_n(&rows[i * active.rowsPerInstance + 4], 3, checked.textureProj.begin());
+			checked.textureProjEye = eye;
+			if (known) {
+				const bool sameEye = entry.textureProjEye == eye;
+				checked.textureProjStable = NearlyEqual(entry.textureProj, checked.textureProj) && (entry.textureProjStable || !sameEye);
+			}
+		}
+		entry = checked;
+	}
 }
 
 void TreeInstancing::SetupLightingGroup(RE::BSShader* a_shader, std::uint32_t a_renderFlags)
@@ -2384,7 +2620,8 @@ void TreeInstancing::SetupLightingGroup(RE::BSShader* a_shader, std::uint32_t a_
 	if (vertexShader && pixelShader && state->customVertexShader && (pixelDescriptor & Bit(LightingFlags::Deferred)) &&
 		!(pixelDescriptor & Bit(LightingFlags::Reflections)) &&
 		!(state->permutationData.ExtraShaderDescriptor & reflections) &&
-		SIE::ShaderCache::GetLightingTechnique(vertexDescriptor) == SIE::ShaderCache::LightingShaderTechniques::TreeAnim &&
+		(SIE::ShaderCache::GetLightingTechnique(vertexDescriptor) == SIE::ShaderCache::LightingShaderTechniques::TreeAnim) == !active.group->isStatic &&
+		SIE::ShaderCache::SupportsInstancing(vertexDescriptor) &&
 		!(vertexDescriptor & kLightingRejectedBits)) {
 		active.variant = globals::shaderCache->GetVertexShader(*a_shader, vertexDescriptor | Bit(LightingFlags::TreeInstancing));
 		active.waiting = !active.variant || !active.variant->shader;
@@ -2397,37 +2634,27 @@ void TreeInstancing::SetupLightingGroup(RE::BSShader* a_shader, std::uint32_t a_
 
 	const bool projected = (vertexDescriptor & Bit(LightingFlags::ProjectedUV)) != 0;
 	active.boundVertexShader = reinterpret_cast<ID3D11VertexShader*>(state->customVertexShader->shader);
-	active.rowsPerInstance = projected ? kLightingProjectedRows : kLightingRows;
+	if (active.group->isStatic) {
+		active.rowsPerInstance = projected ? kLightingStaticProjectedRows : kLightingStaticRows;
+	} else {
+		active.rowsPerInstance = projected ? kLightingProjectedRows : kLightingRows;
+	}
 	rows.resize(members.size() * active.rowsPerInstance);
 	usable.assign(members.size(), 0);
 	signatures.resize(members.size());
 
-	// Every member runs the engine's setup, the first one last, so its state is what stays set for the draw
-	for (std::size_t i = members.size(); i-- > 0;) {
-		if (const auto* node = LeafNode(members[i].pass)) {
-			members[i].previousTimer = node->GetLeafAnimRuntimeData().previousTimer;
-		}
-		BeginIntercept(vertexShader, pixelShader);
-		Hooks::BSLightingShader_SetupGeometry::func(a_shader, members[i].pass, a_renderFlags);
-		usable[i] = StoreLightingRows(i, vertexShader, projected);
-		signatures[i] = ReadSignature();
-		EndIntercept(i == 0);
-		if (i > 0) {
-			a_shader->RestoreGeometry(members[i].pass, a_renderFlags);
-		}
+	if (active.group->isStatic) {
+		SetupStaticLighting(a_shader, a_renderFlags, projected);
+		CompactRows();
+		return;
 	}
 
-	const auto& reference = signatures[0];
-	const auto matches = [&reference](const Signature& a_other) {
-		return a_other.permutation == reference.permutation &&
-		       a_other.textures == reference.textures && a_other.samplers == reference.samplers &&
-		       a_other.pixelConstants == reference.pixelConstants && a_other.cullMode == reference.cullMode &&
-		       a_other.depthMode == reference.depthMode && a_other.alphaBlendMode == reference.alphaBlendMode &&
-		       a_other.alphaTestRef == reference.alphaTestRef && a_other.roomIndex == reference.roomIndex &&
-		       a_other.shadowBitMask == reference.shadowBitMask && a_other.firstPerson == reference.firstPerson;
-	};
+	// Every member runs the engine's setup, the first one last, so its state is what stays set for the draw
+	for (std::size_t i = members.size(); i-- > 0;) {
+		RunLightingSetup(a_shader, a_renderFlags, i, projected);
+	}
 	for (std::size_t i = 1; i < members.size(); ++i) {
-		usable[i] = usable[i] && matches(signatures[i]);
+		usable[i] = usable[i] && SignaturesMatch(signatures[i], signatures[0]);
 	}
 	CompactRows();
 
@@ -2591,6 +2818,8 @@ void TreeInstancing::SetupResources()
 	skips.assign(kSkipSize, Skip{});
 	repeats.assign(kRepeatSize, Repeat{});
 	windCache.assign(kWindCacheSize, WindEntry{});
+	staticCache.assign(kStaticCacheSize, StaticEntry{});
+	staticPredictionFailed = false;
 	generation = 1;
 	queue.reserve(4096);
 	groups.reserve(2048);
@@ -2685,6 +2914,13 @@ void TreeInstancing::DrawSettings()
 		}
 		ImGui::Checkbox(T(TKEY("depth_prepass"), "Depth Prepass"), &settings.DepthPrepass);
 		ImGui::Checkbox(T(TKEY("main_pass"), "Main Pass"), &settings.MainPass);
+		{
+			Util::DisableGuard mainPassDisabled(!settings.MainPass);
+			ImGui::Checkbox(T(TKEY("main_pass_statics"), "All Statics in Main Pass (Experimental)"), &settings.MainPassStatics);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("main_pass_statics_tooltip"), "Groups repeated rocks, walls, plants and clutter in the main pass, outdoors only. Lowers the number of Lighting draw calls."));
+			}
+		}
 	}
 
 	if (!hooksInstalled || !resourcesReady) {
@@ -2722,6 +2958,7 @@ void TreeInstancing::DrawDebugSection()
 		row(T(TKEY("instances"), "Trees drawn in groups"), [](const ViewStats& v) { return v.instances; });
 		row(T(TKEY("draws"), "Group draw calls"), [](const ViewStats& v) { return v.draws; });
 		row(T(TKEY("draws_saved"), "Draw calls saved"), [](const ViewStats& v) { return v.instances > v.draws ? v.instances - v.draws : 0u; });
+		row(T(TKEY("setups"), "Main pass objects set up by the game"), [](const ViewStats& v) { return v.setups; });
 		row(T(TKEY("single"), "Trees drawn one by one"), [](const ViewStats& v) { return v.single; });
 		row(T(TKEY("mismatched"), "Trees that did not fit their group"), [](const ViewStats& v) { return v.mismatched; });
 
