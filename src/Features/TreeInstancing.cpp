@@ -4,6 +4,7 @@
 #include "Features/HiZOcclusion/SunCascades.h"
 #include "Features/LightLimitFix.h"
 #include "Features/ReverseZ.h"
+#include "Features/SnowCover.h"
 #include "Features/TerrainBlending.h"
 #include "Features/WetnessEffects.h"
 #include "HiZPyramid.h"
@@ -1570,6 +1571,14 @@ TreeInstancing::Key TreeInstancing::MakeKey(const RE::BSRenderPass* a_pass, std:
 		const auto& wetnessEffects = globals::features::wetnessEffects;
 		if (a_isStatic && wetnessEffects.loaded && wetnessEffects.IsDry(const_cast<RE::BSRenderPass*>(a_pass), a_technique - SIE::ShaderCache::LightingTechniqueStart)) {
 			key[14] |= 1ull << 16;
+		}
+		// Snow Cover flags each object by its height over the snow line, so trees above and below it draw apart
+		if (auto& snowCover = globals::features::snowCover; snowCover.loaded) {
+			auto& descriptor = globals::state->permutationData.ExtraShaderDescriptor;
+			const auto saved = std::exchange(descriptor, 0u);  // leaves only the snow bits to read back
+			snowCover.UpdatePassFlags(a_pass);
+			key[14] |= static_cast<std::uint64_t>(descriptor) << 32;
+			descriptor = saved;
 		}
 	}
 	return key;
