@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Features/TreeInstancing/LightingBreakdown.h"
 #include "State.h"
 
 #include <d3d11_1.h>
@@ -151,6 +152,7 @@ private:
 	{
 		std::uint64_t mesh = 0;
 		std::uint32_t untilFrame = 0;
+		LightingBreakdown::Reason reason = LightingBreakdown::Reason::Few;  // why
 	};
 
 	// How often a static mesh repeats in one view, so meshes that do not are left to the engine
@@ -193,11 +195,12 @@ private:
 	struct StaticEntry
 	{
 		const RE::BSGeometry* geometry = nullptr;
-		std::uint64_t key = 0;        // hash of the group key it was checked with
-		RE::NiTransform world;        // where it stood then
-		std::uint32_t token = 0;      // zero when it has not matched a group
-		std::uint32_t frame = 0;      // when it was checked
-		std::uint32_t restFrame = 0;  // the first frame it may be queued again after it did not fit
+		std::uint64_t key = 0;                                                    // hash of the group key it was checked with
+		RE::NiTransform world;                                                    // where it stood then
+		std::uint32_t token = 0;                                                  // zero when it has not matched a group
+		std::uint32_t frame = 0;                                                  // when it was checked
+		std::uint32_t restFrame = 0;                                              // the first frame it may be queued again after it did not fit
+		LightingBreakdown::Reason restReason = LightingBreakdown::Reason::Moved;  // why it did not
 		std::array<Row, 3> textureProj{};
 		RE::NiPoint3 textureProjEye;     // the eye position textureProj was read with
 		bool textureProjStable = false;  // read again from another eye position, textureProj came out the same
@@ -206,7 +209,8 @@ private:
 	struct Member
 	{
 		RE::BSRenderPass* pass = nullptr;
-		std::optional<float> previousTimer;  // its node's wind timer before the engine set the pass up
+		std::optional<float> previousTimer;                                   // its node's wind timer before the engine set the pass up
+		LightingBreakdown::Reason reason = LightingBreakdown::Reason::Moved;  // why it did not fit, for a leftover
 	};
 
 	// The group whose first member is drawing
@@ -277,12 +281,17 @@ private:
 	std::vector<Member> leftovers;  // of those, the ones that did not fit
 	std::vector<Row> rows;          // the members' constants, as the instanced shader reads them
 	std::vector<Signature> signatures;
-	std::vector<std::uint8_t> usable;  // per member, whether it fits
+	std::vector<std::uint8_t> usable;                      // per member, whether it fits
+	std::vector<LightingBreakdown::Reason> misfits;        // per member, why it does not
+	std::vector<std::array<float, 1024>> memberConstants;  // per member, its pixel constants while the breakdown records
 	std::vector<WindEntry> windCache;
 	std::vector<StaticEntry> staticCache;
 	std::uint32_t nextToken = 0;
 	bool staticsQueued = false;           // the queue holds static objects of the main pass
 	bool staticPredictionFailed = false;  // the engine's World did not come out as predicted, so every object is set up by it
+
+	LightingBreakdown breakdown;
+	LightingBreakdown::Reason rejection{};  // why TryQueue left the last pass to the engine
 
 	Active active;
 	Intercept intercept;
@@ -339,10 +348,14 @@ private:
 	void ReplayGroup(const Group& a_group);
 	/** @brief Draws a pass through the engine with the state and descriptor bits it was queued with. */
 	static void DrawPass(const Group& a_group, RE::BSRenderPass* a_pass);
+	/** @brief True for a Lighting pass the breakdown records now. */
+	[[nodiscard]] bool IsBrokenDown(const RE::BSRenderPass* a_pass) const;
+	/** @brief Draws a pass that was not queued, and records it. */
+	void DrawBrokenDown(RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags);
 	/** @brief Replays one pass through the engine as a normal draw. */
-	void ReplayNative(const Group& a_group, RE::BSRenderPass* a_pass);
+	void ReplayNative(const Group& a_group, RE::BSRenderPass* a_pass, LightingBreakdown::Reason a_reason);
 	/** @brief Replays a member the engine may have set up already. */
-	void ReplayMember(const Group& a_group, const Member& a_member);
+	void ReplayMember(const Group& a_group, const Member& a_member, LightingBreakdown::Reason a_reason);
 
 	/** @brief Utility SetupGeometry for a group's first member: gathers every member's constants. */
 	void SetupUtilityGroup(RE::BSShader* a_shader, std::uint32_t a_renderFlags);
@@ -360,7 +373,12 @@ private:
 	[[nodiscard]] bool IsStaticEntryCurrent(const StaticEntry& a_entry, const RE::BSGeometry* a_geometry, std::uint64_t a_key, bool a_projected) const;
 	/** @brief The smallest static group worth an instanced draw in the current view, outside the all-statics mode. */
 	[[nodiscard]] std::uint32_t MinStaticInstances() const;
-	[[nodiscard]] static bool SignaturesMatch(const Signature& a_left, const Signature& a_right);
+	/** @brief What sets a member's signature apart from the first member's, or Grouped when nothing does. */
+	[[nodiscard]] LightingBreakdown::Reason CompareToFirst(std::size_t a_member);
+	/** @brief Everything a pass has to share with the others of its group. */
+	[[nodiscard]] Key MakeKey(const RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags, const EntryState& a_entry, bool a_isStatic) const;
+	/** @brief What a Lighting pass draws, for the breakdown. */
+	[[nodiscard]] LightingBreakdown::Kind KindOfPass(const RE::BSRenderPass* a_pass) const;
 	/** @brief The World rows the engine writes for a pass. */
 	[[nodiscard]] static std::array<Row, 3> PredictWorld(const RE::BSRenderPass* a_pass);
 	/** @brief What the engine works a tree's wind constants out from. */

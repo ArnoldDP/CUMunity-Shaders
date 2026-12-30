@@ -1356,6 +1356,9 @@ struct TreeInstancing::Hooks
 			if (globals::features::treeInstancing.TryQueue(a_pass, a_technique, a_alphaTest, a_renderFlags)) {
 				return;
 			}
+			if (globals::features::treeInstancing.IsBrokenDown(a_pass)) {
+				return globals::features::treeInstancing.DrawBrokenDown(a_pass, a_technique, a_alphaTest, a_renderFlags);
+			}
 			func(a_pass, a_technique, a_alphaTest, a_renderFlags);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -1521,13 +1524,67 @@ void TreeInstancing::OnScopeExit(bool a_persistent)
 	}
 }
 
+TreeInstancing::Key TreeInstancing::MakeKey(const RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags, const EntryState& a_entry, bool a_isStatic) const
+{
+	const auto* property = a_pass->shaderProperty;
+	const auto* geometry = a_pass->geometry;
+	const auto& data = geometry->GetGeometryRuntimeData();
+	const auto type = geometry->GetType();
+	const auto lodMode = std::bit_cast<std::uint8_t>(a_pass->LODMode);
+	const std::uint32_t noBlend = globals::state->permutationData.ExtraFeatureDescriptor & kTerrainNoBlend;
+
+	// Everything the engine reads from the pass, its property and its geometry while it sets the pass up, other than
+	// what is per instance
+	Key key{};
+	key[0] = reinterpret_cast<std::uintptr_t>(a_pass->shader);
+	key[1] = reinterpret_cast<std::uintptr_t>(data.rendererData);
+	key[2] = reinterpret_cast<std::uintptr_t>(property->material);
+	key[3] = a_technique | static_cast<std::uint64_t>(a_renderFlags) << 32;
+	key[4] = a_entry.cullMode | static_cast<std::uint64_t>(a_entry.fillMode) << 8 | static_cast<std::uint64_t>(a_entry.depthBiasMode) << 16 |
+	         static_cast<std::uint64_t>(a_entry.depthMode) << 24 | static_cast<std::uint64_t>(a_entry.stencilMode) << 32 | static_cast<std::uint64_t>(a_entry.stencilRef) << 48;
+	key[5] = a_entry.alphaBlendMode | static_cast<std::uint64_t>(a_entry.alphaToCoverage) << 8 | static_cast<std::uint64_t>(a_entry.alphaBlendWriteMode) << 16 |
+	         static_cast<std::uint64_t>(a_entry.alphaTestEnabled) << 32 | static_cast<std::uint64_t>(a_alphaTest) << 33;
+	key[6] = static_cast<std::uint64_t>(property->flags.underlying());
+	key[7] = lodMode | static_cast<std::uint64_t>(a_pass->accumulationHint) << 8 | static_cast<std::uint64_t>(a_pass->extraParam) << 16 |
+	         static_cast<std::uint64_t>(type.underlying()) << 24;
+	if (const auto* alphaProperty = static_cast<const RE::NiAlphaProperty*>(data.alphaProperty.get())) {
+		key[8] = alphaProperty->alphaFlags | static_cast<std::uint64_t>(alphaProperty->alphaThreshold) << 16 | 1ull << 24;
+	}
+	const float fade = a_pass->LODMode.singleLevel && property->fadeNode ? property->fadeNode->GetRuntimeData().currentFade : 1.0f;
+	key[9] = Pack(property->alpha, fade);
+	key[10] = static_cast<const RE::BSTriShape*>(geometry)->GetTrishapeRuntimeData().triangleCount | static_cast<std::uint64_t>(noBlend) << 32;
+	if (a_pass->shader->shaderType.get() == RE::BSShader::Type::Lighting) {
+		const auto* lightingProperty = static_cast<const RE::BSLightingShaderProperty*>(property);
+		if (const auto* emissive = lightingProperty->emissiveColor) {
+			key[11] = Pack(emissive->red, emissive->green);
+			key[12] = Pack(emissive->blue, lightingProperty->emissiveMult);
+		}
+		key[13] = Pack(lightingProperty->specularLODFade, lightingProperty->envmapLODFade);
+		key[14] = a_pass->numLights | static_cast<std::uint64_t>(a_pass->numShadowLights) << 8;
+		if (a_pass->sceneLights) {
+			for (std::uint32_t i = 0; i < a_pass->numLights; ++i) {
+				key[15] = Mix(key[15], reinterpret_cast<std::uintptr_t>(a_pass->sceneLights[i]));
+			}
+		}
+		// State::UpdateLightingVariant picks the pixel shader without wetness by each object's height over the water
+		const auto& wetnessEffects = globals::features::wetnessEffects;
+		if (a_isStatic && wetnessEffects.loaded && wetnessEffects.IsDry(const_cast<RE::BSRenderPass*>(a_pass), a_technique - SIE::ShaderCache::LightingTechniqueStart)) {
+			key[14] |= 1ull << 16;
+		}
+	}
+	return key;
+}
+
 bool TreeInstancing::TryQueue(RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags)
 {
+	using Reason = LightingBreakdown::Reason;
+	rejection = Reason::Off;
 	if (!scopeEnabled || !scopeDepth || replaying || GetCurrentThreadId() != renderThread) {
 		return false;
 	}
 	// Alpha-blended lists draw back to front. Shadow maps keep no draw order worth preserving.
 	if (persistentDepth && !IsShadowView(scopeView)) {
+		rejection = Reason::Unsupported;
 		return false;
 	}
 	if (!a_pass || !a_pass->shader || !a_pass->shaderProperty || !a_pass->geometry) {
@@ -1550,9 +1607,11 @@ bool TreeInstancing::TryQueue(RE::BSRenderPass* a_pass, std::uint32_t a_techniqu
 		if (lighting && staticsQueued && property->flags.any(PropertyFlag::kDecal, PropertyFlag::kDynamicDecal)) {
 			Flush();
 		}
+		rejection = Reason::Unsupported;
 		return false;
 	}
 	if (!tree && lighting && (!settings.MainPassStatics || !globals::deferred->deferredPass || !IsStaticLightingPass(a_technique))) {
+		rejection = settings.MainPassStatics ? Reason::Unsupported : Reason::Off;
 		return false;
 	}
 	// In the main pass everything that is not leaves draws with a plain vertex shader, trunks included
@@ -1564,10 +1623,12 @@ bool TreeInstancing::TryQueue(RE::BSRenderPass* a_pass, std::uint32_t a_techniqu
 	auto* geometry = a_pass->geometry;
 	const auto& data = geometry->GetGeometryRuntimeData();
 	if (property->flags.any(PropertyFlag::kSkinned) || data.skinInstance || !data.rendererData) {
+		rejection = Reason::Unsupported;
 		return false;
 	}
 	const auto type = geometry->GetType();
 	if (type != RE::BSGeometry::Type::kTriShape && type != RE::BSGeometry::Type::kMeshLODTriShape) {
+		rejection = Reason::Unsupported;
 		return false;
 	}
 
@@ -1575,6 +1636,7 @@ bool TreeInstancing::TryQueue(RE::BSRenderPass* a_pass, std::uint32_t a_techniqu
 	if (lighting) {
 		const auto& skip = skips[meshHash % kSkipSize];
 		if (skip.mesh == meshHash && skip.untilFrame > frameIndex) {
+			rejection = skip.reason;
 			return false;
 		}
 	}
@@ -1582,61 +1644,24 @@ bool TreeInstancing::TryQueue(RE::BSRenderPass* a_pass, std::uint32_t a_techniqu
 	if (isStatic && lighting) {
 		const auto& cached = StaticEntryOf(geometry);
 		if (cached.geometry == geometry && static_cast<std::int32_t>(frameIndex - cached.restFrame) < 0) {
+			rejection = cached.restReason;
 			return false;
 		}
 	}
 
 	if (isStatic && (!batchStatics || (!scopeStatics && !IsRepeated(meshHash)))) {
+		rejection = Reason::Few;
 		return false;
 	}
 
 	const auto entry = ReadEntryState();
 	if (isStatic && (lighting ? entry.alphaBlendMode != 0 : !IsPlainDepth(entry) || HasColorTarget())) {
+		rejection = Reason::Unsupported;
 		return false;
 	}
-	const auto lodMode = std::bit_cast<std::uint8_t>(a_pass->LODMode);
 	const std::uint32_t noBlend = globals::state->permutationData.ExtraFeatureDescriptor & kTerrainNoBlend;
 
-	// Everything the engine reads from the pass, its property and its geometry while it sets the pass up, other than
-	// what is per instance
-	Key key{};
-	key[0] = reinterpret_cast<std::uintptr_t>(a_pass->shader);
-	key[1] = reinterpret_cast<std::uintptr_t>(data.rendererData);
-	key[2] = reinterpret_cast<std::uintptr_t>(property->material);
-	key[3] = a_technique | static_cast<std::uint64_t>(a_renderFlags) << 32;
-	key[4] = entry.cullMode | static_cast<std::uint64_t>(entry.fillMode) << 8 | static_cast<std::uint64_t>(entry.depthBiasMode) << 16 |
-	         static_cast<std::uint64_t>(entry.depthMode) << 24 | static_cast<std::uint64_t>(entry.stencilMode) << 32 | static_cast<std::uint64_t>(entry.stencilRef) << 48;
-	key[5] = entry.alphaBlendMode | static_cast<std::uint64_t>(entry.alphaToCoverage) << 8 | static_cast<std::uint64_t>(entry.alphaBlendWriteMode) << 16 |
-	         static_cast<std::uint64_t>(entry.alphaTestEnabled) << 32 | static_cast<std::uint64_t>(a_alphaTest) << 33;
-	key[6] = static_cast<std::uint64_t>(property->flags.underlying());
-	key[7] = lodMode | static_cast<std::uint64_t>(a_pass->accumulationHint) << 8 | static_cast<std::uint64_t>(a_pass->extraParam) << 16 |
-	         static_cast<std::uint64_t>(type.underlying()) << 24;
-	if (const auto* alphaProperty = static_cast<const RE::NiAlphaProperty*>(data.alphaProperty.get())) {
-		key[8] = alphaProperty->alphaFlags | static_cast<std::uint64_t>(alphaProperty->alphaThreshold) << 16 | 1ull << 24;
-	}
-	const float fade = a_pass->LODMode.singleLevel && property->fadeNode ? property->fadeNode->GetRuntimeData().currentFade : 1.0f;
-	key[9] = Pack(property->alpha, fade);
-	key[10] = static_cast<RE::BSTriShape*>(geometry)->GetTrishapeRuntimeData().triangleCount | static_cast<std::uint64_t>(noBlend) << 32;
-	if (lighting) {
-		const auto* lightingProperty = static_cast<const RE::BSLightingShaderProperty*>(property);
-		if (const auto* emissive = lightingProperty->emissiveColor) {
-			key[11] = Pack(emissive->red, emissive->green);
-			key[12] = Pack(emissive->blue, lightingProperty->emissiveMult);
-		}
-		key[13] = Pack(lightingProperty->specularLODFade, lightingProperty->envmapLODFade);
-		key[14] = a_pass->numLights | static_cast<std::uint64_t>(a_pass->numShadowLights) << 8;
-		if (a_pass->sceneLights) {
-			for (std::uint32_t i = 0; i < a_pass->numLights; ++i) {
-				key[15] = Mix(key[15], reinterpret_cast<std::uintptr_t>(a_pass->sceneLights[i]));
-			}
-		}
-		// State::UpdateLightingVariant picks the pixel shader without wetness by each object's height over the water
-		const auto& wetnessEffects = globals::features::wetnessEffects;
-		if (isStatic && wetnessEffects.loaded && wetnessEffects.IsDry(a_pass, a_technique - SIE::ShaderCache::LightingTechniqueStart)) {
-			key[14] |= 1ull << 16;
-		}
-	}
-
+	const auto key = MakeKey(a_pass, a_technique, a_alphaTest, a_renderFlags, entry, isStatic);
 	std::uint64_t hash = 0;
 	for (const auto word : key) {
 		hash = Mix(hash, word);
@@ -1666,6 +1691,7 @@ bool TreeInstancing::TryQueue(RE::BSRenderPass* a_pass, std::uint32_t a_techniqu
 		}
 	}
 	if (groupIndex == kNone) {
+		rejection = Reason::Few;
 		return false;
 	}
 
@@ -1680,7 +1706,61 @@ bool TreeInstancing::TryQueue(RE::BSRenderPass* a_pass, std::uint32_t a_techniqu
 	group.last = index;
 	staticsQueued |= isStatic && lighting;
 	++StatsOf(scopeView).queued;
+	if (isStatic && lighting && breakdown.IsRecording()) {
+		breakdown.AddObject({ key });
+	}
 	return true;
+}
+
+LightingBreakdown::Kind TreeInstancing::KindOfPass(const RE::BSRenderPass* a_pass) const
+{
+	using Kind = LightingBreakdown::Kind;
+	if (CurrentView() != View::World) {
+		constexpr auto reflections = static_cast<std::uint32_t>(State::ExtraShaderDescriptors::IsReflections);
+		return globals::state->permutationData.ExtraShaderDescriptor & reflections ? Kind::Reflection : Kind::OtherView;
+	}
+	const auto& flags = a_pass->shaderProperty->flags;
+	if (flags.any(PropertyFlag::kLODLandscape)) {
+		return Kind::LodLand;
+	}
+	if (flags.any(PropertyFlag::kLODObjects, PropertyFlag::kHDLODObjects, PropertyFlag::kCloudLOD)) {
+		return Kind::LodObject;
+	}
+	if (flags.any(PropertyFlag::kMultiTextureLandscape)) {
+		return Kind::Land;
+	}
+	if (flags.any(PropertyFlag::kDecal, PropertyFlag::kDynamicDecal)) {
+		return Kind::Decal;
+	}
+	if (persistentDepth || globals::game::shadowState->GetRuntimeData().alphaBlendMode != 0) {
+		return Kind::Blended;
+	}
+	if (flags.any(PropertyFlag::kSkinned) || a_pass->geometry->GetGeometryRuntimeData().skinInstance) {
+		return Kind::Skinned;
+	}
+	if (flags.any(PropertyFlag::kTreeAnim)) {
+		return Kind::Tree;
+	}
+	return HasExcludedFlag(a_pass->shaderProperty) ? Kind::Special : Kind::Solid;
+}
+
+bool TreeInstancing::IsBrokenDown(const RE::BSRenderPass* a_pass) const
+{
+	return breakdown.IsRecording() && !replaying && a_pass && a_pass->shader && a_pass->shaderProperty && a_pass->geometry &&
+	       a_pass->shader->shaderType.get() == RE::BSShader::Type::Lighting && GetCurrentThreadId() == renderThread;
+}
+
+void TreeInstancing::DrawBrokenDown(RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags)
+{
+	const auto reason = rejection;
+	const auto kind = KindOfPass(a_pass);
+	const auto type = a_pass->geometry->GetType();
+	if (kind == LightingBreakdown::Kind::Solid && (type == RE::BSGeometry::Type::kTriShape || type == RE::BSGeometry::Type::kMeshLODTriShape)) {
+		breakdown.AddObject({ MakeKey(a_pass, a_technique, a_alphaTest, a_renderFlags, ReadEntryState(), true) });
+	}
+	const auto start = TimerClock::now();
+	Hooks::BSBatchRenderer_RenderPassImmediately::func(a_pass, a_technique, a_alphaTest, a_renderFlags);
+	breakdown.AddDraw(kind, reason, 1, std::chrono::duration<float, std::milli>(TimerClock::now() - start).count());
 }
 
 void TreeInstancing::ClearQueue()
@@ -1703,13 +1783,18 @@ void TreeInstancing::DrawPass(const Group& a_group, RE::BSRenderPass* a_pass)
 	descriptor &= ~kTerrainNoBlend;
 }
 
-void TreeInstancing::ReplayNative(const Group& a_group, RE::BSRenderPass* a_pass)
+void TreeInstancing::ReplayNative(const Group& a_group, RE::BSRenderPass* a_pass, LightingBreakdown::Reason a_reason)
 {
+	const auto start = TimerClock::now();
 	DrawPass(a_group, a_pass);
 	++StatsOf(scopeView).single;
+	if (scopeView == View::World && breakdown.IsRecording()) {
+		breakdown.AddDraw(a_group.isStatic ? LightingBreakdown::Kind::Solid : LightingBreakdown::Kind::Tree, a_reason, 1,
+			std::chrono::duration<float, std::milli>(TimerClock::now() - start).count());
+	}
 }
 
-void TreeInstancing::ReplayMember(const Group& a_group, const Member& a_member)
+void TreeInstancing::ReplayMember(const Group& a_group, const Member& a_member, LightingBreakdown::Reason a_reason)
 {
 	// Setting the pass up a first time moved its node's timer on, which would lose the tree's motion
 	if (a_member.previousTimer) {
@@ -1717,7 +1802,7 @@ void TreeInstancing::ReplayMember(const Group& a_group, const Member& a_member)
 			node->GetLeafAnimRuntimeData().previousTimer = *a_member.previousTimer;
 		}
 	}
-	ReplayNative(a_group, a_member.pass);
+	ReplayNative(a_group, a_member.pass, a_reason);
 }
 
 void TreeInstancing::ReplayGroup(const Group& a_group)
@@ -1738,7 +1823,7 @@ void TreeInstancing::ReplayGroup(const Group& a_group)
 		std::ranges::sort(memberOrder);
 	}
 	for (const auto key : memberOrder) {
-		members.push_back({ queue[static_cast<std::uint32_t>(key)].pass, std::nullopt });
+		members.push_back({ .pass = queue[static_cast<std::uint32_t>(key)].pass });
 	}
 	if (scopeView == View::World && a_group.isStatic) {
 		// The others are matched to the first member, so it has to be one whose own check still stands
@@ -1754,9 +1839,16 @@ void TreeInstancing::ReplayGroup(const Group& a_group)
 	active = {};
 	active.group = &a_group;
 	active.pass = members.front().pass;
+	const auto start = TimerClock::now();
 	DrawPass(a_group, active.pass);
 	const Active result = active;
 	active = {};
+	const auto misfit = result.variant ? LightingBreakdown::Reason::Moved : LightingBreakdown::Reason::NoShader;
+	if (scopeView == View::World && breakdown.IsRecording()) {
+		breakdown.AddDraw(a_group.isStatic ? LightingBreakdown::Kind::Solid : LightingBreakdown::Kind::Tree,
+			result.drawn ? LightingBreakdown::Reason::Grouped : misfit, result.drawn ? result.instances : 1,
+			std::chrono::duration<float, std::milli>(TimerClock::now() - start).count());
+	}
 
 	const auto kind = KindOf(scopeView);
 	if (result.waiting) {
@@ -1774,13 +1866,13 @@ void TreeInstancing::ReplayGroup(const Group& a_group)
 		stats.instances += result.instances;
 		stats.mismatched += static_cast<std::uint32_t>(leftovers.size());
 		for (const auto& member : leftovers) {
-			ReplayMember(a_group, member);
+			ReplayMember(a_group, member, member.reason);
 		}
 		return;
 	}
 	++stats.single;
 	for (std::size_t i = 1; i < members.size(); ++i) {
-		ReplayMember(a_group, members[i]);
+		ReplayMember(a_group, members[i], misfit);
 	}
 }
 
@@ -2107,7 +2199,7 @@ void TreeInstancing::Flush()
 			continue;
 		}
 		for (auto i = group.first; i != kNone; i = queue[i].next) {
-			ReplayNative(group, queue[i].pass);
+			ReplayNative(group, queue[i].pass, shaderUnavailable[KindOf(scopeView)] ? LightingBreakdown::Reason::NoShader : LightingBreakdown::Reason::Few);
 		}
 	}
 	ApplyEntryState(savedState);
@@ -2310,6 +2402,7 @@ void TreeInstancing::CompactRows()
 	for (std::size_t i = 0; i < members.size(); ++i) {
 		if (!usable[i]) {
 			leftovers.push_back(members[i]);
+			leftovers.back().reason = i < misfits.size() ? misfits[i] : LightingBreakdown::Reason::Moved;
 			continue;
 		}
 		if (kept != i) {
@@ -2466,14 +2559,45 @@ bool TreeInstancing::StoreLightingRows(std::size_t a_member, const RE::BSGraphic
 	return true;
 }
 
-bool TreeInstancing::SignaturesMatch(const Signature& a_left, const Signature& a_right)
+LightingBreakdown::Reason TreeInstancing::CompareToFirst(std::size_t a_member)
 {
-	return a_left.permutation == a_right.permutation &&
-	       a_left.textures == a_right.textures && a_left.samplers == a_right.samplers &&
-	       a_left.pixelConstants == a_right.pixelConstants && a_left.cullMode == a_right.cullMode &&
-	       a_left.depthMode == a_right.depthMode && a_left.alphaBlendMode == a_right.alphaBlendMode &&
-	       a_left.alphaTestRef == a_right.alphaTestRef && a_left.roomIndex == a_right.roomIndex &&
-	       a_left.shadowBitMask == a_right.shadowBitMask && a_left.firstPerson == a_right.firstPerson;
+	using Reason = LightingBreakdown::Reason;
+	const auto& own = signatures[a_member];
+	const auto& first = signatures[0];
+	if (own.textures != first.textures || own.samplers != first.samplers) {
+		return Reason::Textures;
+	}
+	if (!(own.permutation == first.permutation)) {
+		if (breakdown.IsRecording()) {
+			using Words = std::array<std::uint32_t, sizeof(State::PermutationCB) / sizeof(std::uint32_t)>;
+			const auto ownWords = std::bit_cast<Words>(own.permutation);
+			breakdown.AddPermutation(static_cast<std::size_t>(std::ranges::mismatch(ownWords, std::bit_cast<Words>(first.permutation)).in1 - ownWords.begin()));
+		}
+		return Reason::Permutation;
+	}
+	if (own.pixelConstants != first.pixelConstants) {
+		if (const auto* pixelShader = *globals::game::currentPixelShader; breakdown.IsRecording() && pixelShader) {
+			const auto& constants = memberConstants[a_member];
+			const auto offset = std::ranges::mismatch(constants, memberConstants[0]).in1 - constants.begin();
+			// The variable that holds the offset is the one that starts closest before it
+			const auto& table = pixelShader->constantTable;
+			std::size_t variable = 0;
+			for (std::size_t i = 1; i < table.size(); ++i) {
+				if (table[i] <= offset && table[i] > table[variable]) {
+					variable = i;
+				}
+			}
+			breakdown.AddConstant(variable);
+		}
+		return Reason::Constants;
+	}
+	if (own.cullMode != first.cullMode || own.depthMode != first.depthMode || own.alphaBlendMode != first.alphaBlendMode || own.alphaTestRef != first.alphaTestRef) {
+		return Reason::State;
+	}
+	if (own.roomIndex != first.roomIndex || own.shadowBitMask != first.shadowBitMask || own.firstPerson != first.firstPerson) {
+		return Reason::Lights;
+	}
+	return Reason::Grouped;
 }
 
 void TreeInstancing::RunLightingSetup(RE::BSShader* a_shader, std::uint32_t a_renderFlags, std::size_t a_member, bool a_projected)
@@ -2488,6 +2612,9 @@ void TreeInstancing::RunLightingSetup(RE::BSShader* a_shader, std::uint32_t a_re
 	Hooks::BSLightingShader_SetupGeometry::func(a_shader, member.pass, a_renderFlags);
 	usable[a_member] = StoreLightingRows(a_member, vertexShader, a_projected);
 	signatures[a_member] = ReadSignature();
+	if (breakdown.IsRecording()) {
+		memberConstants[a_member] = pixelScratch;
+	}
 	EndIntercept(a_member == 0);
 	if (a_member > 0) {
 		a_shader->RestoreGeometry(member.pass, a_renderFlags);
@@ -2586,9 +2713,12 @@ void TreeInstancing::SetupStaticLighting(RE::BSShader* a_shader, std::uint32_t a
 		if (i == 0 && reference) {
 			continue;  // its own check comes from being compared with another member
 		}
-		if (!usable[i] || !SignaturesMatch(signatures[i], signatures[0])) {
+		if (usable[i]) {
+			misfits[i] = CompareToFirst(i);
+		}
+		if (!usable[i] || misfits[i] != LightingBreakdown::Reason::Grouped) {
 			usable[i] = 0;
-			entry = { .geometry = geometry, .restFrame = frameIndex + kSkipFrames };
+			entry = { .geometry = geometry, .restFrame = frameIndex + kSkipFrames, .restReason = misfits[i] };
 			continue;
 		}
 
@@ -2642,6 +2772,8 @@ void TreeInstancing::SetupLightingGroup(RE::BSShader* a_shader, std::uint32_t a_
 	rows.resize(members.size() * active.rowsPerInstance);
 	usable.assign(members.size(), 0);
 	signatures.resize(members.size());
+	misfits.assign(members.size(), LightingBreakdown::Reason::Moved);
+	memberConstants.resize(breakdown.IsRecording() ? members.size() : 0);
 
 	if (active.group->isStatic) {
 		SetupStaticLighting(a_shader, a_renderFlags, projected);
@@ -2654,12 +2786,16 @@ void TreeInstancing::SetupLightingGroup(RE::BSShader* a_shader, std::uint32_t a_
 		RunLightingSetup(a_shader, a_renderFlags, i, projected);
 	}
 	for (std::size_t i = 1; i < members.size(); ++i) {
-		usable[i] = usable[i] && SignaturesMatch(signatures[i], signatures[0]);
+		if (usable[i]) {
+			misfits[i] = CompareToFirst(i);
+			usable[i] = misfits[i] == LightingBreakdown::Reason::Grouped;
+		}
 	}
 	CompactRows();
 
 	if (!active.ready || active.instances * 2 <= members.size()) {
-		skips[active.group->meshHash % kSkipSize] = { active.group->meshHash, frameIndex + kSkipFrames };
+		const auto misfit = std::find_if(misfits.begin() + 1, misfits.end(), [](LightingBreakdown::Reason a_reason) { return a_reason != LightingBreakdown::Reason::Grouped; });
+		skips[active.group->meshHash % kSkipSize] = { active.group->meshHash, frameIndex + kSkipFrames, misfit != misfits.end() ? *misfit : LightingBreakdown::Reason::Moved };
 	}
 }
 
@@ -2838,6 +2974,7 @@ void TreeInstancing::Reset()
 {
 	batchStatics = !passTimers.IsRequested() || (frameIndex / 4) % 2 == 0;
 	passTimers.Advance(batchStatics);
+	breakdown.NextFrame(passTimers.IsRequested() && batchStatics);
 	lastSkipResults = skipResults;
 	skipResults = {};
 	lastStats = frameStats;
@@ -2985,6 +3122,7 @@ void TreeInstancing::DrawDebugSection()
 	}
 	const auto& skip = lastSkipResults;
 	ImGui::Text(T(TKEY("leaf_skipping"), "Hidden leaf skipping, tree groups in the main pass: %u working, %u too few trees, %u mesh not ready, %u no wind data, %u no depth, %u different draw, %u moved, %u depth state, %u screen size"), skip[0], skip[1], skip[2], skip[3], skip[4], skip[5], skip[6], skip[7], skip[8]);
+	breakdown.Draw();
 }
 
 void TreeInstancing::LoadSettings(json& o_json)
