@@ -55,6 +55,8 @@ private:
 	static constexpr float DEFAULT_ROOFTOP_EXPOSURE = 0.7f;
 
 public:
+	/** @brief Sets the snow bits of State::permutationData.ExtraShaderDescriptor for a Lighting pass, clearing the last pass's. */
+	void UpdatePassFlags(const RE::BSRenderPass* pass);
 	std::string GetName() override { return "Snow Cover"; }
 	std::string GetShortName() override { return "SnowCover"; }
 	std::string_view GetCategory() const override { return FeatureCategories::kSky; }
@@ -312,7 +314,6 @@ private:
 	void BindSnow();
 	void UpdateFrame();
 	void UpdateLandscapeGrid();
-	void UpdatePassFlags(const RE::BSRenderPass* pass);
 	RE::BSEventNotifyControl ProcessEvent(const RE::TESCellFullyLoadedEvent*, RE::BSTEventSource<RE::TESCellFullyLoadedEvent>*) override;
 	std::atomic<bool> landscapeGridDirty{ true };
 	std::unique_ptr<StructuredBuffer> landscapeMaterials;
