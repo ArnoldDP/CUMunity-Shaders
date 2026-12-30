@@ -2580,10 +2580,10 @@ LightingBreakdown::Reason TreeInstancing::CompareToFirst(std::size_t a_member)
 			const auto& constants = memberConstants[a_member];
 			const auto offset = std::ranges::mismatch(constants, memberConstants[0]).in1 - constants.begin();
 			// The variable that holds the offset is the one that starts closest before it
-			const auto& table = pixelShader->constantTable;
+			const auto& offsets = pixelShader->constantTable;
 			std::size_t variable = 0;
-			for (std::size_t i = 1; i < table.size(); ++i) {
-				if (table[i] <= offset && table[i] > table[variable]) {
+			for (std::size_t i = 1; i < offsets.size(); ++i) {
+				if (offsets[i] <= offset && offsets[i] > offsets[variable]) {
 					variable = i;
 				}
 			}
