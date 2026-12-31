@@ -44,11 +44,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SimulateRapids,
 	DrawWaterfalls,
 	WaterTypePresets,
-	ReflectionCubeSize,
-	MirrorReflections,
-	MirrorType,
-	MirrorResolution,
-	MirrorFacesPerFrame)
+	ReflectionCubeSize)
 
 namespace
 {
@@ -190,15 +186,6 @@ void PhysicalWater::RestoreDefaultSettings()
 {
 	settings = {};
 	waterTypes.clear();
-	ApplyMirrorSettings();
-}
-
-void PhysicalWater::ApplyMirrorSettings()
-{
-	mirror.enabled = settings.MirrorReflections;
-	mirror.mode = settings.MirrorType == 1 ? WaterMirror::Mode::Cube : WaterMirror::Mode::Planar;
-	mirror.planarScale = std::ldexp(1.0f, -std::clamp(settings.MirrorResolution, 0, 2));
-	mirror.maxFacesPerFrame = static_cast<uint32_t>(settings.MirrorFacesPerFrame);
 }
 
 void PhysicalWater::LoadSettings(json& o_json)
@@ -228,10 +215,6 @@ void PhysicalWater::LoadSettings(json& o_json)
 	settings.RiverSpeed = std::clamp(settings.RiverSpeed, 0.0f, 5.0f);
 	if (std::ranges::find(kReflectionCubeSizes, settings.ReflectionCubeSize) == kReflectionCubeSizes.end())
 		settings.ReflectionCubeSize = kReflectionCubeSizes[0];
-	settings.MirrorFacesPerFrame = std::clamp(settings.MirrorFacesPerFrame, 1, 5);
-	settings.MirrorType = std::clamp(settings.MirrorType, 0, 1);
-	settings.MirrorResolution = std::clamp(settings.MirrorResolution, 0, 2);
-	ApplyMirrorSettings();
 	std::erase_if(settings.WaterTypePresets, [](const auto& entry) {
 		return entry.first.empty() || entry.second < 0 || entry.second >= static_cast<int>(PhysicalWaterOptics::kPresetCount);
 	});
@@ -557,38 +540,6 @@ void PhysicalWater::DrawReflectionSettings()
 {
 	ImGui::SeparatorText(T(TKEY("reflections_section"), "Reflections"));
 
-	ImGui::Checkbox(T(TKEY("mirror_reflections"), "Mirror Reflections"), &settings.MirrorReflections);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("mirror_reflections_tooltip"), "Reflects what lies off screen from a render at the camera mirrored below the water, so calm water and ice\nkeep a sharp reflection of the shore, trees and mountains where the screen-space reflections run out.\nOutdoors only. Costs a render of the scene each frame."));
-
-	{
-		Util::DisableGuard disable(!settings.MirrorReflections);
-		const char* typeNames[] = {
-			T(TKEY("mirror_type_planar"), "Planar"),
-			T(TKEY("mirror_type_cube"), "Cubemap"),
-		};
-		ImGui::Combo(T(TKEY("mirror_type"), "Mirror Type"), &settings.MirrorType, typeNames, IM_ARRAYSIZE(typeNames));
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::Text("%s", T(TKEY("mirror_type_tooltip"), "Planar: your view mirrored through the water, one render a frame of the part the water shows. Sharpest and cheapest.\nCubemap: a cubemap at the mirrored camera, a render for each face the reflections reach. Holds what waves bend in\nfrom off screen, at more cost."));
-	}
-	{
-		Util::DisableGuard disable(!settings.MirrorReflections || settings.MirrorType != 0);
-		const char* resolutionNames[] = {
-			T(TKEY("mirror_resolution_full"), "Full"),
-			T(TKEY("mirror_resolution_half"), "Half"),
-			T(TKEY("mirror_resolution_quarter"), "Quarter"),
-		};
-		ImGui::Combo(T(TKEY("mirror_resolution"), "Mirror Resolution"), &settings.MirrorResolution, resolutionNames, IM_ARRAYSIZE(resolutionNames));
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::Text("%s", T(TKEY("mirror_resolution_tooltip"), "Resolution of the planar mirror, a share of the screen's on each side. Half shades a quarter of the pixels\nthe screen has, and only the rows the water can reflect; waves and screen-space reflections hide most of the difference."));
-	}
-	{
-		Util::DisableGuard disable(!settings.MirrorReflections || settings.MirrorType != 1);
-		ImGui::SliderInt(T(TKEY("mirror_faces"), "Mirror Faces per Frame"), &settings.MirrorFacesPerFrame, 1, 5, "%d", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::Text("%s", T(TKEY("mirror_faces_tooltip"), "Most faces of the mirror rendered each frame, those the view's reflections reach most first.\nLooking across the water usually needs one or two; looking down at it, the face above too."));
-	}
-
 	const auto sizeIndex = std::ranges::find(kReflectionCubeSizes, settings.ReflectionCubeSize) - kReflectionCubeSizes.begin();
 	int selected = static_cast<int>(sizeIndex);
 	const char* sizeNames[] = { "256", "512", "1024" };  // i18n-ignore: texel counts
@@ -596,22 +547,19 @@ void PhysicalWater::DrawReflectionSettings()
 	if (ImGui::Combo(T(TKEY("reflection_cube_size"), "Cubemap Size"), &selected, sizeNames, IM_ARRAYSIZE(sizeNames)))
 		settings.ReflectionCubeSize = kReflectionCubeSizes[std::clamp(selected, 0, static_cast<int>(kReflectionCubeSizes.size()) - 1)];
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("reflection_cube_size_tooltip"), "Texels on a side of each face of the game's reflection cubemap and of the cube mirror. Larger faces give sharper\nreflections from them and cost more to render; the planar mirror's resolution is its own. Takes effect the next time the game starts; save the settings first."));
-	ApplyMirrorSettings();
+		ImGui::Text("%s", T(TKEY("reflection_cube_size_tooltip"), "Texels on a side of each face of the game's reflection cubemap. Larger faces give sharper reflections from it and\ncost more to render. Takes effect the next time the game starts; save the settings first."));
 }
 
 void PhysicalWater::DrawReflectionDebug()
 {
 	const char* viewNames[] = {
 		T(TKEY("reflection_view_normal"), "Normal"),
-		T(TKEY("reflection_view_game_cube"), "Mirror and cubemap only"),
-		T(TKEY("reflection_view_game_cube_screen"), "Mirror and cubemap under screen-space"),
+		T(TKEY("reflection_view_game_cube"), "Game cubemap only"),
+		T(TKEY("reflection_view_game_cube_screen"), "Game cubemap under screen-space"),
 	};
 	ImGui::Combo(T(TKEY("reflection_view"), "Reflection Source"), &reflectionView, viewNames, IM_ARRAYSIZE(viewNames));
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("reflection_view_tooltip"), "What the water reflects. Normal: the mirror where it holds the reflection, else the dynamic cubemaps, with\nscreen-space and traced reflections over them. Mirror and cubemap only: the mirror where it holds the reflection,\nelse the game's reflection cubemap, alone, to judge what they hold. Mirror and cubemap under screen-space: those,\nwith the screen-space and traced reflections still over them."));
-
-	mirror.DrawDebug();
+		ImGui::Text("%s", T(TKEY("reflection_view_tooltip"), "What the water reflects. Normal: the dynamic cubemaps, with screen-space and traced reflections over them.\nGame cubemap only: the game's reflection cubemap, alone, to judge what it holds. Game cubemap under screen-space:\nthat cubemap, with the screen-space and traced reflections still over it."));
 
 	auto& experiment = WaterReflectionCubemapFix::experiment;
 	using Flags = RE::TESWaterReflections::Flags;
@@ -837,13 +785,6 @@ void PhysicalWater::SetupResources()
 	DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&samplerDesc, displacementSampler.put()));
 	Util::SetResourceName(displacementSampler.get(), "PhysicalWater::DisplacementSampler");
 
-	D3D11_SAMPLER_DESC mirrorSamplerDesc = samplerDesc;
-	mirrorSamplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
-	mirrorSamplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
-	mirrorSamplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-	DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&mirrorSamplerDesc, mirrorSampler.put()));
-	Util::SetResourceName(mirrorSampler.get(), "PhysicalWater::MirrorSampler");
-
 	CompileShaders();
 	shallowWater.SetupResources();
 	shoreWaves.SetupResources();
@@ -885,7 +826,6 @@ void PhysicalWater::CompileShaders()
 		else
 			logger::error("[Physical Water] Failed to compile {}; water keeps its vanilla normals", stl::utf16_to_utf8(info.path).value_or(""));
 	}
-	mirror.CompileShaders();
 
 	// The tessellation stages take the water vertex output, whose layout follows the water shaders' feature defines
 	std::vector<std::string> featureDefines;
@@ -1337,14 +1277,8 @@ void PhysicalWater::SetDrawWaterBody(const RE::BSRenderPass* a_pass)
 {
 	drawWaves = {};
 	drawShore = {};
-	mirrorDraw = false;
 	if (!waterResourcesBound || !waterBodyCB || !a_pass)
 		return;
-	if (a_pass->geometry) {
-		const auto& bound = a_pass->geometry->worldBound;
-		mirror.NoteWaterDraw(bound);
-		mirrorDraw = mirror.Covers(bound) && mirror.GetSRV();
-	}
 	const Preset preset = GetDrawPreset(a_pass->geometry);
 	const auto index = static_cast<size_t>(preset);
 	drawStats.presets[index]++;
@@ -1371,14 +1305,6 @@ void PhysicalWater::SetDrawWaterBody(const RE::BSRenderPass* a_pass)
 	data.WaterTint = float4(waterTint[0], waterTint[1], waterTint[2], 0.0f);
 	drawShore = AdvanceShoreClock(shoreKey, BodyWaveHeight(drawWaves));
 	data.Shore = float4(drawShore.x, drawShore.y, drawShore.z, 0.0f);
-	data.Mirror = mirrorDraw ? float4(1.0f, static_cast<float>(mirror.GetValidFaces()), mirror.GetLodOffset(), mirror.IsPlanar() ? 1.0f : 0.0f) : float4{};
-	if (mirrorDraw && mirror.IsPlanar()) {
-		// The draw's positions are relative to its camera origin, the planar view's to its own
-		const float4& drawOrigin = globals::game::frameBufferCached.data.CameraPosAdjust;
-		const float4& planarOrigin = mirror.GetPlanarOrigin();
-		data.MirrorOrigin = float4(drawOrigin.x - planarOrigin.x, drawOrigin.y - planarOrigin.y, drawOrigin.z - planarOrigin.z, mirror.GetPlanarRowScale());
-		data.MirrorViewProj = mirror.GetPlanarViewProj();
-	}
 
 	if (uploadedWaterBody && std::memcmp(&*uploadedWaterBody, &data, sizeof(data)) == 0)
 		return;
@@ -1473,18 +1399,6 @@ void PhysicalWater::BeginWaterDraw(const RE::BSRenderPass* a_pass)
 
 void PhysicalWater::ApplyDrawState()
 {
-	if (mirrorDraw && !mirrorBound) {
-		// The mirror takes its slot for this draw only, and what the slot held goes back after it
-		auto context = globals::d3d::context;
-		mirrorSlot = mirror.IsPlanar() ? kReflectionTexSlot : kCubeMapSlot;
-		context->PSGetShaderResources(mirrorSlot, 1, savedMirrorSlot.put());
-		context->PSGetSamplers(kMirrorSamplerSlot, 1, savedMirrorSampler.put());
-		ID3D11ShaderResourceView* view = mirror.GetSRV();
-		context->PSSetShaderResources(mirrorSlot, 1, &view);
-		ID3D11SamplerState* sampler = mirrorSampler.get();
-		context->PSSetSamplers(kMirrorSamplerSlot, 1, &sampler);
-		mirrorBound = true;
-	}
 	if (!drawActive || stagesBound)
 		return;
 	auto context = globals::d3d::context;
@@ -1549,15 +1463,6 @@ void PhysicalWater::ApplyDrawState()
 void PhysicalWater::EndWaterDraw()
 {
 	drawActive = false;
-	if (mirrorBound) {
-		ID3D11ShaderResourceView* view = savedMirrorSlot.get();
-		globals::d3d::context->PSSetShaderResources(mirrorSlot, 1, &view);
-		ID3D11SamplerState* sampler = savedMirrorSampler.get();
-		globals::d3d::context->PSSetSamplers(kMirrorSamplerSlot, 1, &sampler);
-		savedMirrorSlot = nullptr;
-		savedMirrorSampler = nullptr;
-		mirrorBound = false;
-	}
 	if (!stagesBound)
 		return;
 	stagesBound = false;
@@ -1592,7 +1497,6 @@ void PhysicalWater::PostPostLoad()
 	stl::write_vfunc<0x6, Hooks::BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
 	stl::write_vfunc<0x7, Hooks::BSWaterShader_RestoreGeometry>(RE::VTABLE_BSWaterShader[0]);
 	stl::detour_thunk<Hooks::TESWaterSystem_AddWater>(REL::RelocationID(31388, 32179));
-	WaterMirror::InstallHooks();
 	logger::info("[Physical Water] Installed hooks");
 }
 
@@ -1623,7 +1527,6 @@ void PhysicalWater::Hooks::BSWaterShader_RestoreTechnique::thunk(RE::BSShader* T
 {
 	auto& singleton = globals::features::physicalWater;
 	singleton.EndWaterDraw();
-	singleton.mirrorDraw = false;
 	singleton.techniqueVariant = TessellationVariant::None;
 	singleton.RestoreWaterResources();
 	func(This, Technique);
@@ -1641,6 +1544,5 @@ void PhysicalWater::Hooks::BSWaterShader_RestoreGeometry::thunk(RE::BSShader* Th
 {
 	auto& singleton = globals::features::physicalWater;
 	singleton.EndWaterDraw();
-	singleton.mirrorDraw = false;
 	func(This, Pass, RenderFlags);
 }

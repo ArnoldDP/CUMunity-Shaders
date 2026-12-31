@@ -2,8 +2,6 @@
 
 #include "EngineFix.h"
 
-class WaterMirror;
-
 struct WaterReflectionCubemapFix : EngineFix
 {
 	std::string GetName() override { return "Water Reflection Cubemap Fix"; }
@@ -49,13 +47,8 @@ private:
 	struct ExteriorPass
 	{
 		bool active = false;
-		/** @brief The game's cubemap is due a face this frame. */
-		bool refresh = false;
 		/** @brief A face of the game's cubemap rendered. */
 		bool rendered = false;
-		/** @brief Physical Water's mirror, to render first, or nullptr. */
-		WaterMirror* mirror = nullptr;
-		bool mirrorDone = false;
 	};
 	static inline ExteriorPass exteriorPass{};
 

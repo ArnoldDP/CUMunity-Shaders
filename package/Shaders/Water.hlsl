@@ -6,13 +6,13 @@
 #	if defined(VSHADER)
 struct VS_INPUT
 {
-	float4 Position: POSITION0;
+	float4 Position : POSITION0;
 };
 #	endif
 
 struct VS_OUTPUT
 {
-	float4 Position: SV_POSITION0;
+	float4 Position : SV_POSITION0;
 };
 
 #	ifdef VSHADER
@@ -36,7 +36,7 @@ typedef VS_OUTPUT PS_INPUT;
 
 struct PS_OUTPUT
 {
-	float4 Color: SV_Target0;
+	float4 Color : SV_Target0;
 };
 
 #	ifdef PSHADER
@@ -109,19 +109,19 @@ static const bool useUnifiedSurface = useFlowmapAtlas;
 struct VS_INPUT
 {
 #		if defined(SPECULAR) || defined(UNDERWATER) || defined(STENCIL) || defined(SIMPLE)
-	float4 Position: POSITION0;
+	float4 Position : POSITION0;
 #			if defined(NORMAL_TEXCOORD)
-	float2 TexCoord0: TEXCOORD0;
+	float2 TexCoord0 : TEXCOORD0;
 #			endif
 #			if defined(VC)
-	float4 Color: COLOR0;
+	float4 Color : COLOR0;
 #			endif
 #		endif
 
 #		if defined(LOD)
-	float4 Position: POSITION0;
+	float4 Position : POSITION0;
 #			if defined(VC)
-	float4 Color: COLOR0;
+	float4 Color : COLOR0;
 #			endif
 #		endif
 };
@@ -133,45 +133,45 @@ struct VS_INPUT
 struct VS_OUTPUT
 {
 #		if defined(SPECULAR) || defined(UNDERWATER)
-	float4 HPosition: SV_POSITION0;
-	float4 FogParam: COLOR0;
-	float4 WPosition: TEXCOORD0;
-	float4 TexCoord1: TEXCOORD1;
-	float4 TexCoord2: TEXCOORD2;
+	float4 HPosition : SV_POSITION0;
+	float4 FogParam : COLOR0;
+	float4 WPosition : TEXCOORD0;
+	float4 TexCoord1 : TEXCOORD1;
+	float4 TexCoord2 : TEXCOORD2;
 #			if defined(WADING_RT) || defined(WADING) || (defined(FLOWMAP) && (defined(REFRACTIONS) || defined(BLEND_NORMALS))) || (defined(VERTEX_ALPHA_DEPTH) && defined(VC)) || ((defined(SPECULAR) && NUM_SPECULAR_LIGHTS == 0) && defined(FLOWMAP) /*!defined(NORMAL_TEXCOORD) && !defined(BLEND_NORMALS) && !defined(VC)*/)
-	float4 TexCoord3: TEXCOORD3;
+	float4 TexCoord3 : TEXCOORD3;
 #			endif
 #			if defined(FLOWMAP)
-	nointerpolation float2 TexCoord4: TEXCOORD4;
+	nointerpolation float2 TexCoord4 : TEXCOORD4;
 #			endif
 #			if NUM_SPECULAR_LIGHTS == 0
-	float4 MPosition: TEXCOORD5;
+	float4 MPosition : TEXCOORD5;
 #			endif
 #		endif
 
 #		if defined(SIMPLE)
-	float4 HPosition: SV_POSITION0;
-	float4 FogParam: COLOR0;
-	float4 WPosition: TEXCOORD0;
-	float4 TexCoord1: TEXCOORD1;
-	float4 TexCoord2: TEXCOORD2;
-	float4 MPosition: TEXCOORD5;
+	float4 HPosition : SV_POSITION0;
+	float4 FogParam : COLOR0;
+	float4 WPosition : TEXCOORD0;
+	float4 TexCoord1 : TEXCOORD1;
+	float4 TexCoord2 : TEXCOORD2;
+	float4 MPosition : TEXCOORD5;
 #		endif
 
 #		if defined(LOD)
-	float4 HPosition: SV_POSITION0;
-	float4 FogParam: COLOR0;
-	float4 WPosition: TEXCOORD0;
-	float4 TexCoord1: TEXCOORD1;
+	float4 HPosition : SV_POSITION0;
+	float4 FogParam : COLOR0;
+	float4 WPosition : TEXCOORD0;
+	float4 TexCoord1 : TEXCOORD1;
 #		endif
 
 #		if defined(STENCIL)
-	float4 HPosition: SV_POSITION0;
-	float4 WorldPosition: POSITION1;
-	float4 PreviousWorldPosition: POSITION2;
+	float4 HPosition : SV_POSITION0;
+	float4 WorldPosition : POSITION1;
+	float4 PreviousWorldPosition : POSITION2;
 #		endif
 
-	float4 NormalsScale: TEXCOORD8;
+	float4 NormalsScale : TEXCOORD8;
 };
 #	endif
 
@@ -351,12 +351,12 @@ typedef VS_OUTPUT PS_INPUT;
 struct PS_OUTPUT
 {
 #	if defined(UNDERWATER) || defined(SIMPLE) || defined(LOD) || defined(SPECULAR)
-	float4 Lighting: SV_Target0;
+	float4 Lighting : SV_Target0;
 #	endif
 
 #	if defined(STENCIL)
-	float4 WaterMask: SV_Target0;
-	float2 MotionVector: SV_Target1;
+	float4 WaterMask : SV_Target0;
+	float2 MotionVector : SV_Target1;
 #	endif
 };
 
@@ -1199,29 +1199,11 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 	float3 R = reflect(viewDirection, WaterParams.y * normal + float3(0, 0, 1 - WaterParams.y));
 #			endif
 
-	// Interiors reflect the cubemap, outdoors the probe-lit sky-visibility mix of the cubemaps, or Physical Water's mirror
-	// where it holds the reflection; screen-space and traced reflections blend over any of them where they hit.
+	// Interiors reflect the cubemap, outdoors the probe-lit sky-visibility mix of the cubemaps; screen-space and traced
+	// reflections blend over either where they hit.
 	float3 reflectionColor;
-#			if defined(PHYSICAL_WATER)
-	// CubeMapTex holds a cube mirror in place of the game's reflection cubemap on draws on the mirror's plane; the planar
-	// mirror is in ReflectionTex and leaves CubeMapTex the game's. Either mirror is read with ReflectionSampler, trilinear,
-	// where the game's cubemap keeps its own sampler
-	const bool planarMirror = PhysicalWater::MirrorBound() && PhysicalWater::MirrorPlanar();
-	const bool gameCubeBound = !PhysicalWater::MirrorBound() || planarMirror;
-	const float gameCubeLod = gameCubeBound ? cubemapLod : PhysicalWater::MirrorLod(cubemapLod);
-#			else
-	const bool gameCubeBound = true;
-	const float gameCubeLod = cubemapLod;
-#			endif
-#			if defined(PHYSICAL_WATER) && !defined(UNDERWATER)
-	[branch] if (!gameCubeBound && PhysicalWater::MirrorHolds(R))
-	{
-		reflectionColor = CubeMapTex.SampleLevel(ReflectionSampler, R, gameCubeLod).xyz;
-	}
-	else
-#			endif
 #			if defined(DYNAMIC_CUBEMAPS)
-		[branch] if (SharedData::InInterior)
+	[branch] if (SharedData::InInterior)
 	{
 		reflectionColor = DynamicCubemaps::EnvTexture.SampleLevel(CubeMapSampler, R, cubemapLod).xyz;
 	}
@@ -1234,7 +1216,7 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 		float3 workingSpecularIrradianceReflections = 0.0;
 		if (skylightingSpecular > 0.0) {
 			workingSpecularIrradianceReflections = DynamicCubemaps::EnvReflectionsTexture.SampleLevel(CubeMapSampler, R, cubemapLod).xyz;
-			if ((Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Reflections) && !SharedData::HideSky && gameCubeBound) {
+			if ((Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Reflections) && !SharedData::HideSky) {
 				// Only the sky-visible lobe, without the specular floor, fades to the engine cube
 				float minVisibility = SharedData::skylightingSettings.MinSpecularVisibility;
 				float skyVisibility = minVisibility < 1.0 ? saturate((skylightingSpecular - minVisibility) / (1.0 - minVisibility)) : 1.0;
@@ -1252,32 +1234,13 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 		}
 	}
 #			else
-	{
-		// The mirror's faces that do not hold the current view are left unread
-		reflectionColor = gameCubeBound ? CubeMapTex.SampleLevel(CubeMapSampler, R, cubemapLod).xyz : ReflectionColor.xyz * VarAmounts.y;
-	}
+	reflectionColor = CubeMapTex.SampleLevel(CubeMapSampler, R, cubemapLod).xyz;
 #			endif
 
 #			if defined(PHYSICAL_WATER)
-	// The planar mirror, over the cubemaps where it holds the reflection and its render drew; its colour is premultiplied
-	// by the share it drew, in alpha, and the cubemaps fill the rest, the sky among it
-	float4 planarColor = 0.0;
-	float planarWeight = 0.0;
-#				if !defined(UNDERWATER)
-	[branch] if (planarMirror)
-	{
-		float2 planarUv;
-		planarWeight = PhysicalWater::MirrorPlanarUv(input.WPosition.xyz, viewDirection, R, planarUv);
-		[branch] if (planarWeight > 0.0)
-			planarColor = ReflectionTex.SampleLevel(ReflectionSampler, planarUv, PhysicalWater::MirrorLod(cubemapLod));
-	}
-#				endif
-
-	// Debug: the cubemap in CubeMapTex, a cube mirror or the game's, in place of the cubemaps above, with the planar mirror
-	// over it, alone or under the screen-space reflections
+	// Debug: the game's cubemap in place of the cubemaps above, alone or under the screen-space reflections
 	[branch] if (PhysicalWater::ReflectionView != PhysicalWater::kReflectionViewNormal)
-		reflectionColor = gameCubeBound ? CubeMapTex.SampleLevel(CubeMapSampler, R, gameCubeLod).xyz : CubeMapTex.SampleLevel(ReflectionSampler, R, gameCubeLod).xyz;
-	reflectionColor = reflectionColor * (1.0 - planarWeight * planarColor.a) + planarWeight * planarColor.rgb;
+		reflectionColor = CubeMapTex.SampleLevel(CubeMapSampler, R, cubemapLod).xyz;
 	const float3 gameCubeColor = reflectionColor;
 #			endif
 

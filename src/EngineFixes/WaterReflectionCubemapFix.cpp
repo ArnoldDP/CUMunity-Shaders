@@ -1,6 +1,5 @@
 #include "WaterReflectionCubemapFix.h"
 
-#include "Features/PhysicalWater.h"
 #include "Globals.h"
 #include "State.h"
 #include "Utils/D3D.h"
@@ -210,15 +209,12 @@ void WaterReflectionCubemapFix::ResetCubemapOnSceneChange()
 void WaterReflectionCubemapFix::RenderExteriorCubemap()
 {
 	// Dynamic Cubemaps and IBL read the cubemap every frame outdoors, but the engine renders it only for dynamic-cubemap
-	// water. Physical Water's mirror renders inside this render too, every frame it has faces to render.
+	// water.
 	const auto sky = globals::game::sky;
 	const auto state = globals::state;
 	if (!sky || sky->mode.get() != RE::Sky::Mode::kFull || state->isMapMenuOpen || state->isLoadingMenuOpen)
 		return;
-	const bool engineRendered = lastCubemapFrame == state->frameCount;
-	auto* mirror = globals::features::physicalWater.GetMirror();
-	const bool mirrorWanted = mirror && mirror->Wanted();
-	if (engineRendered && !mirrorWanted)
+	if (lastCubemapFrame == state->frameCount)
 		return;
 
 	const auto player = RE::PlayerCharacter::GetSingleton();
@@ -232,30 +228,24 @@ void WaterReflectionCubemapFix::RenderExteriorCubemap()
 	if (!exteriorReflections)
 		return;
 
-	// The game's cubemap takes a face a frame until all six are fresh, then rests, unless the engine rendered it this frame
+	// The game's cubemap takes a face a frame until all six are fresh, then rests
 	constexpr float kExteriorRefreshSeconds = 1.0f;
 	static std::size_t remainingFaces = 0;
 	static float nextRefresh = 0.0f;
-	bool refresh = !engineRendered;
-	if (refresh && (cell != captureCell || remainingFaces == 0)) {
+	if (cell != captureCell || remainingFaces == 0) {
 		if (cell == captureCell && state->timer < nextRefresh && !experiment.continuousRefresh)
-			refresh = false;
-		else
-			remainingFaces = std::size(exteriorReflections->cubeMapSides);
+			return;
+		remainingFaces = std::size(exteriorReflections->cubeMapSides);
 	}
-	if (!refresh && !mirrorWanted)
-		return;
 
-	// The mirror needs the whole scene; the game's own faces share it, as they share the render. Only the scene bits are
-	// set here: the engine keeps changing others, such as kDirty, itself.
+	// Only the scene bits are set here: the engine keeps changing others, such as kDirty, itself.
 	using Flags = RE::TESWaterReflections::Flags;
 	constexpr auto kSceneFlags = static_cast<std::uint16_t>(std::to_underlying(Flags::kFullScene) | std::to_underlying(Flags::kLODScene) |
 															std::to_underlying(Flags::kLand) | std::to_underlying(Flags::kSky));
-	const auto wanted = static_cast<std::uint16_t>((mirrorWanted ? kSceneFlags : 0) | experiment.forcedFlags);
 	const auto current = static_cast<std::uint16_t>(exteriorReflections->flags.underlying());
-	exteriorReflections->flags = static_cast<Flags>((current & ~kSceneFlags) | wanted | std::to_underlying(Flags::kDynamicCubemap));
+	exteriorReflections->flags = static_cast<Flags>((current & ~kSceneFlags) | experiment.forcedFlags | std::to_underlying(Flags::kDynamicCubemap));
 
-	exteriorPass = ExteriorPass{ .active = true, .refresh = refresh, .mirror = mirrorWanted ? mirror : nullptr };
+	exteriorPass = ExteriorPass{ .active = true };
 	{
 		// TESWaterSystem::Update holds this lock while it updates the water's own reflections
 		RE::BSSpinLockGuard guard(waterSystem->lock);
@@ -263,7 +253,7 @@ void WaterReflectionCubemapFix::RenderExteriorCubemap()
 	}
 	const bool rendered = exteriorPass.rendered;
 	exteriorPass = {};
-	if (!refresh || !rendered)
+	if (!rendered)
 		return;
 	captureCell = cell;
 	if (--remainingFaces == 0)
@@ -342,18 +332,8 @@ void WaterReflectionCubemapFix::BSCubeMapCamera_RenderCubemap::thunk(RE::NiAVObj
 	auto* context = globals::d3d::context;
 	cubemapTimer.Collect(context, frame);
 	cubemapTimer.Begin(context, frame);
-	if (exteriorPass.active) {
-		// The mirror renders first, once, while the engine's scenes for this render are still set up; the engine's
-		// own call follows, with no faces when the game's cubemap is not due one, to finish the render as it expects
-		if (exteriorPass.mirror && !exteriorPass.mirrorDone) {
-			exteriorPass.mirrorDone = true;
-			exteriorPass.mirror->Render(camera, a5);
-		}
-		if (!exteriorPass.refresh)
-			faces = 0;
-		else if (faces)
-			exteriorPass.rendered = true;
-	}
+	if (exteriorPass.active && faces)
+		exteriorPass.rendered = true;
 	func(camera, faces, a3, a4, a5);
 	cubemapTimer.End(context);
 }
